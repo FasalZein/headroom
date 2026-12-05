@@ -78,8 +78,16 @@ ubuntu-latest for every push and pull request.
 - macOS: `scripts/bundle-macos.sh <out-dir>` (universal Headroom.app, Info.plist with LSUIElement, minimum
   macOS 12.0, icon from `scripts/icon.swift` placeholder art, ad-hoc codesign, verify, `--version` self-check);
   `scripts/package-macos.sh <app> <version> <dist>` makes `Headroom-<v>-macos-universal.{zip,dmg}` + SHA256SUMS.
-- Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true` (job `sign-macos`, secrets
-  listed at the top of release.yml). It has never run: the first signed release is its first test.
+- Windows: job `build-windows` builds `headroom.exe` with a static C runtime (`+crt-static`, no VC++ redistributable),
+  `scripts/install-wix.sh <dir>` installs cargo-wix 0.3.9 and WiX 3.14 (sha256-pinned) and prints the WiX bin dir
+  (`WIX_BIN`), `scripts/package-windows.sh <exe> <version> <dist>` makes `Headroom-<v>-windows-x64.msi` + SHA256SUMS
+  from `crates/app/wix/main.wxs`. The .msi is per-user by default (ALLUSERS=2 + MSIINSTALLPERUSER=1, no UAC):
+  `%LOCALAPPDATA%\Programs\Headroom\headroom.exe` and an advertised Start menu shortcut; `ALLUSERS=1` installs to
+  Program Files. Keep its UpgradeCode. The job installs it with `msiexec /qn`, runs `--version`, uninstalls and checks
+  nothing is left. Release builds on Windows are GUI-subsystem (main.rs `windows_subsystem`).
+- Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true`; that one variable switches on
+  `sign-macos` and `sign-windows` (Authenticode via signtool, re-packages the .msi around the signed .exe). Secrets
+  are listed at the top of release.yml. Neither has ever run: the first signed release is its first test.
 - Linux: job `build-linux` (matrix: x64 on ubuntu-24.04; arm64 left out because its binary NEEDs libxkbcommon.so.0) builds in the pinned
   manylinux_2_28 image (glibc 2.28), then `scripts/package-linux.sh <binary> <version> <x64|arm64> <dist>` makes
   `Headroom-<v>-linux-<arch>.{AppImage,tar.gz}` + SHA256SUMS (headroom.desktop, 256 px icon from
@@ -89,6 +97,9 @@ ubuntu-latest for every push and pull request.
   (`APPIMAGE_EXTRACT_AND_RUN=1`, no FUSE) in almalinux:8-minimal with no display. Artifacts `dist-linux-<arch>`.
 - Linux signing (detached GPG `.asc`, job `sign-linux`) is off unless `HEADROOM_LINUX_SIGNING` is `true`; it has
   never run.
+- Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true`; that one variable switches on
+  `sign-macos` and `sign-windows` (Authenticode via signtool, re-packages the .msi around the signed .exe). Secrets
+  are listed at the top of release.yml. Neither has ever run: the first signed release is its first test.
 - `headroom --version` prints `headroom <version>` and exits before any tray or window: the release self-check.
 
 ## Pinned versions
