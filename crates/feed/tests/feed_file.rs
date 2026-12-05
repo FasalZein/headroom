@@ -33,6 +33,7 @@ fn snapshot(n: usize) -> Snapshot {
                 source: AccountSource::Detected,
                 label: format!("user{i}@example.com"),
                 status: AccountStatus::Ok(UsageReport {
+                    reset_credits: None,
                     subscription: Some("plus".into()),
                     balances: Vec::new(),
                     windows: vec![UsageWindow {

@@ -1,0 +1,11 @@
+{
+  "windows": [
+    {
+      "id": "weekly_all",
+      "long": "Weekly",
+      "percent": 100,
+      "resetsAt": null,
+      "durationSec": 604800
+    }
+  ]
+}

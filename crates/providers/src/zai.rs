@@ -87,6 +87,7 @@ pub fn map_quota(body: &[u8], url: &str) -> Result<UsageReport, ProviderError> {
     let shape = Shape { provider: P, url };
     let doc = shape.json(body)?;
     let mut report = UsageReport {
+        reset_credits: None,
         subscription: None,
         windows: Vec::new(),
         balances: Vec::new(),

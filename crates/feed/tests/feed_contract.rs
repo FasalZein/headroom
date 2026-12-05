@@ -48,6 +48,7 @@ fn documented_example_is_what_headroom_writes() {
         source: AccountSource::Detected,
         label: "someone@example.com".into(),
         status: AccountStatus::Ok(UsageReport {
+            reset_credits: None,
             subscription: Some("plus".into()),
             balances: Vec::new(),
             windows: vec![UsageWindow {
@@ -161,6 +162,7 @@ fn window_without_reset_or_duration_has_explicit_nulls() {
         source: AccountSource::Detected,
         label: "someone@example.com".into(),
         status: AccountStatus::Ok(UsageReport {
+            reset_credits: None,
             subscription: None,
             balances: Vec::new(),
             windows: vec![UsageWindow {

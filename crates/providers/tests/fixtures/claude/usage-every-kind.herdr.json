@@ -1,0 +1,60 @@
+{
+  "windows": [
+    {
+      "id": "session",
+      "long": "5-hour",
+      "percent": 12,
+      "resetsAt": 1796524200,
+      "durationSec": 18000
+    },
+    {
+      "id": "weekly_all",
+      "long": "Weekly",
+      "percent": 57,
+      "resetsAt": 1796644800,
+      "durationSec": 604800
+    },
+    {
+      "id": "weekly_scoped:Sonnet",
+      "long": "Weekly · Sonnet",
+      "percent": 28,
+      "resetsAt": 1796644800,
+      "durationSec": 604800
+    },
+    {
+      "id": "weekly_scoped:cowork",
+      "long": "Weekly · cowork",
+      "percent": 3,
+      "resetsAt": null,
+      "durationSec": 604800
+    },
+    {
+      "id": "weekly_scoped",
+      "long": "weekly scoped",
+      "percent": 5,
+      "resetsAt": null,
+      "durationSec": null
+    },
+    {
+      "id": "daily_tokens",
+      "long": "daily tokens",
+      "percent": 0,
+      "resetsAt": 1796600000,
+      "durationSec": null
+    },
+    {
+      "id": "monthly_scoped:Fable",
+      "long": "Fable",
+      "percent": 65,
+      "resetsAt": null,
+      "durationSec": null
+    },
+    {
+      "id": "weekly_all",
+      "long": "Weekly",
+      "percent": 100,
+      "resetsAt": 1796662800,
+      "durationSec": 604800
+    }
+  ]
+}

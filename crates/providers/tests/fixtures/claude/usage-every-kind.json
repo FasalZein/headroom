@@ -1,0 +1,72 @@
+{
+  "limits": [
+    {
+      "kind": "session",
+      "percent": 12,
+      "resets_at": "2026-12-06T02:30:00+00:00",
+      "scope": null
+    },
+    {
+      "kind": "weekly_all",
+      "percent": 57,
+      "resets_at": "2026-12-07T12:00:00.1+00:00",
+      "scope": null
+    },
+    {
+      "kind": "weekly_scoped",
+      "percent": 28,
+      "resets_at": "2026-12-07T12:00:00+00:00",
+      "scope": {
+        "model": {
+          "id": null,
+          "display_name": "Sonnet"
+        },
+        "surface": null
+      }
+    },
+    {
+      "kind": "weekly_scoped",
+      "percent": 3,
+      "resets_at": null,
+      "scope": {
+        "model": null,
+        "surface": "cowork"
+      }
+    },
+    {
+      "kind": "weekly_scoped",
+      "percent": 5,
+      "resets_at": null,
+      "scope": null
+    },
+    {
+      "kind": "daily_tokens",
+      "percent": 0,
+      "resets_at": 1796600000,
+      "scope": null
+    },
+    {
+      "kind": "monthly_scoped",
+      "percent": 64.5,
+      "resets_at": null,
+      "scope": {
+        "model": {
+          "display_name": "Fable"
+        }
+      }
+    },
+    {
+      "kind": "session",
+      "percent": null,
+      "resets_at": null,
+      "scope": null
+    },
+    {
+      "kind": "weekly_all",
+      "percent": 100,
+      "resets_at": "2026-12-07T12:00:00-05:00",
+      "scope": null
+    }
+  ],
+  "cedar_ember": null
+}

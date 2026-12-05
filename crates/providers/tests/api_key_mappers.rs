@@ -65,6 +65,7 @@ fn ollama_pro_balance_maps_session_weekly_monthly_windows_and_purchased_balance(
     assert_eq!(
         read.report,
         UsageReport {
+            reset_credits: None,
             subscription: Some("Pro".into()),
             windows: vec![
                 // remaining 70% -> 30% used, resets 2026-12-06T03:00:00Z
@@ -133,6 +134,7 @@ fn openrouter_standard_key_maps_limit_budget_free_requests_and_credit_balance() 
     assert_eq!(
         read.report,
         UsageReport {
+            reset_credits: None,
             subscription: Some("Pay-as-you-go".into()),
             windows: vec![
                 // $100 limit, $74.50 left -> 25.5%; monthly: resets 2027-01-01T00:00Z, December = 31 days
@@ -213,6 +215,7 @@ fn zai_pro_quota_maps_session_weekly_and_web_search_windows() {
     assert_eq!(
         read.report,
         UsageReport {
+            reset_credits: None,
             subscription: Some("GLM Coding Pro".into()),
             windows: vec![
                 // unit 3 (hour) x 5; nextResetTime ms floored to seconds

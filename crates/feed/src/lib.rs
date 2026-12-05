@@ -171,8 +171,7 @@ fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeO
         status,
         last_read_at: report.map(|_| rfc3339(taken_at)).transpose()?,
         windows,
-        // Reset Credits are not read yet (Reset Credit ticket).
-        reset_credits: None,
+        reset_credits: report.and_then(|r| r.reset_credits),
     })
 }
 

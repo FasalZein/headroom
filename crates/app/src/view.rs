@@ -137,6 +137,7 @@ mod tests {
             .min_size(1),
         );
         let report = UsageReport {
+            reset_credits: None,
             subscription: None,
             balances: Vec::new(),
             windows: windows

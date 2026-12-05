@@ -20,6 +20,7 @@ pub enum ProviderId {
     Ollama,
     OpenRouter,
     Zai,
+    Claude,
 }
 
 impl ProviderId {
@@ -31,6 +32,7 @@ impl ProviderId {
             ProviderId::Ollama => "Ollama",
             ProviderId::OpenRouter => "OpenRouter",
             ProviderId::Zai => "Z.ai",
+            ProviderId::Claude => "Claude",
         }
     }
 
@@ -43,6 +45,7 @@ impl ProviderId {
             ProviderId::Ollama => "ollama",
             ProviderId::OpenRouter => "openrouter",
             ProviderId::Zai => "zai",
+            ProviderId::Claude => "claude",
         }
     }
 
@@ -55,6 +58,7 @@ impl ProviderId {
             "ollama" => Some(ProviderId::Ollama),
             "openrouter" => Some(ProviderId::OpenRouter),
             "zai" => Some(ProviderId::Zai),
+            "claude" => Some(ProviderId::Claude),
             _ => None,
         }
     }
@@ -68,6 +72,7 @@ impl ProviderId {
             ProviderId::OpenRouter => "the OPENROUTER_API_KEY environment variable",
             // No Detected Account source: the key was entered in Headroom.
             ProviderId::Ollama | ProviderId::Zai => "Headroom with a new API key",
+            ProviderId::Claude => "Claude Code",
         }
     }
 }

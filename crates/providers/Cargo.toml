@@ -18,7 +18,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 ureq.workspace = true
 # Read-only access to Cursor's local state database (Detected Account).
 rusqlite.workspace = true
-# PKCE (SHA-256, OS random) for the Cursor sign-in; already in the tree through rustls.
+# PKCE (SHA-256, OS random) for the Cursor and Claude sign-ins; already in the tree through rustls.
 ring = "0.17"
 
 [dev-dependencies]

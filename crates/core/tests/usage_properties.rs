@@ -70,6 +70,7 @@ fn current_windows_filters_passed_resets_in_order(tc: TestCase) {
     let resets = tc.draw(gs::vecs(gs::optional(gs::integers::<i64>())));
     let now = tc.draw(gs::integers::<i64>());
     let report = UsageReport {
+        reset_credits: None,
         subscription: None,
         balances: Vec::new(),
         windows: resets

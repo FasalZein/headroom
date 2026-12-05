@@ -31,6 +31,7 @@ fn current_period_pro_maps_to_total_pools_and_on_demand_resetting_at_period_end(
     assert_eq!(
         got,
         CurrentPeriod::Report(UsageReport {
+            reset_credits: None,
             subscription: None,
             balances: Vec::new(),
             windows: vec![
@@ -59,6 +60,7 @@ fn usage_summary_enterprise_maps_plan_percent_and_on_demand() {
     assert_eq!(
         got,
         UsageReport {
+            reset_credits: None,
             subscription: Some("enterprise".into()),
             balances: Vec::new(),
             windows: vec![

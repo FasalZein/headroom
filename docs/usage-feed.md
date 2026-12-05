@@ -99,6 +99,7 @@ The documented example above is checked byte for byte against what Headroom writ
 
 - `renewal_date` is always null: Renewal Dates are stored (local state store) but not yet written
   to the feed.
-- `reset_credits` is always null until Reset Credits are read (Reset Credit ticket).
+- `reset_credits` is filled for Claude Accounts (available cedar_ember grants); other Providers send null until
+  their Reset Credits are read.
 - `last_read_at` is null for a failed read even when an earlier read succeeded: the stored last
   Snapshot is not yet merged into the feed.

@@ -201,6 +201,7 @@ fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
                 let pcts = tc.draw(gs::vecs(gs::floats::<f64>().min_value(0.0).max_value(100.0)).max_size(4));
                 want += pcts.len();
                 AccountStatus::Ok(UsageReport {
+                    reset_credits: None,
                     subscription: Some("plus".into()),
                     balances: Vec::new(),
                     windows: pcts.iter().enumerate().map(|(i, p)| window(i, *p)).collect(),

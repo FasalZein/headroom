@@ -17,10 +17,11 @@ ubuntu-latest for every push and pull request.
 - `crates/core` (headroom-core): domain model, Provider trait, usage report (`Percent`, `UsageWindow`), Snapshot,
   `Secret`, the injected HTTP transport and the recorded-response test transport (`RecordedTransport`, logs every
   request URL).
-- `crates/providers` (headroom-providers): one module per Provider (Codex, Copilot, Cursor, Ollama, OpenRouter, Z.ai) and the direct ureq + rustls
+- `crates/providers` (headroom-providers): one module per Provider (Codex, Copilot, Cursor, Claude, Ollama, OpenRouter, Z.ai) and the direct ureq + rustls
   transport. `device_code`: the shared RFC 8628 device-code flow (`DeviceClient`, `sign_in`, `PollSchedule`,
   injected `Clock`); later Providers reuse it with their own endpoints. `api_key` holds what the API-key Providers share (bearer request,
-  status mapping, field readers whose errors name the field, UTC daily/weekly/monthly periods via chrono). `HttpRequest::post_form` sends form bodies.
+  status mapping, field readers whose errors name the field, UTC daily/weekly/monthly periods via chrono). `HttpRequest::post_form` sends form bodies. `oauth`: the shared browser OAuth flow (PKCE S256,
+  loopback on 127.0.0.1, code exchange, refresh) and `claude_client()`.
 - Copilot (`copilot.rs`): Provider account id is `<host>/<login>` (`github.com/octocat`, `octo.ghe.com/mona`);
   the usage read takes `api.<host>` from it. Detected sources in order: `~/.config/github-copilot/apps.json`, then
   `hosts.json`, then gh's `hosts.yml` active `user` per host with its `oauth_token` or the keychain item service
@@ -40,6 +41,10 @@ ubuntu-latest for every push and pull request.
   `MemoryEntries` for tests, `TokenRecord` (access, refresh, expiry, Provider account id) encodes to a `Secret`.
 - `scripts/herdr-codex-reference.mjs`: regenerates the herdr reference outputs (`*.herdr.json`) for the Codex
   differential test from herdr's usage-limits parser (needs a herdr checkout; last run against herdr 52f3fef).
+- `scripts/herdr-claude-reference.mjs`: herdr reference outputs for the Claude differential test
+  (`crates/providers/tests/fixtures/claude/*.herdr.json`; last run against herdr 52f3fef).
+- `crates/app/src/signed_in.rs`: Claude Accounts signed in inside Headroom (tray menu "Add account: Claude"):
+  token record in the keychain under `AccountKey::for_account("claude:<account uuid>")`, refreshed 60 s before expiry.
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
 - `crates/core/src/store.rs`: the local state store (rusqlite, bundled SQLite). Schema version is `PRAGMA user_version`;
@@ -95,6 +100,16 @@ ubuntu-latest for every push and pull request.
 - HTTP: ureq 3 with rustls (no OpenSSL).
 
 ## Rules that bite
+
+- Claude (verified live 2026-12-05): /api/oauth/usage answers `limits[]` (`kind`, integer `percent`,
+  `percent_precise`, `resets_at` RFC 3339, `scope.model.display_name`); Headroom uses `percent`, as claude.ai and
+  herdr show. `cedar_ember` grants are reported only to a recent `User-Agent: claude-cli/<ver>`
+  (2.1.0 → `ineligible_reason: "cli_version"`); bump `USER_AGENT` in claude.rs when that returns.
+  Plan name: profile `organization.plan_display_name` (owner: "Ultra"). OAuth client id
+  9d1c250a-e61b-44d9-88ed-5944d1962f5e (= profile `application.uuid` "Claude Code"), token URL
+  https://platform.claude.com/v1/oauth/token (from the Claude Code 2.1.332 binary).
+- The Claude Keychain item is read with `/usr/bin/security find-generic-password -s "Claude Code-credentials" -w`
+  (macOS only; exit 44 = no item). Only when CLAUDE_CONFIG_DIR is unset: other profiles use another item name.
 
 - Tokens of Detected Accounts are read and never refreshed; no request may go to a token endpoint for them.
 - Accounts signed in inside Headroom: token record in the keychain SecretStore under

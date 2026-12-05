@@ -13,6 +13,15 @@ scripts/verify.sh          # fmt check, clippy -D warnings, workspace tests
 
 On GNOME the tray icon needs a tray extension.
 
+Claude: Headroom shows the Claude Code login on this machine (macOS Keychain item "Claude Code-credentials",
+`~/.claude/.credentials.json` or `CLAUDE_CODE_OAUTH_TOKEN`) and reads it without ever refreshing it. More Claude
+Accounts can be added with the tray menu's **Add account: Claude** (browser sign-in); their tokens go to the OS
+keychain and Headroom refreshes them.
+
+**Terms-of-service risk.** In-app sign-in reuses each vendor's public CLI OAuth client id (as OpenUsage does), and
+the usage endpoints are internal ones. A Provider may treat that as outside its terms or change the endpoints
+without notice.
+
 ## Install on macOS
 
 Download `Headroom-<version>-macos-universal.dmg` (or `.zip`) from the

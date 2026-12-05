@@ -1,0 +1,18 @@
+{
+  "windows": [
+    {
+      "id": "session",
+      "long": "5-hour",
+      "percent": 43,
+      "resetsAt": 1796526000,
+      "durationSec": 18000
+    },
+    {
+      "id": "weekly_all",
+      "long": "Weekly",
+      "percent": 12,
+      "resetsAt": 1796904000,
+      "durationSec": 604800
+    }
+  ]
+}

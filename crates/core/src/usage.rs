@@ -189,6 +189,9 @@ pub struct UsageReport {
     /// before balances existed.
     #[serde(default)]
     pub balances: Vec<Balance>,
+    /// Available Reset Credits where the Provider reports them; None when not read.
+    #[serde(default)]
+    pub reset_credits: Option<u32>,
 }
 
 impl UsageReport {

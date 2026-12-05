@@ -96,6 +96,7 @@ pub fn map_balance(body: &[u8], url: &str) -> Result<UsageReport, ProviderError>
     let doc = shape.json(body)?;
     let included = shape.object(&doc, "", "included")?;
     let mut report = UsageReport {
+        reset_credits: None,
         subscription: None,
         windows: Vec::new(),
         balances: Vec::new(),

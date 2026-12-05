@@ -78,6 +78,7 @@ pub fn map_key(body: &[u8], url: &str, key: &Secret, now: UnixTime) -> Result<Ke
         return Err(shape.bad("data.is_management_key is missing or not a boolean"));
     }
     let mut report = UsageReport {
+        reset_credits: None,
         subscription: data
             .get("is_free_tier")
             .and_then(Value::as_bool)

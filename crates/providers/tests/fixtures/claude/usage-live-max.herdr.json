@@ -1,0 +1,18 @@
+{
+  "windows": [
+    {
+      "id": "weekly_all",
+      "long": "Weekly",
+      "percent": 57,
+      "resetsAt": 1796644800,
+      "durationSec": 604800
+    },
+    {
+      "id": "weekly_scoped:Fable",
+      "long": "Weekly · Fable",
+      "percent": 28,
+      "resetsAt": 1796644800,
+      "durationSec": 604800
+    }
+  ]
+}

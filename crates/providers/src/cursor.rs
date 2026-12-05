@@ -309,6 +309,7 @@ pub fn map_current_period(body: &[u8], url: &str) -> Result<CurrentPeriod, Provi
         }
     }
     Ok(CurrentPeriod::Report(UsageReport {
+        reset_credits: None,
         subscription: None,
         balances: Vec::new(),
         windows,
@@ -394,6 +395,7 @@ pub fn map_summary(body: &[u8], url: &str) -> Result<UsageReport, ProviderError>
         subscription,
         windows,
         balances: Vec::new(),
+        reset_credits: None,
     })
 }
 

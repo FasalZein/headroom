@@ -1,0 +1,7 @@
+{
+  "organization": {
+    "plan_display_name": "  ",
+    "rate_limit_tier": "default_claude_max_5x",
+    "organization_type": "claude_max"
+  }
+}

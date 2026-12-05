@@ -1,0 +1,7 @@
+{
+  "five_hour": null,
+  "seven_day": {
+    "utilization": 99.5,
+    "resets_at": null
+  }
+}

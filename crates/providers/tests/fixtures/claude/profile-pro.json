@@ -1,0 +1,6 @@
+{
+  "organization": {
+    "rate_limit_tier": "default_claude_ai",
+    "organization_type": "claude_pro"
+  }
+}

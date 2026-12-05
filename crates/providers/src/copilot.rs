@@ -607,6 +607,7 @@ pub fn map_usage(body: &[u8], url: &str) -> Result<UsageReport, ProviderError> {
         subscription,
         windows,
         balances: Vec::new(),
+        reset_credits: None,
     })
 }
 

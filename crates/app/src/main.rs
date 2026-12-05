@@ -19,7 +19,8 @@ use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
 use headroom_providers::device_code::SystemClock;
 use headroom_providers::{
-    CodexProvider, CopilotProvider, CursorProvider, DirectTransport, OllamaProvider, OpenRouterProvider, ZaiProvider,
+    ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DirectTransport, OllamaProvider,
+    OpenRouterProvider, ZaiProvider,
 };
 use rune::tok::{self, space, type_};
 use rune::{
@@ -148,6 +149,16 @@ fn openrouter() -> OpenRouterProvider {
     provider
 }
 
+fn claude() -> ClaudeProvider {
+    let provider = ClaudeProvider::from_env();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_CLAUDE_BASE_URL") {
+        Ok(url) => provider.with_base_url(url),
+        Err(_) => provider,
+    };
+    provider
+}
+
 /// Opens `url` in the default browser.
 fn open_in_browser(url: &str) -> std::io::Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
@@ -203,6 +214,33 @@ fn sign_in_cursor() {
     });
 }
 
+/// Tray menu Add account → Claude: browser sign-in off the UI thread, then a refresh.
+fn add_claude_account(app: AppHandle<Popup>, store: SharedStore) {
+    std::thread::spawn(move || {
+        let opener = app.clone();
+        let result =
+            headroom::signed_in::sign_in_claude(&claude(), &DirectTransport::new(), &system_store(), now(), |url| {
+                opener.update(move |_, tx| {
+                    if let Err(e) = tx.open_url(&url) {
+                        eprintln!("headroom: cannot open the browser for sign-in: {e}");
+                    }
+                })
+            });
+        match result {
+            Ok(account) => {
+                if let Some(store) = store.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                    && let Err(e) = store.save_account(&account)
+                {
+                    eprintln!("headroom: Claude account not saved: {e}");
+                }
+                eprintln!("headroom: Claude account signed in: {}", account.id);
+                refresh(app, store);
+            }
+            Err(e) => eprintln!("headroom: Claude sign-in failed: {e}"),
+        }
+    });
+}
+
 /// The Usage Feed file in the OS app data directory (docs/usage-feed.md). `RUNE_DIRS_ROOT` moves
 /// it, for isolated runs.
 fn feed_path() -> Option<std::path::PathBuf> {
@@ -233,7 +271,8 @@ fn refresh(app: AppHandle<Popup>, store: SharedStore) {
         let cursor = cursor();
         let copilot = CopilotProvider::from_env();
         let openrouter = openrouter();
-        let providers: [&dyn Provider; 4] = [&codex, &cursor, &copilot, &openrouter];
+        let claude = claude();
+        let providers: [&dyn Provider; 5] = [&codex, &cursor, &copilot, &openrouter, &claude];
         let http = DirectTransport::new();
         let mut snapshot = Snapshot::read_all(&providers, &http, now());
         let signed_in = store
@@ -243,6 +282,13 @@ fn refresh(app: AppHandle<Popup>, store: SharedStore) {
             .map(signed_in_accounts)
             .unwrap_or_default();
         read_signed_in(&mut snapshot, &signed_in, &http);
+        let claude_signed =
+            headroom::signed_in::read_claude_accounts(&signed_in, &claude, &http, &system_store(), now());
+        // The same Account through two Account Sources shows once, the in-app sign-in first.
+        snapshot
+            .accounts
+            .retain(|a| !claude_signed.iter().any(|s| s.id == a.id));
+        snapshot.accounts.extend(claude_signed);
         for a in &snapshot.accounts {
             eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
         }
@@ -319,6 +365,8 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
                     reason,
                 }),
             },
+            // Read by headroom::signed_in::read_claude_accounts (token refresh included).
+            ProviderId::Claude => continue,
             other => {
                 eprintln!(
                     "headroom: {}: no in-app sign-in reader yet; {} skipped",
@@ -578,6 +626,7 @@ fn main() {
         .menu(vec![
             TrayItem::action("open", "Open Headroom"),
             TrayItem::Separator,
+            TrayItem::action("add-claude", "Add account: Claude"),
             TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
             TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
             TrayItem::Separator,
@@ -589,6 +638,7 @@ fn main() {
         TrayEvent::Menu(id) if id == "add:copilot" => {
             sign_in_copilot(handle.clone(), tray_store.clone(), sign_in_tray.clone());
         }
+        TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(handle.clone(), tray_store.clone()),
         TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
             let rect = tray_slot
                 .lock()

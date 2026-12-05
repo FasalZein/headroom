@@ -128,6 +128,7 @@ impl Provider for FakeProvider {
         // Send the token the way a Provider module does, so it passes through the read.
         let _ = http.send(&HttpRequest::get("https://example.invalid/usage").bearer(account.access_token.clone()));
         Ok(UsageReport {
+            reset_credits: None,
             subscription: Some("plus".into()),
             balances: Vec::new(),
             windows: vec![UsageWindow {

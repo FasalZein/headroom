@@ -39,6 +39,7 @@ fn status(tc: &TestCase) -> AccountStatus {
     let provider = ProviderId::Codex;
     match tc.draw(gs::integers::<u8>().max_value(5)) {
         0 => AccountStatus::Ok(UsageReport {
+            reset_credits: opt(tc, |tc| tc.draw(gs::integers::<u32>())),
             subscription: opt(tc, |tc| tc.draw(gs::text())),
             balances: Vec::new(),
             windows: (0..tc.draw(gs::integers::<usize>().max_value(4)))
@@ -118,7 +119,11 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
         };
         assert_eq!(f.source, source);
         assert_eq!(f.renewal_date, None);
-        assert_eq!(f.reset_credits, None);
+        let credits = match &a.status {
+            AccountStatus::Ok(r) => r.reset_credits,
+            _ => None,
+        };
+        assert_eq!(f.reset_credits, credits);
         let expected_status = match &a.status {
             AccountStatus::Ok(_) => FeedStatus::Ok,
             AccountStatus::Failed(ProviderError::LoginBroken { .. }) | AccountStatus::Unreadable(_) => {
@@ -165,6 +170,7 @@ fn unrepresentable_reset_time_is_null_not_a_failed_feed(tc: TestCase) {
             source: AccountSource::Detected,
             label: "me@example.com".into(),
             status: AccountStatus::Ok(UsageReport {
+                reset_credits: None,
                 subscription: None,
                 balances: Vec::new(),
                 windows: vec![UsageWindow {
