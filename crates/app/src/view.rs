@@ -49,6 +49,9 @@ pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime) -> Vec<String> {
                 if let Some(plan) = &report.subscription {
                     out.push(format!("  Subscription: {plan}"));
                 }
+                if let Some(n) = report.reset_credits.filter(|n| *n > 0) {
+                    out.push(format!("  Reset Credits: {n} available"));
+                }
                 if report.windows.is_empty() && report.balances.is_empty() {
                     out.push("  No Usage Windows reported".into());
                 }
