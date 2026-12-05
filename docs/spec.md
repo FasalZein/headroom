@@ -200,7 +200,7 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 
 ### Secrets
 
-- The tokens of Accounts signed in inside Headroom and the Proxy Hub management key are stored through rune::credentials (macOS Keychain, Windows Credential Manager, Linux Secret Service), not Deadbolt (ADR 0002). One keychain entry per Account under one service name derived from the bundle identifier.
+- The tokens of Accounts signed in inside Headroom and the Proxy Hub management key are stored through rune::credentials (macOS Keychain, Windows Credential Manager, Linux Secret Service), not Deadbolt (ADR 0002). One keychain entry per Account, with service name io.github.fasalzein.headroom/<account key> (Rune stores one credential per service name); a record over 2,560 bytes is split into extra entries suffixed #1, #2.
 - Core defines a secret-store interface; the app provides the rune::credentials backend; tests use an in-memory store.
 - Windows Credential Manager keeps at most 2,560 bytes per entry. The stored record holds only what is needed (access token, refresh token, expiry, Provider account id). The keychain ticket measures real token records and splits a record over several entries if one still exceeds the limit.
 - Rune's authors did not test the macOS and Linux backends live (ADR 0001). Headroom's own live tests must run against a real macOS Keychain (on the owner's Mac and in CI on a macOS runner), real Windows Credential Manager (CI), and a real Secret Service (CI with gnome-keyring in a D-Bus session).
