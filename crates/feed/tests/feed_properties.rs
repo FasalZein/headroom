@@ -150,6 +150,38 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
     }
 }
 
+// Requirement: a Window Reset time RFC 3339 cannot carry (outside years 0000-9999) becomes null for
+// that window only; the feed is still written with every Account and window (review finding, #5).
+#[hegel::test]
+fn unrepresentable_reset_time_is_null_not_a_failed_feed(tc: TestCase) {
+    let resets_at = UnixTime(tc.draw(gs::integers::<i64>()));
+    let taken_at = time(&tc);
+    let snap = Snapshot {
+        taken_at,
+        accounts: vec![AccountSnapshot {
+            id: "codex:acct-1".into(),
+            provider: ProviderId::Codex,
+            source: AccountSource::Detected,
+            label: "me@example.com".into(),
+            status: AccountStatus::Ok(UsageReport {
+                subscription: None,
+                windows: vec![UsageWindow {
+                    id: "codex:primary".into(),
+                    label: "5-hour".into(),
+                    percent_used: Percent::clamped(10.0).expect("finite"),
+                    resets_at: Some(resets_at),
+                    duration_secs: None,
+                }],
+            }),
+        }],
+    };
+    let feed = Feed::from_snapshot(&snap, taken_at).expect("an odd reset time never fails the feed");
+    let w = &feed.accounts[0].windows;
+    assert_eq!(w.len(), 1);
+    let in_range = (MIN_T..=MAX_T).contains(&resets_at.0);
+    assert_eq!(w[0].resets_at.as_deref().map(parse_time), in_range.then_some(resets_at));
+}
+
 // Requirement: every feed document carries its schema version at the top level.
 #[hegel::test]
 fn schema_version_is_always_present(tc: TestCase) {

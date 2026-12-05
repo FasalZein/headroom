@@ -224,23 +224,34 @@ impl Store {
             .map_err(sql("read schema version"))
     }
 
+    /// Migrates one step at a time. Each step takes the write lock first (`BEGIN IMMEDIATE`, which
+    /// waits up to the busy timeout for another process's step) and reads the version inside that
+    /// transaction, so two processes opening an older database never run the same step twice.
     fn migrate(&self, target: u32) -> Result<(), StoreError> {
-        let found = self.schema_version()?;
-        if found > SCHEMA_VERSION {
-            return Err(StoreError::NewerSchema {
-                found,
-                known: SCHEMA_VERSION,
-            });
-        }
-        for v in found..target.min(SCHEMA_VERSION) {
-            let tx = self.conn.unchecked_transaction().map_err(sql("begin migration"))?;
-            tx.execute_batch(MIGRATIONS[v as usize])
-                .map_err(sql("migrate schema"))?;
-            tx.pragma_update(None, "user_version", v + 1)
-                .map_err(sql("write schema version"))?;
+        let target = target.min(SCHEMA_VERSION);
+        loop {
+            let found = self.schema_version()?;
+            if found > SCHEMA_VERSION {
+                return Err(StoreError::NewerSchema {
+                    found,
+                    known: SCHEMA_VERSION,
+                });
+            }
+            if found >= target {
+                return Ok(());
+            }
+            let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sql("begin migration"))?;
+            let v = self.schema_version()?;
+            if v == found {
+                tx.execute_batch(MIGRATIONS[v as usize])
+                    .map_err(sql("migrate schema"))?;
+                tx.pragma_update(None, "user_version", v + 1)
+                    .map_err(sql("write schema version"))?;
+            }
+            // Another process moved the version on meanwhile: nothing to do in this step.
             tx.commit().map_err(sql("commit migration"))?;
         }
-        Ok(())
     }
 
     // Accounts

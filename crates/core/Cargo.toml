@@ -9,6 +9,7 @@ description = "Headroom domain model: Provider trait, usage report, Snapshot, HT
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 hegeltest.workspace = true

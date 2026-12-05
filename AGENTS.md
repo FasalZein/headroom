@@ -81,10 +81,16 @@ ubuntu-latest for every push and pull request.
 - The last Snapshot is stored as serde JSON of `Snapshot`; a change to the Snapshot types changes that stored form
   (JSON that no longer decodes makes `last_snapshot()` fail with `BadValue`; the app logs it and starts empty).
   `ProviderId::key()`/`from_key` and `AccountSource::key()` are stored strings: never rename one.
+- The Usage Feed's JSON is checked against docs/usage-feed.md's example in crates/feed/tests/feed_contract.rs
+  (it reads the doc's first json block); change the doc and the code together.
 - serde_json needs feature `float_roundtrip` for an f64 to parse back bit-for-bit (found by the feed property test).
 - Keychain layout: Rune keys a credential by service name alone (one item per service), so each entry has its own
   service `io.github.fasalzein.headroom/<account key>`, pieces of a secret over 2,560 B at `…/<key>#1`, `#2`, …; the
-  first entry starts `HR1:<piece count>:`. Get an Account's key with `AccountKey::for_account(&AccountId)` (escapes
+  first entry starts `HR1:<piece count>:<byte length>:<sha256 lower-case hex>:`, and a read whose pieces do not match
+  that length and hash is `Corrupt` (an interrupted overwrite). The bytes (header, entry names, `+XX` escape,
+  TokenRecord keys) are pinned in crates/core/tests/secret_store_format.rs: a failing pin there means stored tokens
+  would be orphaned. The length+hash header replaced `HR1:<n>:` on 2026-12-05 before any signed-in token was ever
+  stored, so no migration exists or is needed. Get an Account's key with `AccountKey::for_account(&AccountId)` (escapes
   bytes outside `[A-Za-z0-9._-@:]` as `+XX`, injective; ids over ~16 non-ASCII characters can exceed the 200-byte cap).
   about 2.0 KB (access token 1,726 B), Claude about 0.3 KB (evidence: ~/.pi/artifacts/headroom/ticket-3/).
 - `cargo test` runs live keychain tests (crates/app/tests/keychain_live.rs) against the real OS store and its OS tool

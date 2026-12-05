@@ -52,6 +52,35 @@ fn older_schema_is_migrated_forward_keeping_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Requirement: two processes (here: connections on threads) opening an older database at the same
+// time both succeed, and the schema is migrated exactly once (review finding, #4).
+#[test]
+fn concurrent_opens_of_an_older_database_all_succeed() {
+    let dir = temp_dir("concurrent-migrate");
+    for round in 0..20 {
+        let path = dir.join(format!("state-{round}.sqlite3"));
+        drop(Store::open_at(&path, 1).expect("create at schema 1"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let openers: Vec<_> = (0..4)
+            .map(|_| {
+                let (path, barrier) = (path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Store::open(&path).map(|s| s.schema_version().expect("version"))
+                })
+            })
+            .collect();
+        for o in openers {
+            let version = o
+                .join()
+                .expect("opener thread")
+                .unwrap_or_else(|e| panic!("round {round}: open failed: {e}"));
+            assert_eq!(version, headroom_core::store::SCHEMA_VERSION);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // A database from a newer Headroom is refused, not rewritten.
 #[test]
 fn newer_schema_is_refused() {

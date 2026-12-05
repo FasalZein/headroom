@@ -84,6 +84,57 @@ fn reader_never_sees_a_partial_document() {
     assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
 }
 
+// Requirement: overlapping writes (two refreshes at once) each succeed, and a reader polling the
+// file never sees a partial, interleaved or invalid JSON document (review finding P1, #5).
+#[test]
+fn concurrent_writers_never_tear_the_feed() {
+    let dir = temp_dir("concurrent");
+    let path = headroom_feed::path_in(&dir);
+    let small = Arc::new(Feed::from_snapshot(&snapshot(1), UnixTime(NOW)).unwrap());
+    let large = Arc::new(Feed::from_snapshot(&snapshot(400), UnixTime(NOW)).unwrap());
+    headroom_feed::write(&path, &small).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let (path, done) = (path.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                // Windows: a rename can briefly fail to open the file; a missing file never happens.
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    assert!(path.exists(), "the feed file always exists");
+                    continue;
+                };
+                let feed: Feed =
+                    serde_json::from_str(&text).unwrap_or_else(|e| panic!("torn read ({} bytes): {e}", text.len()));
+                assert!(feed.accounts.len() == 1 || feed.accounts.len() == 400);
+            }
+        })
+    };
+    let writers: Vec<_> = (0..4)
+        .map(|w| {
+            let (path, small, large) = (path.clone(), small.clone(), large.clone());
+            std::thread::spawn(move || {
+                for i in 0..100 {
+                    let feed = if (i + w) % 2 == 0 { &large } else { &small };
+                    headroom_feed::write(&path, feed).unwrap_or_else(|e| panic!("writer {w} write {i}: {e}"));
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().expect("every overlapping write succeeds");
+    }
+    done.store(true, Ordering::Relaxed);
+    reader.join().expect("reader saw only whole documents");
+    let text = std::fs::read_to_string(&path).unwrap();
+    serde_json::from_str::<Feed>(&text).expect("the final feed is whole");
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n != headroom_feed::FILE_NAME)
+        .collect();
+    assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
+}
+
 // Requirement: the feed file is readable only by the current user on macOS and Linux.
 #[cfg(unix)]
 #[test]

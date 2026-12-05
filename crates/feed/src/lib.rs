@@ -9,6 +9,8 @@
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, SecondsFormat};
 use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, ProviderError, Snapshot, UnixTime};
@@ -104,7 +106,8 @@ pub fn rfc3339(t: UnixTime) -> Result<String, TimeOutOfRange> {
 }
 
 impl Feed {
-    /// The feed for `snapshot`, generated at `now`.
+    /// The feed for `snapshot`, generated at `now`. Fails only when `now` or the Snapshot's time
+    /// has no RFC 3339 form; a Window Reset time without one becomes null.
     pub fn from_snapshot(snapshot: &Snapshot, now: UnixTime) -> Result<Self, TimeOutOfRange> {
         Ok(Self {
             schema_version: SCHEMA_VERSION,
@@ -141,16 +144,16 @@ fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeO
         Some(r) => r
             .windows
             .iter()
-            .map(|w| {
-                Ok(FeedWindow {
-                    id: w.id.clone(),
-                    label: w.label.clone(),
-                    percent_used: w.percent_used.value(),
-                    resets_at: w.resets_at.map(rfc3339).transpose()?,
-                    duration_secs: w.duration_secs,
-                })
+            .map(|w| FeedWindow {
+                id: w.id.clone(),
+                label: w.label.clone(),
+                percent_used: w.percent_used.value(),
+                // A reset time RFC 3339 cannot carry (such as milliseconds read as seconds) is
+                // written as null for this window alone, so one odd value never stops the feed.
+                resets_at: w.resets_at.and_then(|t| rfc3339(t).ok()),
+                duration_secs: w.duration_secs,
             })
-            .collect::<Result<_, _>>()?,
+            .collect(),
         None => Vec::new(),
     };
     Ok(FeedAccount {
@@ -178,9 +181,17 @@ pub fn path_in(data_dir: &Path) -> PathBuf {
     data_dir.join(FILE_NAME)
 }
 
-/// Writes `feed` to `path` atomically: a temporary file in the same directory, flushed to disk,
-/// then renamed over `path`, so a reader sees the old or the new document, never a part. On
-/// macOS and Linux the file is readable and writable only by the current user (mode 0600).
+/// Serialises writes within this process, so two overlapping refreshes rename their documents into
+/// place one after the other.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Numbers each temporary file, so no two writes (in this process) share one.
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Writes `feed` to `path` atomically: a temporary file of its own in the same directory
+/// (created new, never reused), flushed to disk, then renamed over `path`, so a reader sees the old
+/// or the new document, never a part. Writes from several threads are serialised. On macOS and
+/// Linux the file is readable and writable only by the current user (mode 0600).
 pub fn write(path: &Path, feed: &Feed) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).ok_or_else(|| {
         io::Error::new(
@@ -193,15 +204,26 @@ pub fn write(path: &Path, feed: &Feed) -> io::Result<()> {
         let op = op.to_owned();
         move |e: io::Error| io::Error::new(e.kind(), format!("Usage Feed: {op} {p}: {e}"))
     };
+    let json = feed.to_json();
+    // A panic while holding the lock leaves nothing half done: every write starts afresh.
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(dir).map_err(context("create directory", dir))?;
-    let tmp = dir.join(format!(".{FILE_NAME}.{}.tmp", std::process::id()));
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{FILE_NAME}.{}-{n}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = create_private(&tmp).map_err(context("create", &tmp))?;
-        file.write_all(feed.to_json().as_bytes())
-            .map_err(context("write", &tmp))?;
+        let mut file = match create_private(&tmp) {
+            // Only a crashed earlier run with this process id can have left this name behind.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                std::fs::remove_file(&tmp).map_err(context("remove stale", &tmp))?;
+                create_private(&tmp)
+            }
+            other => other,
+        }
+        .map_err(context("create", &tmp))?;
+        file.write_all(json.as_bytes()).map_err(context("write", &tmp))?;
         file.sync_all().map_err(context("flush", &tmp))?;
         drop(file);
-        std::fs::rename(&tmp, path).map_err(context("rename into place", path))
+        replace(&tmp, path).map_err(context("rename into place", path))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -209,27 +231,42 @@ pub fn write(path: &Path, feed: &Feed) -> io::Result<()> {
     result
 }
 
+/// Renames `tmp` over `path`, replacing it. On macOS and Linux a rename always replaces. On
+/// Windows std's rename also replaces the target, but fails while a reader holds the feed open
+/// without delete sharing; it is retried for about a second before the write fails.
+#[cfg(not(windows))]
+fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
+    std::fs::rename(tmp, path)
+}
+
+#[cfg(windows)]
+fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
+    const ATTEMPTS: u32 = 50;
+    let mut attempt = 1;
+    loop {
+        match std::fs::rename(tmp, path) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && attempt < ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
 #[cfg(unix)]
 fn create_private(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let file = std::fs::OpenOptions::new()
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    // A leftover temporary file from a crashed run keeps its old mode; set it again.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(file)
+        .open(path)
 }
 
 #[cfg(not(unix))]
 fn create_private(path: &Path) -> io::Result<std::fs::File> {
     // Windows: files under the user's %APPDATA% inherit an ACL that grants only that user (plus
     // SYSTEM and Administrators).
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }

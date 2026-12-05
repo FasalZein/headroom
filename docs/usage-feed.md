@@ -20,9 +20,13 @@ When Headroom runs with `RUNE_DIRS_ROOT=<root>` (tests, isolated runs) the file 
 
 ## Guarantees
 
-- **Never torn.** Headroom writes a temporary file in the same directory, flushes it, then renames it
-  over `usage-feed.json`. A reader sees the previous or the new document, never part of one.
-  Ignore files named `.usage-feed.json.*.tmp`.
+- **Never torn.** Every write uses a new temporary file of its own in the same directory, flushes
+  it, then renames it over `usage-feed.json`; writes inside Headroom run one at a time. A reader sees
+  the previous or the new document, never part of one. Ignore files named `.usage-feed.json.*.tmp`.
+- **Windows readers.** Open the file, read it whole and close it at once. A reader that keeps it open
+  without delete sharing (`FILE_SHARE_DELETE`, which Python's `open()` does not set) blocks the
+  rename; Headroom retries for about a second, then skips that write and tries again at the next
+  refresh.
 - **User-only.** On macOS and Linux the file mode is `0600`. On Windows the file inherits the ACL
   of the user's `%APPDATA%` folder.
 - **No secrets.** The feed never contains tokens, API keys or Proxy Hub secrets.
@@ -67,7 +71,7 @@ All times are RFC 3339 in UTC with second precision, such as `2026-12-05T23:06:2
 | `schema_version` | integer | Always present. `1` for this schema. A reader rejects a version it does not know. |
 | `generated_at` | time | When Headroom wrote this file. |
 | `accounts` | array | One entry per Account, grouped by Provider in read order. |
-| `accounts[].id` | string | Stable Account id: `<provider>:<Provider account id>`, or `<provider>:<label>` when the login has no account id. |
+| `accounts[].id` | string | Stable Account id: `<provider>:<Provider account id>`, or `<provider>:<label>` when the login has no account id. A login that exists but cannot be read has its file path as label, so its id is `<provider>:<login file path>`; that id changes once the login reads again. |
 | `accounts[].provider` | string | Provider key: `codex` (more Providers add keys such as `claude`, `cursor`, `copilot`). |
 | `accounts[].label` | string | The login label, such as the e-mail. |
 | `accounts[].source` | string | Account Source: `signed_in`, `detected` or `proxy_hub`. |
@@ -79,15 +83,22 @@ All times are RFC 3339 in UTC with second precision, such as `2026-12-05T23:06:2
 | `windows[].id` | string | Stable window id within the Provider, such as `codex:primary`. |
 | `windows[].label` | string | Human label, such as `5-hour` or `Weekly`. |
 | `windows[].percent_used` | number | Percent used, 0–100. |
-| `windows[].resets_at` | time or null | Window Reset time when the Provider reports one. A window whose `resets_at` has passed no longer holds a current percentage. |
+| `windows[].resets_at` | time or null | Window Reset time when the Provider reports one. Also null when the Provider reports a time RFC 3339 cannot carry (outside years 0000–9999); the rest of the feed is still written. A window whose `resets_at` has passed no longer holds a current percentage. |
 | `windows[].duration_secs` | integer or null | The window's span in seconds, where known. |
 | `accounts[].reset_credits` | integer or null | Available Reset Credits; null when the Provider has none or Headroom does not read them. |
 
-Fields may be added within a schema version; readers ignore fields they do not know.
+Fields may be added within a schema version; readers ignore fields they do not know. New values of
+`status` and `source` may also be added within a schema version: a reader treats an unknown
+`status` like `stale` (the data may be old) and shows an unknown `source` as it is, and never
+rejects the document for either. Renaming or removing a field or a value bumps `schema_version`.
+
+The documented example above is checked byte for byte against what Headroom writes
+(crates/feed/tests/feed_contract.rs).
 
 ## Current gaps (schema 1)
 
-- `renewal_date` is always null until Renewal Dates can be entered (Settings, local state store).
+- `renewal_date` is always null: Renewal Dates are stored (local state store) but not yet written
+  to the feed.
 - `reset_credits` is always null until Reset Credits are read (Reset Credit ticket).
-- `last_read_at` is null for a failed read even when an earlier read succeeded, until the last
-  Snapshot is kept across reads (local state store).
+- `last_read_at` is null for a failed read even when an earlier read succeeded: the stored last
+  Snapshot is not yet merged into the feed.

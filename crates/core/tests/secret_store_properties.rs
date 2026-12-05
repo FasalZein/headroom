@@ -2,9 +2,12 @@
 //! round trips for arbitrary record sizes, every entry within the Credential Manager limit, and
 //! overwrite/delete leaving no stale entry behind.
 
-use headroom_core::secret_store::{join_entries, split_record};
+use std::cell::Cell;
+
+use headroom_core::secret_store::{MIN_ENTRY_BYTES, join_entries, split_record};
 use headroom_core::{
-    AccountId, AccountKey, ChunkedStore, MAX_ENTRY_BYTES, MemoryEntries, Secret, SecretStore, TokenRecord, UnixTime,
+    AccountId, AccountKey, ChunkedStore, EntryStore, MAX_ENTRY_BYTES, MemoryEntries, Secret, SecretStore,
+    SecretStoreError, TokenRecord, UnixTime,
 };
 use hegel::Generator;
 use hegel::TestCase;
@@ -14,7 +17,10 @@ const PREFIX: &str = "io.github.fasalzein.headroom";
 
 fn entry_limit(tc: &TestCase) -> usize {
     tc.draw(gs::one_of(vec![
-        gs::integers::<usize>().min_value(32).max_value(300).boxed(),
+        gs::integers::<usize>()
+            .min_value(MIN_ENTRY_BYTES)
+            .max_value(300)
+            .boxed(),
         gs::just(MAX_ENTRY_BYTES).boxed(),
     ]))
 }
@@ -47,12 +53,14 @@ fn split_uses_the_fewest_entries(tc: TestCase) {
     let limit = entry_limit(&tc);
     let record = tc.draw(gs::binary().max_size(12000));
     let n = split_record(&record, limit).len();
-    // Each entry carries at most `limit` bytes and the first also carries the header.
-    assert!(n * limit >= record.len() + format!("HR1:{n}:").len());
+    // Each entry carries at most `limit` bytes and the first also carries the header
+    // `HR1:<n>:<length>:` plus 64 hash digits and a colon.
+    let header = |n: usize| format!("HR1:{n}:{}:", record.len()).len() + 65;
+    assert!(n * limit >= record.len() + header(n));
     if n > 1 {
         let fewer = n - 1;
         assert!(
-            fewer * limit < record.len() + format!("HR1:{fewer}:").len(),
+            fewer * limit < record.len() + header(fewer),
             "{n} entries where {fewer} fit"
         );
     }
@@ -153,6 +161,104 @@ fn an_escaped_looking_id_gets_its_own_key(tc: TestCase) {
     tc.assume(ka.as_str() != a);
     let look_alike = AccountKey::for_account(&AccountId::new(ka.as_str())).expect("key text maps to a key");
     assert_ne!(ka, look_alike);
+}
+
+/// An [`EntryStore`] whose writes and deletes fail once `budget` of them have run, as a crash or a
+/// denied prompt part way through a multi-entry write would.
+struct FailingEntries {
+    inner: MemoryEntries,
+    budget: Cell<usize>,
+}
+
+impl FailingEntries {
+    fn spend(&self, op: &'static str, name: &str) -> Result<(), SecretStoreError> {
+        match self.budget.get() {
+            0 => Err(SecretStoreError::Backend {
+                op,
+                entry: name.to_owned(),
+                message: "injected failure".into(),
+            }),
+            n => {
+                self.budget.set(n - 1);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl EntryStore for FailingEntries {
+    fn write_entry(&self, name: &str, label: &str, bytes: &[u8]) -> Result<(), SecretStoreError> {
+        self.spend("write", name)?;
+        self.inner.write_entry(name, label, bytes)
+    }
+    fn read_entry(&self, name: &str) -> Result<Option<Vec<u8>>, SecretStoreError> {
+        self.inner.read_entry(name)
+    }
+    fn delete_entry(&self, name: &str) -> Result<(), SecretStoreError> {
+        self.spend("delete", name)?;
+        self.inner.delete_entry(name)
+    }
+}
+
+// Requirement: after a write or delete that stops after any number of entry operations, a read
+// gives the old secret, the new one, nothing (delete only) or Corrupt, never a wrong secret; and
+// running the same operation again completes it (review finding: HR1 mixed read).
+#[hegel::test]
+fn interrupted_write_or_delete_never_reads_a_wrong_secret(tc: TestCase) {
+    let limit = tc.draw(gs::integers::<usize>().min_value(MIN_ENTRY_BYTES).max_value(200));
+    let k = key(&tc);
+    // Same-length secrets of different bytes make a mixed read keep the header's length.
+    // At least 2 entries at the largest limit, so a write has pieces to stop between.
+    let len = tc.draw(gs::integers::<usize>().min_value(250).max_value(1000));
+    let old = Secret::new(tc.draw(gs::text().alphabet("ab").min_size(len).max_size(len)));
+    let new = if tc.draw(gs::booleans()) {
+        Secret::new(tc.draw(gs::text().alphabet("ab").min_size(len).max_size(len)))
+    } else {
+        secret(&tc)
+    };
+    let delete = tc.draw(gs::booleans());
+    let entries = MemoryEntries::with_limit(limit);
+    let s = ChunkedStore::new(entries.clone(), PREFIX, limit).expect("valid store");
+    s.write(&k, &old).expect("write old");
+    let failing = ChunkedStore::new(
+        FailingEntries {
+            inner: entries,
+            budget: Cell::new(tc.draw(gs::integers::<usize>().max_value(12))),
+        },
+        PREFIX,
+        limit,
+    )
+    .expect("valid store");
+    let run = |store: &ChunkedStore<FailingEntries>| {
+        if delete {
+            store.delete(&k)
+        } else {
+            store.write(&k, &new)
+        }
+    };
+    if run(&failing).is_ok() {
+        return;
+    }
+    match s.read(&k) {
+        Ok(Some(v)) => assert!(
+            v == old || (!delete && v == new),
+            "an interrupted operation read a wrong secret"
+        ),
+        Ok(None) => assert!(delete, "an interrupted write lost the secret"),
+        Err(SecretStoreError::Corrupt { .. }) => {}
+        Err(e) => panic!("unexpected read error: {e}"),
+    }
+    failing.entries().budget.set(usize::MAX);
+    run(&failing).expect("the retried operation completes");
+    assert_eq!(s.read(&k).expect("read after retry"), (!delete).then(|| new.clone()));
+}
+
+// Requirement: an Account id made only of key-alphabet characters other than `+` is its own key.
+#[hegel::test]
+fn ids_inside_the_alphabet_are_their_own_key(tc: TestCase) {
+    let id = tc.draw(gs::from_regex("[A-Za-z0-9._@:-]{1,200}").fullmatch(true));
+    let key = AccountKey::for_account(&AccountId::new(id.clone())).expect("ids inside the alphabet map to a key");
+    assert_eq!(key.as_str(), id);
 }
 
 fn token_record(tc: &TestCase) -> TokenRecord {

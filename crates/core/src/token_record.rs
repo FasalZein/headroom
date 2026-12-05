@@ -27,7 +27,8 @@ impl fmt::Display for RecordError {
 impl std::error::Error for RecordError {}
 
 impl TokenRecord {
-    /// The record as compact JSON: `{"v":1,"a":…,"r":…,"e":…,"i":…}`, absent fields left out.
+    /// The record as compact JSON with keys in this order: `{"a":…,"e":…,"i":…,"r":…,"v":1}`,
+    /// absent fields left out. Stored bytes; pinned by crates/core/tests/secret_store_format.rs.
     pub fn encode(&self) -> Secret {
         let mut map = Map::new();
         map.insert("v".into(), json!(1));
