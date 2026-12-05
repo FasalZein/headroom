@@ -3,14 +3,20 @@
 //! Terms follow GLOSSARY.md. Core depends on no UI, no Provider module internals and no
 //! Usage Feed (spec, "Workspace and crates").
 
+pub mod account;
 pub mod http;
 pub mod provider;
+pub mod renewal;
 pub mod secret;
 pub mod snapshot;
+pub mod store;
 pub mod usage;
 
+pub use account::{AccountId, AccountRecord};
 pub use http::{HttpRequest, HttpResponse, HttpTransport, RecordedTransport, TransportError};
 pub use provider::{DetectedAccount, DetectionError, Provider, ProviderError, ProviderId, SignInMethod};
+pub use renewal::{CivilDate, InvalidDate, Recurrence, RenewalSchedule};
 pub use secret::Secret;
 pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
+pub use store::{HistorySample, PopupCorner, RefreshInterval, RenewalDate, Settings, Store, StoreError};
 pub use usage::{Percent, PercentError, UnixTime, UsageReport, UsageWindow};

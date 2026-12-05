@@ -4,11 +4,14 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::http::HttpTransport;
 use crate::secret::Secret;
 use crate::usage::{UnixTime, UsageReport};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderId {
     Codex,
 }
@@ -24,6 +27,14 @@ impl ProviderId {
     pub fn key(self) -> &'static str {
         match self {
             ProviderId::Codex => "codex",
+        }
+    }
+
+    /// The Provider whose `key()` this is (the state store's stored form).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "codex" => Some(ProviderId::Codex),
+            _ => None,
         }
     }
 
@@ -59,7 +70,7 @@ pub struct DetectedAccount {
 }
 
 /// A local login exists but cannot be read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectionError {
     pub provider: ProviderId,
     pub source: PathBuf,
@@ -81,7 +92,7 @@ impl fmt::Display for DetectionError {
 impl std::error::Error for DetectionError {}
 
 /// Why a usage read failed. Each message names the Provider, the request and the bad value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderError {
     /// HTTP 401/403, or a Detected Account token that has expired.
     LoginBroken { provider: ProviderId, reason: String },

@@ -7,10 +7,10 @@
 mod place;
 mod view;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use headroom_core::{Provider, Snapshot, UnixTime};
+use headroom_core::{AccountId, Provider, Snapshot, Store, UnixTime};
 use headroom_providers::{CodexProvider, DirectTransport};
 use rune::tok::{self, space, type_};
 use rune::{
@@ -24,7 +24,55 @@ const POPUP_WIDTH: f32 = 360.0;
 const POPUP_HEIGHT: f32 = 200.0;
 
 struct Popup {
+    /// The last Snapshot: loaded from the state store at launch, replaced by each read.
     snapshot: Option<Snapshot>,
+    /// A read is running; the Snapshot shown is the previous one.
+    reading: bool,
+    /// Accounts the user hid (state store); left out of the popup.
+    hidden: Vec<AccountId>,
+}
+
+/// What the state store held at launch, for `AppSpec::init` (a plain fn).
+static AT_LAUNCH: OnceLock<(Option<Snapshot>, Vec<AccountId>)> = OnceLock::new();
+
+type SharedStore = Arc<Mutex<Option<Store>>>;
+
+fn init() -> Popup {
+    let (snapshot, hidden) = AT_LAUNCH.get().cloned().unwrap_or_default();
+    Popup {
+        snapshot,
+        reading: false,
+        hidden,
+    }
+}
+
+/// Opens the state store in the OS app data directory (RUNE_DIRS_ROOT moves it, for tests).
+fn open_store() -> Option<Store> {
+    let Some(dirs) = rune::dirs::AppDirs::new(BUNDLE_ID) else {
+        eprintln!("headroom: no app data directory; state is not kept");
+        return None;
+    };
+    let path = dirs.data().join("state.sqlite3");
+    match Store::open(&path) {
+        Ok(store) => {
+            eprintln!("headroom: state store {}", path.display());
+            Some(store)
+        }
+        Err(e) => {
+            eprintln!("headroom: {e} ({}); state is not kept", path.display());
+            None
+        }
+    }
+}
+
+fn hidden_ids(store: &Store) -> Vec<AccountId> {
+    match store.accounts() {
+        Ok(accounts) => accounts.into_iter().filter(|a| a.hidden).map(|a| a.id).collect(),
+        Err(e) => {
+            eprintln!("headroom: {e}");
+            Vec::new()
+        }
+    }
 }
 
 fn now() -> UnixTime {
@@ -46,7 +94,11 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         .py(space::S3)
         .gap(space::S2)
         .child(text("Headroom").key("title").font(type_::TITLE).color(t.text));
-    for (i, line) in view::lines(s.snapshot.as_ref(), now()).into_iter().enumerate() {
+    if let Some(line) = view::last_read_line(s.snapshot.as_ref(), s.reading) {
+        list = list.child(text(line).key("last-read").font(type_::BODY).color(t.text));
+    }
+    let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
+    for (i, line) in view::lines(shown.as_ref(), now()).into_iter().enumerate() {
         list = list.child(text(line).key(format!("line-{i}")).font(type_::BODY).color(t.text));
     }
     list
@@ -84,8 +136,9 @@ fn write_feed(snapshot: &Snapshot) {
 }
 
 /// Reads every Account off the UI thread, writes the Usage Feed and hands the Snapshot to the popup.
-fn refresh(app: AppHandle<Popup>) {
-    app.update(|s, _| s.snapshot = None);
+/// Stores it in the state store; the previous Snapshot stays shown, marked as reading, until then.
+fn refresh(app: AppHandle<Popup>, store: SharedStore) {
+    app.update(|s, _| s.reading = true);
     std::thread::spawn(move || {
         let provider = codex();
         let providers: [&dyn Provider; 1] = [&provider];
@@ -94,7 +147,19 @@ fn refresh(app: AppHandle<Popup>) {
             eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
         }
         write_feed(&snapshot);
-        app.update(move |s, _| s.snapshot = Some(snapshot));
+        let mut hidden = Vec::new();
+        if let Some(store) = store.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            match store.record_read(&snapshot) {
+                Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
+                Err(e) => eprintln!("headroom: {e}"),
+            }
+            hidden = hidden_ids(store);
+        }
+        app.update(move |s, _| {
+            s.snapshot = Some(snapshot);
+            s.reading = false;
+            s.hidden = hidden;
+        });
     });
 }
 
@@ -106,7 +171,7 @@ fn status_word(status: &headroom_core::AccountStatus) -> String {
     }
 }
 
-fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
+fn open_popup(app: &AppHandle<Popup>, store: &SharedStore, rect: Option<[i32; 4]>, scale: f32) {
     match rect {
         Some(rect) => {
             let icon = place::Rect::from_xywh(rect);
@@ -163,7 +228,7 @@ fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
     }
     eprintln!("headroom: popup opened, tray rect {rect:?}");
     app.open();
-    refresh(app.clone());
+    refresh(app.clone(), store.clone());
 }
 
 /// Placeholder art: a 44×44 ring, a macOS template image.
@@ -189,6 +254,24 @@ fn main() {
         println!("headroom {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    let store = open_store();
+    let at_launch = match &store {
+        Some(s) => {
+            let last = s.last_snapshot().unwrap_or_else(|e| {
+                eprintln!("headroom: {e}");
+                None
+            });
+            if let Some(snap) = &last {
+                eprintln!("headroom: loaded last Snapshot taken at {}", snap.taken_at.0);
+            }
+            (last, hidden_ids(s))
+        }
+        None => (None, Vec::new()),
+    };
+    AT_LAUNCH
+        .set(at_launch)
+        .unwrap_or_else(|_| unreachable!("AT_LAUNCH is set once, in main"));
+    let store: SharedStore = Arc::new(Mutex::new(store));
     let scale = rune::primary_display_scale().unwrap_or(1.0);
     let options = if cfg!(target_os = "macos") {
         WindowOptions::launcher_panel()
@@ -208,7 +291,7 @@ fn main() {
                 accounts: Vec::new(),
             })
         })],
-        ..AppSpec::new("Headroom", (POPUP_WIDTH, 200.0), || Popup { snapshot: None }, view)
+        ..AppSpec::new("Headroom", (POPUP_WIDTH, 200.0), init, view)
     };
     let app = App::new(spec)
         .app_id(BUNDLE_ID)
@@ -225,6 +308,7 @@ fn main() {
     let handle = app.handle();
     let slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
     let tray_slot = slot.clone();
+    let tray_store = store.clone();
     let spec = TraySpec::new(BUNDLE_ID, "Headroom", tray_icon())
         .tooltip("Headroom")
         .menu(vec![
@@ -240,7 +324,7 @@ fn main() {
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
                 .and_then(Tray::rect);
-            open_popup(&handle, rect, scale);
+            open_popup(&handle, &tray_store, rect, scale);
         }
         _ => {}
     });
@@ -252,7 +336,7 @@ fn main() {
         Err(e) => eprintln!("headroom: tray unavailable: {e}"),
     }
     // One read at launch, so the Usage Feed exists while the app runs before the popup first opens.
-    refresh(app.handle());
+    refresh(app.handle(), store.clone());
     app.run();
     drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
 }

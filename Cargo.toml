@@ -12,7 +12,9 @@ headroom-core = { path = "crates/core" }
 headroom-providers = { path = "crates/providers" }
 headroom-feed = { path = "crates/feed" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Local state store: SQLite compiled in, no system library needed on any OS.
+rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 # Property tests: exact pin (build rules).

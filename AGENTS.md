@@ -26,6 +26,11 @@ ubuntu-latest for every push and pull request.
   differential test from herdr's usage-limits parser (needs a herdr checkout; last run against herdr 52f3fef).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
+- `crates/core/src/store.rs`: the local state store (rusqlite, bundled SQLite). Schema version is `PRAGMA user_version`;
+  `MIGRATIONS[i]` takes version i to i+1. Never edit a released migration, append one. Path:
+  `<AppDirs data dir>/state.sqlite3`. `Store::open_at(path, version)` exists only for migration tests.
+- `scripts/e2e-restart-macos.sh <out-dir>`: restart flow for the state store: run 1 stores a read, run 2 starts against a
+  fake server delayed 10s and screenshots the stored Snapshot, then the new reading; dumps rows with `sqlite3`.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
@@ -60,6 +65,9 @@ ubuntu-latest for every push and pull request.
 - App data paths come from `rune::dirs::AppDirs::new(BUNDLE_ID)`. Set `RUNE_DIRS_ROOT=<tmp>` in any e2e run, or it
   writes the owner's real app data directory (the feed lands at `<root>/data/<bundle id>/usage-feed.json`).
 - Account ids are `<ProviderId::key()>:<Provider account id or label>` (`AccountSnapshot.id`); the feed exposes them.
+- The last Snapshot is stored as serde JSON of `Snapshot`; a change to the Snapshot types changes that stored form
+  (JSON that no longer decodes makes `last_snapshot()` fail with `BadValue`; the app logs it and starts empty).
+  `ProviderId::key()`/`from_key` and `AccountSource::key()` are stored strings: never rename one.
 - serde_json needs feature `float_roundtrip` for an f64 to parse back bit-for-bit (found by the feed property test).
 - Rune: there is no `App::tray` (README is wrong); use `rune::Tray::new`. `Tray::rect()` is None on Linux and
   stale until the status item is laid out; read it at click time.

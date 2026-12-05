@@ -1,7 +1,34 @@
 //! The walking skeleton's popup: an unstyled plain list (replaced by the designed popup).
 
 use chrono::{DateTime, Local};
-use headroom_core::{AccountStatus, ProviderError, Snapshot, UnixTime, UsageWindow};
+use headroom_core::{AccountId, AccountStatus, ProviderError, Snapshot, UnixTime, UsageWindow};
+
+/// When the shown Snapshot was read, and whether a newer read is running. None before any read.
+pub fn last_read_line(snapshot: Option<&Snapshot>, reading: bool) -> Option<String> {
+    let snapshot = snapshot?;
+    let at = match DateTime::from_timestamp(snapshot.taken_at.0, 0) {
+        Some(t) => t.with_timezone(&Local).format("%a %d %b %H:%M:%S").to_string(),
+        None => snapshot.taken_at.0.to_string(),
+    };
+    Some(if reading {
+        format!("Last read {at} · reading…")
+    } else {
+        format!("Last read {at}")
+    })
+}
+
+/// The Snapshot without the Accounts the user hid.
+pub fn without_hidden(snapshot: &Snapshot, hidden: &[AccountId]) -> Snapshot {
+    Snapshot {
+        taken_at: snapshot.taken_at,
+        accounts: snapshot
+            .accounts
+            .iter()
+            .filter(|a| !hidden.iter().any(|h| h.as_str() == a.id))
+            .cloned()
+            .collect(),
+    }
+}
 
 /// The popup's lines, top to bottom, for a Snapshot read at `now`.
 pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime) -> Vec<String> {

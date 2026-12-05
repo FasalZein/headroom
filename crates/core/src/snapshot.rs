@@ -1,11 +1,14 @@
 //! The Snapshot: the current usage of every Account.
 
+use serde::{Deserialize, Serialize};
+
+pub use crate::account::AccountSource;
 use crate::http::HttpTransport;
 use crate::provider::{DetectionError, Provider, ProviderError, ProviderId};
 use crate::usage::{UnixTime, UsageReport};
 
 /// What Headroom knows about one Account after a read.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AccountStatus {
     Ok(UsageReport),
     /// The read failed; the error says why.
@@ -14,18 +17,7 @@ pub enum AccountStatus {
     Unreadable(DetectionError),
 }
 
-/// Where an Account's login comes from (GLOSSARY: Account Source).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AccountSource {
-    /// Signed in inside Headroom; its token lives in the OS keychain.
-    SignedIn,
-    /// A Detected Account: a login another tool keeps on this machine.
-    Detected,
-    /// Read through a Proxy Hub.
-    ProxyHub,
-}
-
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountSnapshot {
     /// Stable Account id: `<provider key>:<Provider account id>`, or the login label when the
     /// login carries no account id, or the login file for a login that cannot be read.
@@ -36,7 +28,7 @@ pub struct AccountSnapshot {
     pub status: AccountStatus,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub taken_at: UnixTime,
     pub accounts: Vec<AccountSnapshot>,

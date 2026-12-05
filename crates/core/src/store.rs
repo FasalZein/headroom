@@ -1,0 +1,584 @@
+//! The local state store: one SQLite database in the OS app data directory with a schema
+//! version (`PRAGMA user_version`) and forward migrations. It holds non-secret state only:
+//! Accounts, Renewal Dates, settings, the last Snapshot, the notification ledger and usage
+//! history samples. Tokens and keys never go here (spec, "Local state store").
+
+use std::fmt;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::account::{AccountId, AccountRecord, AccountSource};
+use crate::provider::ProviderId;
+use crate::renewal::{CivilDate, Recurrence, RenewalSchedule};
+use crate::snapshot::{AccountStatus, Snapshot};
+use crate::usage::{Percent, UnixTime};
+
+/// Forward migrations; entry `i` takes the schema from version `i` to `i + 1`.
+/// Never edit a released entry: append a new one.
+const MIGRATIONS: &[&str] = &[
+    // 1: Accounts, Renewal Dates, settings, last Snapshot, notification ledger.
+    "CREATE TABLE accounts (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        source TEXT NOT NULL,
+        label TEXT NOT NULL,
+        hidden INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE renewal_dates (
+        account_id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        recurrence TEXT NOT NULL
+    );
+    CREATE TABLE settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        refresh_interval_secs INTEGER NOT NULL,
+        thresholds TEXT NOT NULL,
+        renewal_lead_days INTEGER NOT NULL,
+        launch_at_login INTEGER NOT NULL,
+        linux_popup_corner TEXT NOT NULL
+    );
+    CREATE TABLE last_snapshot (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        taken_at INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    CREATE TABLE notification_ledger (
+        event_key TEXT PRIMARY KEY,
+        notified_at INTEGER NOT NULL
+    );",
+    // 2: usage history samples for the charts, and their retention setting.
+    "CREATE TABLE usage_history (
+        account_id TEXT NOT NULL,
+        window_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        percent_used REAL NOT NULL,
+        resets_at INTEGER,
+        PRIMARY KEY (account_id, window_id, at)
+    );
+    CREATE INDEX usage_history_at ON usage_history (at);
+    ALTER TABLE settings ADD COLUMN history_retention_days INTEGER NOT NULL DEFAULT 90;",
+];
+
+/// The schema version this build writes.
+pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+const DAY_SECS: i64 = 86_400;
+
+#[derive(Debug)]
+pub enum StoreError {
+    /// An SQLite call failed; `op` names the operation.
+    Sqlite { op: &'static str, source: rusqlite::Error },
+    /// The database was written by a newer Headroom.
+    NewerSchema { found: u32, known: u32 },
+    /// A stored value does not decode.
+    BadValue { column: &'static str, value: String },
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::Sqlite { op, source } => write!(f, "state store: {op} failed: {source}"),
+            StoreError::NewerSchema { found, known } => write!(
+                f,
+                "state store: schema version {found} is newer than this build knows ({known})"
+            ),
+            StoreError::BadValue { column, value } => {
+                write!(f, "state store: bad value in {column}: {value:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+fn sql(op: &'static str) -> impl FnOnce(rusqlite::Error) -> StoreError {
+    move |source| StoreError::Sqlite { op, source }
+}
+
+fn bad(column: &'static str, value: impl fmt::Display) -> StoreError {
+    StoreError::BadValue {
+        column,
+        value: value.to_string(),
+    }
+}
+
+/// How often usage refreshes: 1 minute to 1 day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefreshInterval(u32);
+
+impl RefreshInterval {
+    pub const MIN_SECS: u32 = 60;
+    pub const MAX_SECS: u32 = 86_400;
+
+    pub fn from_secs(secs: u32) -> Option<Self> {
+        (Self::MIN_SECS..=Self::MAX_SECS).contains(&secs).then_some(Self(secs))
+    }
+
+    pub fn secs(self) -> u32 {
+        self.0
+    }
+}
+
+/// The screen corner the popup opens in on Linux, where the tray reports no icon position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl PopupCorner {
+    pub const ALL: [PopupCorner; 4] = [
+        PopupCorner::TopLeft,
+        PopupCorner::TopRight,
+        PopupCorner::BottomLeft,
+        PopupCorner::BottomRight,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            PopupCorner::TopLeft => "top_left",
+            PopupCorner::TopRight => "top_right",
+            PopupCorner::BottomLeft => "bottom_left",
+            PopupCorner::BottomRight => "bottom_right",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub refresh_interval: RefreshInterval,
+    /// Usage Window percentages that trigger a notification (default 80 and 95).
+    pub thresholds: Vec<Percent>,
+    /// Days before a Renewal Date that its notification comes (default 3).
+    pub renewal_lead_days: u16,
+    pub launch_at_login: bool,
+    pub linux_popup_corner: PopupCorner,
+    /// Days usage history samples are kept (default 90).
+    pub history_retention_days: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let pct = |v| Percent::clamped(v).expect("constant percent is finite");
+        Self {
+            refresh_interval: RefreshInterval(300),
+            thresholds: vec![pct(80.0), pct(95.0)],
+            renewal_lead_days: 3,
+            launch_at_login: false,
+            linux_popup_corner: PopupCorner::TopRight,
+            history_retention_days: 90,
+        }
+    }
+}
+
+/// A Subscription's Renewal Date, kept per Account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenewalDate {
+    pub account_id: AccountId,
+    pub schedule: RenewalSchedule,
+}
+
+/// One Usage Window's percent at one successful read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistorySample {
+    pub account_id: AccountId,
+    pub window_id: String,
+    pub at: UnixTime,
+    pub percent_used: Percent,
+    pub resets_at: Option<UnixTime>,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens (or creates) the database at `path` and migrates it to [`SCHEMA_VERSION`].
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        Self::open_at(path, SCHEMA_VERSION)
+    }
+
+    /// Opens the database and migrates it only up to `version`: the older schemas the
+    /// migration test starts from. The app always uses [`Store::open`].
+    #[doc(hidden)]
+    pub fn open_at(path: &Path, version: u32) -> Result<Self, StoreError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| bad("data directory", format!("{}: {e}", dir.display())))?;
+        }
+        let conn = Connection::open(path).map_err(sql("open database"))?;
+        let store = Self { conn };
+        store.migrate(version)?;
+        Ok(store)
+    }
+
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        self.conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(sql("read schema version"))
+    }
+
+    fn migrate(&self, target: u32) -> Result<(), StoreError> {
+        let found = self.schema_version()?;
+        if found > SCHEMA_VERSION {
+            return Err(StoreError::NewerSchema {
+                found,
+                known: SCHEMA_VERSION,
+            });
+        }
+        for v in found..target.min(SCHEMA_VERSION) {
+            let tx = self.conn.unchecked_transaction().map_err(sql("begin migration"))?;
+            tx.execute_batch(MIGRATIONS[v as usize])
+                .map_err(sql("migrate schema"))?;
+            tx.pragma_update(None, "user_version", v + 1)
+                .map_err(sql("write schema version"))?;
+            tx.commit().map_err(sql("commit migration"))?;
+        }
+        Ok(())
+    }
+
+    // Accounts
+
+    /// Inserts the Account, or replaces its Provider, Account Source, label and hidden flag.
+    pub fn save_account(&self, a: &AccountRecord) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO accounts (id, provider, source, label, hidden) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (id) DO UPDATE SET provider = ?2, source = ?3, label = ?4, hidden = ?5",
+                params![a.id.as_str(), a.provider.key(), a.source.key(), a.label, a.hidden],
+            )
+            .map_err(sql("save account"))?;
+        Ok(())
+    }
+
+    /// Adds a newly found Account; an Account already stored keeps its label and hidden flag.
+    pub fn add_account_if_new(&self, a: &AccountRecord) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO accounts (id, provider, source, label, hidden) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![a.id.as_str(), a.provider.key(), a.source.key(), a.label, a.hidden],
+            )
+            .map_err(sql("add account"))?;
+        Ok(())
+    }
+
+    pub fn set_hidden(&self, id: &AccountId, hidden: bool) -> Result<(), StoreError> {
+        self.update_one(
+            "set hidden flag",
+            "UPDATE accounts SET hidden = ?2 WHERE id = ?1",
+            params![id.as_str(), hidden],
+            id,
+        )
+    }
+
+    pub fn set_label(&self, id: &AccountId, label: &str) -> Result<(), StoreError> {
+        self.update_one(
+            "set label",
+            "UPDATE accounts SET label = ?2 WHERE id = ?1",
+            params![id.as_str(), label],
+            id,
+        )
+    }
+
+    fn update_one(
+        &self,
+        op: &'static str,
+        stmt: &str,
+        params: &[&dyn rusqlite::ToSql],
+        id: &AccountId,
+    ) -> Result<(), StoreError> {
+        match self.conn.execute(stmt, params).map_err(sql(op))? {
+            0 => Err(bad("accounts.id", format!("no Account {id}"))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes the Account with its Renewal Date and history.
+    pub fn remove_account(&self, id: &AccountId) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin remove account"))?;
+        for stmt in [
+            "DELETE FROM accounts WHERE id = ?1",
+            "DELETE FROM renewal_dates WHERE account_id = ?1",
+            "DELETE FROM usage_history WHERE account_id = ?1",
+        ] {
+            tx.execute(stmt, [id.as_str()]).map_err(sql("remove account"))?;
+        }
+        tx.commit().map_err(sql("commit remove account"))
+    }
+
+    /// Every stored Account, ordered by id.
+    pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, provider, source, label, hidden FROM accounts ORDER BY id")
+            .map_err(sql("list accounts"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            })
+            .map_err(sql("list accounts"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, provider, source, label, hidden) = row.map_err(sql("list accounts"))?;
+            out.push(AccountRecord {
+                id: AccountId::new(id),
+                provider: ProviderId::from_key(&provider).ok_or_else(|| bad("accounts.provider", &provider))?,
+                source: AccountSource::from_key(&source).ok_or_else(|| bad("accounts.source", &source))?,
+                label,
+                hidden,
+            });
+        }
+        Ok(out)
+    }
+
+    // Renewal Dates
+
+    pub fn set_renewal(&self, r: &RenewalDate) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO renewal_dates (account_id, date, recurrence) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account_id) DO UPDATE SET date = ?2, recurrence = ?3",
+                params![
+                    r.account_id.as_str(),
+                    r.schedule.anchor.to_string(),
+                    r.schedule.recurrence.key()
+                ],
+            )
+            .map_err(sql("set renewal date"))?;
+        Ok(())
+    }
+
+    pub fn clear_renewal(&self, id: &AccountId) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM renewal_dates WHERE account_id = ?1", [id.as_str()])
+            .map_err(sql("clear renewal date"))?;
+        Ok(())
+    }
+
+    /// Every Renewal Date, ordered by Account id.
+    pub fn renewals(&self) -> Result<Vec<RenewalDate>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id, date, recurrence FROM renewal_dates ORDER BY account_id")
+            .map_err(sql("list renewal dates"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })
+            .map_err(sql("list renewal dates"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, date, rec) = row.map_err(sql("list renewal dates"))?;
+            out.push(RenewalDate {
+                account_id: AccountId::new(id),
+                schedule: RenewalSchedule {
+                    anchor: CivilDate::parse(&date).map_err(|_| bad("renewal_dates.date", &date))?,
+                    recurrence: Recurrence::from_key(&rec).ok_or_else(|| bad("renewal_dates.recurrence", &rec))?,
+                },
+            });
+        }
+        Ok(out)
+    }
+
+    // Settings
+
+    /// The saved settings, or the defaults when none were saved.
+    pub fn settings(&self) -> Result<Settings, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
+                        linux_popup_corner, history_retention_days FROM settings WHERE id = 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, u32>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u16>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, u16>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql("read settings"))?;
+        let Some((interval, thresholds, lead, login, corner, retention)) = row else {
+            return Ok(Settings::default());
+        };
+        Ok(Settings {
+            refresh_interval: RefreshInterval::from_secs(interval)
+                .ok_or_else(|| bad("settings.refresh_interval_secs", interval))?,
+            thresholds: serde_json::from_str(&thresholds).map_err(|_| bad("settings.thresholds", &thresholds))?,
+            renewal_lead_days: lead,
+            launch_at_login: login,
+            linux_popup_corner: PopupCorner::from_key(&corner)
+                .ok_or_else(|| bad("settings.linux_popup_corner", &corner))?,
+            history_retention_days: retention,
+        })
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> Result<(), StoreError> {
+        let thresholds = serde_json::to_string(&s.thresholds).map_err(|e| bad("settings.thresholds", e))?;
+        self.conn
+            .execute(
+                "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
+                                       linux_popup_corner, history_retention_days)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
+                   renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
+                   history_retention_days = ?6",
+                params![
+                    s.refresh_interval.secs(),
+                    thresholds,
+                    s.renewal_lead_days,
+                    s.launch_at_login,
+                    s.linux_popup_corner.key(),
+                    s.history_retention_days
+                ],
+            )
+            .map_err(sql("save settings"))?;
+        Ok(())
+    }
+
+    // Snapshot and history
+
+    /// The Snapshot of the last read, shown at launch before the first read finishes.
+    pub fn last_snapshot(&self) -> Result<Option<Snapshot>, StoreError> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT json FROM last_snapshot WHERE id = 1", [], |r| r.get(0))
+            .optional()
+            .map_err(sql("read last snapshot"))?;
+        json.map(|j| serde_json::from_str(&j).map_err(|e| bad("last_snapshot.json", e)))
+            .transpose()
+    }
+
+    /// Stores a finished read: the Snapshot, each newly seen Account, one history sample per
+    /// Usage Window of each Account read successfully, and prunes samples older than the
+    /// retention setting (counted back from the Snapshot's time). One transaction.
+    pub fn record_read(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
+        let retention = self.settings()?.history_retention_days;
+        let json = serde_json::to_string(snapshot).map_err(|e| bad("last_snapshot.json", e))?;
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin record read"))?;
+        tx.execute(
+            "INSERT INTO last_snapshot (id, taken_at, json) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET taken_at = ?1, json = ?2",
+            params![snapshot.taken_at.0, json],
+        )
+        .map_err(sql("save snapshot"))?;
+        for a in &snapshot.accounts {
+            tx.execute(
+                "INSERT OR IGNORE INTO accounts (id, provider, source, label, hidden) VALUES (?1, ?2, ?3, ?4, 0)",
+                params![a.id, a.provider.key(), a.source.key(), a.label],
+            )
+            .map_err(sql("add account"))?;
+            if let AccountStatus::Ok(report) = &a.status {
+                for w in &report.windows {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            a.id,
+                            w.id,
+                            snapshot.taken_at.0,
+                            w.percent_used.value(),
+                            w.resets_at.map(|t| t.0)
+                        ],
+                    )
+                    .map_err(sql("add history sample"))?;
+                }
+            }
+        }
+        tx.commit().map_err(sql("commit record read"))?;
+        self.prune_history(snapshot.taken_at, retention)
+    }
+
+    /// Adds one history sample (also used to load history from elsewhere).
+    pub fn add_sample(&self, s: &HistorySample) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    s.account_id.as_str(),
+                    s.window_id,
+                    s.at.0,
+                    s.percent_used.value(),
+                    s.resets_at.map(|t| t.0)
+                ],
+            )
+            .map_err(sql("add history sample"))?;
+        Ok(())
+    }
+
+    /// Deletes samples taken more than `retention_days` days before `now`; a sample exactly
+    /// `retention_days` old is kept.
+    pub fn prune_history(&self, now: UnixTime, retention_days: u16) -> Result<(), StoreError> {
+        let cutoff = now.0.saturating_sub(retention_days as i64 * DAY_SECS);
+        self.conn
+            .execute("DELETE FROM usage_history WHERE at < ?1", [cutoff])
+            .map_err(sql("prune history"))?;
+        Ok(())
+    }
+
+    /// Every history sample, ordered by Account, Usage Window and time.
+    pub fn history(&self) -> Result<Vec<HistorySample>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT account_id, window_id, at, percent_used, resets_at FROM usage_history
+                 ORDER BY account_id, window_id, at",
+            )
+            .map_err(sql("list history"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })
+            .map_err(sql("list history"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, window_id, at, pct, resets) = row.map_err(sql("list history"))?;
+            out.push(HistorySample {
+                account_id: AccountId::new(id),
+                window_id,
+                at: UnixTime(at),
+                percent_used: Percent::clamped(pct).map_err(|_| bad("usage_history.percent_used", pct))?,
+                resets_at: resets.map(UnixTime),
+            });
+        }
+        Ok(out)
+    }
+
+    // Notification ledger
+
+    /// Records that the event was notified. False when it already was (send nothing).
+    pub fn mark_notified(&self, event_key: &str, at: UnixTime) -> Result<bool, StoreError> {
+        let n = self
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO notification_ledger (event_key, notified_at) VALUES (?1, ?2)",
+                params![event_key, at.0],
+            )
+            .map_err(sql("mark notified"))?;
+        Ok(n == 1)
+    }
+}
