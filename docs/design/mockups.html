@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Headroom mockups</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Headroom mockups: direction "Hairline". HTML stands in for Rune; every value maps to a token in docs/design.md. */
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:#c9cbc4;font:13px/1.35 Inter,sans-serif}
+body.dark{background:#33363a}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.shot .picker{display:none}
+.stage{min-height:100dvh;padding:28px 24px 120px;overflow-x:auto}
+
+/* ---------- tokens (light) ---------- */
+.t{--ink:oklch(0.23 0.012 255);--muted:oklch(0.50 0.012 255);--faint:oklch(0.62 0.01 255);
+ --bg:oklch(0.985 0.003 75);--sunken:oklch(0.962 0.004 75);--raised:oklch(1 0 0);--pop:oklch(0.975 0.004 75 / .86);
+ --hair:oklch(0.23 0.012 255 / .10);--track:oklch(0.23 0.012 255 / .09);
+ --fill:oklch(0.56 0.15 251);--fill-t:oklch(0.50 0.15 251);
+ --warn:oklch(0.66 0.15 62);--warn-t:oklch(0.52 0.13 60);--crit:oklch(0.57 0.21 27);--crit-t:oklch(0.52 0.2 27);
+ --btn:oklch(0.23 0.012 255 / .07);--btn-h:oklch(0.23 0.012 255 / .11);--sel:oklch(0.56 0.15 251 / .10);
+ --pri:oklch(0.56 0.15 251);--pri-ink:oklch(1 0 0);--edge:rgba(0,0,0,.2);
+ --knob:oklch(1 0 0);--scrim:oklch(0.2 0.01 255 / .18);--shadow-ink:oklch(0.2 0.01 255);
+ --sh-seg:0 0 0 .5px var(--hair),0 1px 2px oklch(0.2 0.01 255 / .08);--sh-knob:0 1px 2px oklch(0.2 0.01 255 / .25);--sh-drawer:-16px 0 40px -20px oklch(0.2 0.01 255 / .3);
+ --sh-win:0 0 0 .5px var(--edge),0 24px 60px -18px rgba(0,0,0,.35);--sh-pop:0 0 0 .5px var(--edge),0 12px 32px -8px rgba(0,0,0,.28);--sh-sheet:0 0 0 .5px var(--edge),0 20px 50px -10px rgba(0,0,0,.4);
+ --numf:"JetBrains Mono",ui-monospace,monospace;color:var(--ink);font-feature-settings:"tnum" 1,"cv11" 1}
+/* ---------- tokens (dark) ---------- */
+.dark .t,.t.dark{--ink:oklch(0.955 0.004 255);--muted:oklch(0.72 0.01 255);--faint:oklch(0.60 0.01 255);
+ --bg:oklch(0.215 0.006 255);--sunken:oklch(0.185 0.006 255);--raised:oklch(0.255 0.007 255);--pop:oklch(0.235 0.008 255 / .84);
+ --hair:oklch(1 0 0 / .09);--track:oklch(1 0 0 / .10);
+ --fill:oklch(0.70 0.13 251);--fill-t:oklch(0.76 0.11 251);
+ --warn:oklch(0.78 0.14 70);--warn-t:oklch(0.80 0.13 72);--crit:oklch(0.68 0.19 25);--crit-t:oklch(0.74 0.17 25);
+ --btn:oklch(1 0 0 / .09);--btn-h:oklch(1 0 0 / .13);--sel:oklch(0.70 0.13 251 / .16);
+ --pri:oklch(0.70 0.13 251);--pri-ink:oklch(0.2 0.03 251);--edge:rgba(255,255,255,.14);--scrim:oklch(0 0 0 / .4)}
+.t.light{--ink:oklch(0.23 0.012 255);--muted:oklch(0.50 0.012 255);--faint:oklch(0.62 0.01 255);--bg:oklch(0.985 0.003 75);--sunken:oklch(0.962 0.004 75);--raised:oklch(1 0 0);--pop:oklch(0.975 0.004 75 / .86);--hair:oklch(0.23 0.012 255 / .10);--track:oklch(0.23 0.012 255 / .09);--fill:oklch(0.56 0.15 251);--fill-t:oklch(0.50 0.15 251);--warn:oklch(0.66 0.15 62);--warn-t:oklch(0.52 0.13 60);--crit:oklch(0.57 0.21 27);--crit-t:oklch(0.52 0.2 27);--btn:oklch(0.23 0.012 255 / .07);--btn-h:oklch(0.23 0.012 255 / .11);--sel:oklch(0.56 0.15 251 / .10);--pri:oklch(0.56 0.15 251);--pri-ink:oklch(1 0 0);--edge:rgba(0,0,0,.2)}
+
+/* ---------- shared components ---------- */
+.num{font-family:var(--numf);font-size:12px;letter-spacing:-.01em}
+.muted{color:var(--muted)}
+.logo{width:14px;height:14px;flex:none}
+.bar{position:relative;height:4px;border-radius:2px;background:var(--track)}
+.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--fill)}
+.bar b{position:absolute;top:-4px;width:2px;height:12px;margin-left:-1px;border-radius:1px;background:var(--ink);opacity:.55}
+.warn .bar i{background:var(--warn)} .warn .pct{color:var(--warn-t)}
+.crit .bar i{background:var(--crit)} .crit .pct{color:var(--crit-t);font-weight:500}
+.btn{height:28px;padding:0 12px;border-radius:6px;background:var(--btn);font-weight:500;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:var(--btn-h)}
+.btn.pri{background:var(--pri);color:var(--pri-ink)}
+.btn.sm{height:24px;padding:0 10px;font-size:12px}
+.btn[disabled]{opacity:.45;cursor:default}
+.icon-btn{width:26px;height:26px;display:grid;place-items:center;border-radius:6px;color:var(--muted)}
+.icon-btn:hover{background:var(--btn);color:var(--ink)}
+.seg{display:inline-flex;padding:2px;border-radius:7px;background:var(--btn)}
+.seg button{height:24px;padding:0 10px;border-radius:5px;font-size:12px;font-weight:500;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--raised);color:var(--ink);box-shadow:var(--sh-seg)}
+.sk{display:inline-block;border-radius:3px;background:var(--track)}
+h2{margin:0;font-size:13px;font-weight:600}
+.sect-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.err{color:var(--crit-t)}
+.spin{animation:spin 1s linear infinite;transform-origin:50% 50%}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* ---------- tray + popup ---------- */
+.pstages{display:grid;grid-template-columns:1fr 1fr;margin:-28px -24px 0;min-height:100dvh}
+.pstage{position:relative;padding:0 16px 120px;min-width:0}
+.pstage.light{background:#c9cbc4} .pstage.dark{background:#33363a}
+.menubar{height:26px;margin:0 -16px;display:flex;justify-content:flex-end;align-items:center;gap:16px;padding:0 16px;font:500 13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+.light .menubar{background:rgba(246,246,244,.72);color:#1b1b1b} .dark .menubar{background:rgba(24,24,26,.72);color:#ececec}
+.tray{display:flex;align-items:center;gap:5px;height:22px;padding:0 7px;border-radius:5px}
+.light .tray{background:rgba(0,0,0,.10)} .dark .tray{background:rgba(255,255,255,.16)}
+.tray svg{display:block}
+.popwrap{display:flex;justify-content:flex-end;padding-top:8px}
+.pop{width:360px;background:var(--pop);border-radius:12px;box-shadow:var(--sh-pop);backdrop-filter:blur(24px) saturate(1.4);overflow:hidden}
+.p-head{padding:14px 16px 12px;border-bottom:1px solid var(--hair)}
+.p-sum{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.p-sum b{font-size:14px;font-weight:600}
+.p-sub{color:var(--muted);margin-top:2px}
+.p-sub.err{color:var(--crit-t)}
+.p-prov{padding:10px 16px 4px;border-bottom:1px solid var(--hair)}
+.p-prov-h{display:flex;align-items:center;gap:7px;font-weight:600;height:22px}
+.p-acct{padding:6px 0 8px}
+.p-acct + .p-acct{border-top:1px solid var(--hair)}
+.p-acct-h{display:flex;align-items:baseline;gap:6px;height:22px;line-height:22px}
+.p-acct-h .n{font-weight:500} .p-acct-h .m{color:var(--muted);font-size:12px}
+.p-acct-h .rn{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
+.p-row{display:grid;grid-template-columns:88px minmax(0,1fr) 34px 70px;gap:10px;align-items:center;height:22px}
+.p-row .lbl{color:var(--muted);white-space:nowrap}
+.p-row .pct,.p-row .rst{text-align:right;white-space:nowrap}
+.p-row .rst{color:var(--muted)}
+.p-credit{display:flex;align-items:center;justify-content:space-between;height:28px;margin-top:2px;color:var(--muted);font-size:12px}
+.p-confirm{margin-top:6px;padding:10px 12px;border-radius:8px;background:var(--btn)}
+.p-confirm p{margin:0 0 8px}
+.p-confirm .acts{display:flex;justify-content:flex-end;gap:6px}
+.p-broken{display:flex;align-items:center;gap:8px;margin:2px 0 4px;color:var(--crit-t);font-size:12px}
+.p-broken span{flex:1}
+.stale .p-row{opacity:.45}
+.p-foot{display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 16px;color:var(--muted);font-size:12px}
+.p-foot div{display:flex;gap:2px}
+.p-empty{padding:16px}
+.p-empty b{display:block;font-size:14px;font-weight:600}
+.p-empty p{margin:4px 0 12px;color:var(--muted)}
+.p-found{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:44px;border-top:1px solid var(--hair)}
+.p-found small{display:block;color:var(--muted);font-size:12px}
+
+/* ---------- windows ---------- */
+.win{position:relative;margin:0 auto;background:var(--bg);border-radius:12px;box-shadow:var(--sh-win);overflow:hidden}
+.titlebar{height:38px;display:flex;align-items:center;justify-content:center;position:relative;border-bottom:1px solid var(--hair);font-weight:600}
+.titlebar .lights{position:absolute;left:14px;display:flex;gap:8px}
+.titlebar .lights i{width:12px;height:12px;border-radius:50%;background:var(--track)}
+/* dashboard */
+.dash{width:1180px}
+.dash-head{display:flex;align-items:center;gap:16px;padding:16px 24px;border-bottom:1px solid var(--hair)}
+.dash-head .sum{flex:1;min-width:0}
+.dash-head .sum b{font-size:15px;font-weight:600}
+.dash-head .sum div{color:var(--muted);margin-top:2px}
+.prov-cell{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.pace-ahead{color:var(--warn-t)}
+.lanes{padding:16px 24px 18px;border-bottom:1px solid var(--hair)}
+.lane-grid{display:grid;grid-template-columns:150px minmax(0,1fr)}
+.lane-n{height:24px;display:flex;align-items:center;gap:7px;color:var(--muted);white-space:nowrap;font-size:12px}
+.lane-n b{color:var(--ink);font-weight:500}
+.lane{position:relative;height:24px;border-top:1px solid var(--hair)}
+.lane-axis{position:relative;height:20px}
+.lane-axis span{position:absolute;top:2px;font-size:11px;color:var(--muted);transform:translateX(4px);white-space:nowrap}
+.vline{position:absolute;top:0;bottom:0;width:1px;background:var(--hair)}
+.mk{position:absolute;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--fill);box-shadow:0 0 0 2px var(--bg)}
+.mk.warn{background:var(--warn)} .mk.crit{background:var(--crit)}
+.mk.renew{border-radius:2px;transform:rotate(45deg);background:var(--bg);box-shadow:inset 0 0 0 1.5px var(--ink),0 0 0 2px var(--bg)}
+.mk.stale{opacity:.4}
+.mk-l{position:absolute;top:50%;transform:translate(9px,-50%);font-size:11px;color:var(--muted);white-space:nowrap}
+.now-line{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--ink)}
+.legend{display:flex;gap:16px;align-items:center;color:var(--muted);font-size:12px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--fill);margin-right:6px;vertical-align:-1px}
+.legend i.d{border-radius:1px;transform:rotate(45deg);background:none;box-shadow:inset 0 0 0 1.5px var(--ink)}
+.legend i.t{width:2px;height:12px;border-radius:1px;background:var(--ink);opacity:.55;vertical-align:-2px}
+.tbl{width:100%;border-collapse:collapse}
+.tbl th{font-size:12px;font-weight:500;color:var(--muted);text-align:left;padding:0 12px 8px 0;white-space:nowrap}
+.tbl td{padding:0 12px 0 0;height:30px;border-top:1px solid var(--hair);white-space:nowrap}
+.tbl tr.acct td{height:34px;padding-top:6px}
+.tbl tr.lim{cursor:pointer}
+.tbl tr.lim:hover td{background:var(--btn)}
+.tbl tr.lim.sel td{background:var(--sel)}
+.tbl .r{text-align:right}
+.tbl tr.stale td{opacity:.45}
+.tbl tr.stale td.keep{opacity:1}
+.tbl td.exp{height:auto;padding:4px 0 16px 22px;background:var(--sel)}
+.usedcell{display:grid;grid-template-columns:120px 40px;gap:10px;align-items:center}
+.spark{display:flex;align-items:flex-end;gap:2px;height:16px}
+.spark i{width:5px;border-radius:1px;background:var(--muted)}
+.spark i.warn{background:var(--warn)} .spark i.crit{background:var(--crit)}
+.d1-body{display:grid;grid-template-columns:minmax(0,1fr) 320px;position:relative}
+.d1-main{padding:16px 24px 20px;min-width:0}
+.d1-rail{padding:16px 24px 20px;border-left:1px solid var(--hair)}
+.cal-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.cal-g{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.cal-g .dw{font-size:11px;color:var(--muted);text-align:center;height:20px}
+.cal-g .d{height:34px;border-radius:6px;display:flex;flex-direction:column;align-items:center;padding-top:5px;font-size:12px}
+.cal-g .d.out{color:var(--faint)}
+.cal-g .d.today{background:var(--sel);font-weight:600;color:var(--fill-t)}
+.cal-g .d .dots{display:flex;gap:2px;margin-top:3px}
+.cal-g .d .dots i{width:5px;height:5px;border-radius:50%;background:var(--fill)}
+.cal-g .d .dots i.renew{border-radius:1px;transform:rotate(45deg);background:none;box-shadow:inset 0 0 0 1.2px var(--ink)}
+.cal-g .d .dots i.warn{background:var(--warn)} .cal-g .d .dots i.crit{background:var(--crit)}
+.up-list{margin-top:16px}
+.up-row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px;align-items:center;height:32px;border-top:1px solid var(--hair)}
+.up-row .when{color:var(--muted);text-align:right;white-space:nowrap}
+.up-row .what{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.up-row .what span{color:var(--muted)}
+.drawer{position:absolute;top:0;right:0;bottom:0;width:460px;background:var(--raised);border-left:1px solid var(--hair);box-shadow:var(--sh-drawer);padding:18px 22px;overflow:auto}
+.drawer-h{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.big{font-size:32px;font-weight:500;letter-spacing:-.02em;line-height:1.1}
+.facts{display:grid;grid-template-columns:minmax(96px,40%) 1fr;row-gap:8px;column-gap:16px;margin:16px 0 0;padding-top:14px;border-top:1px solid var(--hair)}
+.facts dt{color:var(--muted)} .facts dd{margin:0}
+.chart{display:block;width:100%;margin-top:14px}
+.chart text{font-size:11px;fill:var(--muted);font-family:Inter,sans-serif}
+.proj{margin-top:6px;color:var(--muted)}
+.proj b{color:var(--warn-t);font-weight:600}
+/* settings */
+.set{width:720px}
+.toolbar{display:flex;justify-content:center;gap:4px;padding:6px 0 8px;border-bottom:1px solid var(--hair)}
+.toolbar button{width:84px;height:48px;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;color:var(--muted)}
+.toolbar button[aria-pressed=true]{background:var(--btn);color:var(--ink)}
+.set-body{padding:20px 28px 24px}
+.rowc{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;border-top:1px solid var(--hair)}
+.rowc:first-child{border-top:0}
+.rowc .lab small{display:block;color:var(--muted);font-size:12px}
+.sw{width:34px;height:20px;border-radius:10px;background:var(--track);position:relative;flex:none}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--knob);box-shadow:var(--sh-knob)}
+.sw.on{background:var(--pri)} .sw.on::after{left:16px}
+.field{height:28px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;border-radius:6px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--hair);white-space:nowrap}
+.field.w{min-width:132px;justify-content:space-between}
+.field.date{width:132px}
+.stepper{display:inline-flex;align-items:center;border-radius:6px;box-shadow:inset 0 0 0 1px var(--hair);background:var(--raised);height:28px}
+.stepper span{min-width:48px;text-align:center}
+.stepper button{width:28px;height:28px;color:var(--muted)}
+.acc-list{border-radius:8px;box-shadow:inset 0 0 0 1px var(--hair);overflow:hidden}
+.acc{display:grid;grid-template-columns:14px 18px minmax(0,1fr) auto auto 24px;gap:10px;align-items:center;min-height:48px;padding:0 12px;border-top:1px solid var(--hair)}
+.acc:first-child{border-top:0}
+.acc .grip{color:var(--faint);cursor:grab}
+.acc .nm b{font-weight:500}
+.acc .nm small{display:block;color:var(--muted);font-size:12px}
+.badge{font-size:11px;color:var(--muted);padding:2px 6px;border-radius:4px;background:var(--btn);white-space:nowrap}
+.acc-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:420px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;box-shadow:inset 0 0 0 1px var(--hair);font-size:12px;font-weight:500;white-space:nowrap}
+.chip.on{background:var(--sel);box-shadow:inset 0 0 0 1px var(--fill)}
+.thr-viz{position:relative;height:6px;border-radius:3px;margin:8px 0 22px;background:linear-gradient(90deg,var(--fill) 0 80%,var(--warn) 80% 95%,var(--crit) 95%)}
+.thr-viz span{position:absolute;top:10px;font-size:11px;color:var(--muted);transform:translateX(-50%)}
+.scrim{position:absolute;inset:38px 0 0 0;background:var(--scrim);display:flex;justify-content:center;align-items:flex-start;padding-top:20px}
+.sheet{width:480px;background:var(--raised);border-radius:12px;box-shadow:var(--sh-sheet);padding:20px}
+.sheet h3{margin:0;font-size:15px;font-weight:600}
+.sheet .sub{margin:16px 0 6px;font-size:12px;font-weight:600;color:var(--muted)}
+.src{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:44px;border-top:1px solid var(--hair)}
+.src small{display:block;color:var(--muted);font-size:12px}
+.prov-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.prov-grid button{height:40px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--hair);display:flex;align-items:center;gap:8px;padding:0 10px;font-weight:500;white-space:nowrap}
+.prov-grid button:hover{background:var(--btn)}
+.hub{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.input{height:30px;border-radius:6px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--hair);display:flex;align-items:center;padding:0 10px;color:var(--muted)}
+.sheet-foot{display:flex;justify-content:flex-end;margin-top:18px}
+/* tray sheet */
+.tsheet{width:900px;margin:0 auto;padding:24px;border-radius:12px;background:var(--bg);box-shadow:var(--sh-win)}
+.tgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.tcell h2{margin-bottom:10px}
+.mbar{display:flex;align-items:center;justify-content:flex-end;gap:14px;height:28px;padding:0 12px;border-radius:6px;font:500 13px -apple-system,sans-serif;font-variant-numeric:tabular-nums}
+.mbar.l{background:#ecebe8;color:#1b1b1b} .mbar.d{background:#1f1f22;color:#ececec}
+.mbar + .mbar{margin-top:8px}
+.task{display:flex;align-items:center;justify-content:flex-end;gap:10px;height:40px;padding:0 12px;border-radius:6px;background:#202020;color:#fff;font:12px "Segoe UI",sans-serif}
+.task.l{background:#eeeeee;color:#111}
+.task + .task{margin-top:8px}
+.tip{padding:4px 8px;border-radius:4px;background:#2b2b2b;color:#fff;box-shadow:0 0 0 1px #444;font-size:12px}
+.task.l .tip{background:#fff;color:#111;box-shadow:0 0 0 1px #ccc}
+/* primitives sheet */
+.prim{width:1100px;margin:0 auto;padding:24px 28px;border-radius:12px;background:var(--bg);box-shadow:var(--sh-win)}
+.prim section{padding:18px 0;border-top:1px solid var(--hair)}
+.prim section:first-child{border-top:0;padding-top:0}
+.sw-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+.swatch{border-radius:8px;box-shadow:inset 0 0 0 1px var(--hair);overflow:hidden}
+.swatch div{height:44px}
+.swatch p{margin:0;padding:6px 8px;font-size:11px;line-height:1.35}
+.swatch p b{display:block;font-size:12px;font-weight:600}
+.swatch p span{font-family:var(--numf);color:var(--muted);font-size:10.5px}
+.scale-row{display:grid;grid-template-columns:140px 160px minmax(0,1fr);gap:16px;align-items:baseline;min-height:34px;border-top:1px solid var(--hair)}
+.scale-row:first-of-type{border-top:0}
+.scale-row .k{color:var(--muted);font-size:12px}
+.scale-row .v{font-family:var(--numf);font-size:11px;color:var(--muted)}
+.comp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 28px}
+.comp h3{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--muted)}
+.comp .row{display:flex;align-items:center;gap:10px;min-height:32px}
+.space-row{display:flex;align-items:flex-end;gap:16px}
+.space-row div{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.space-row i{display:block;background:var(--fill);opacity:.7;height:12px;border-radius:2px}
+.rad-row{display:flex;gap:16px}
+.rad-row div{width:104px;height:60px;box-shadow:inset 0 0 0 1.5px var(--ink);display:grid;place-items:end start;padding:6px;font-size:11px;color:var(--muted)}
+
+/* picker */
+.picker{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:14px;align-items:center;padding:8px 10px;border-radius:12px;background:rgba(20,20,22,.92);color:#eee;font:500 12px -apple-system,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35);z-index:10;max-width:calc(100vw - 16px);overflow-x:auto}
+.picker .g{display:flex;gap:3px;align-items:center}
+.picker .g>span{color:#999;margin-right:4px;white-space:nowrap}
+.picker button{height:28px;padding:0 9px;border-radius:7px;color:#ccc;white-space:nowrap}
+.picker button[aria-pressed=true]{background:#f2f2f2;color:#111}
+.picker .g.off{display:none}
+</style>
+</head>
+<body>
+<main class="stage" id="stage"></main>
+<!-- Picker -->
+<nav class="picker" aria-label="Mockup picker">
+  <div class="g"><span>Screen</span><button data-k="screen" data-v="popup">1 Tray popup</button><button data-k="screen" data-v="dash">2 Dashboard</button><button data-k="screen" data-v="set">3 Settings</button><button data-k="screen" data-v="tray">4 Tray icon</button><button data-k="screen" data-v="prim">5 Primitives</button></div>
+  <div class="g" data-for="popup"><span>State</span><button data-k="pst" data-v="ok">Populated</button><button data-k="pst" data-v="confirm">Confirm reset</button><button data-k="pst" data-v="refresh">Refreshing</button><button data-k="pst" data-v="first">First fetch</button><button data-k="pst" data-v="empty">No accounts</button><button data-k="pst" data-v="clear">All clear</button><button data-k="pst" data-v="offline">Offline</button></div>
+  <div class="g" data-for="dash"><span>Row detail</span><button data-k="det" data-v="none">Closed</button><button data-k="det" data-v="drawer">Open</button></div>
+  <div class="g" data-for="set"><span>Pane</span><button data-k="pane" data-v="accounts">Accounts</button><button data-k="pane" data-v="alerts">Alerts</button><button data-k="pane" data-v="general">General</button><button data-k="pane" data-v="add">Add account</button></div>
+  <div class="g" data-for="dash set tray prim"><span>Mode</span><button data-k="mode" data-v="light">Light</button><button data-k="mode" data-v="dark">Dark</button></div>
+</nav>
+<script>
+const LOGO = {"claude":"m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z","openai":"M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z","githubcopilot":"M23.922 16.997C23.061 18.492 18.063 22.02 12 22.02 5.937 22.02.939 18.492.078 16.997A.641.641 0 0 1 0 16.741v-2.869a.883.883 0 0 1 .053-.22c.372-.935 1.347-2.292 2.605-2.656.167-.429.414-1.055.644-1.517a10.098 10.098 0 0 1-.052-1.086c0-1.331.282-2.499 1.132-3.368.397-.406.89-.717 1.474-.952C7.255 2.937 9.248 1.98 11.978 1.98c2.731 0 4.767.957 6.166 2.093.584.235 1.077.546 1.474.952.85.869 1.132 2.037 1.132 3.368 0 .368-.014.733-.052 1.086.23.462.477 1.088.644 1.517 1.258.364 2.233 1.721 2.605 2.656a.841.841 0 0 1 .053.22v2.869a.641.641 0 0 1-.078.256Zm-11.75-5.992h-.344a4.359 4.359 0 0 1-.355.508c-.77.947-1.918 1.492-3.508 1.492-1.725 0-2.989-.359-3.782-1.259a2.137 2.137 0 0 1-.085-.104L4 11.746v6.585c1.435.779 4.514 2.179 8 2.179 3.486 0 6.565-1.4 8-2.179v-6.585l-.098-.104s-.033.045-.085.104c-.793.9-2.057 1.259-3.782 1.259-1.59 0-2.738-.545-3.508-1.492a4.359 4.359 0 0 1-.355-.508Zm2.328 3.25c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm-5 0c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm3.313-6.185c.136 1.057.403 1.913.878 2.497.442.544 1.134.938 2.344.938 1.573 0 2.292-.337 2.657-.751.384-.435.558-1.15.558-2.361 0-1.14-.243-1.847-.705-2.319-.477-.488-1.319-.862-2.824-1.025-1.487-.161-2.192.138-2.533.529-.269.307-.437.808-.438 1.578v.021c0 .265.021.562.063.893Zm-1.626 0c.042-.331.063-.628.063-.894v-.02c-.001-.77-.169-1.271-.438-1.578-.341-.391-1.046-.69-2.533-.529-1.505.163-2.347.537-2.824 1.025-.462.472-.705 1.179-.705 2.319 0 1.211.175 1.926.558 2.361.365.414 1.084.751 2.657.751 1.21 0 1.902-.394 2.344-.938.475-.584.742-1.44.878-2.497Z","googlegemini":"M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81","cursor":"M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23","x":"M14.234 10.162 22.977 0h-2.072l-7.591 8.824L7.251 0H.258l9.168 13.343L.258 24H2.33l8.016-9.318L16.749 24h6.993zm-2.837 3.299-.929-1.329L3.076 1.56h3.182l5.965 8.532.929 1.329 7.754 11.09h-3.182z"};
+const D = 1440, H = 60;
+const NOW = new Date(2026, 11, 6, 10, 15);
+const base = () => [
+ {id:'claude', name:'Claude', color:'#D97757', logo:'claude', accounts:[
+  {name:'Personal', plan:'Max 20x', source:'Signed in', renew:[2026,11,19], credits:0, windows:[
+   {label:'Session', used:62, reset:108, span:300},
+   {label:'Weekly', used:41, reset:3*D+22*H+45, span:7*D},
+   {label:'Fable weekly', used:73, reset:3*D+22*H+45, span:7*D}]},
+  {name:'Work', plan:'Max 5x', source:'Detected', renew:[2027,0,3], credits:1, creditNote:'expires Dec 31', resetWhat:'session and weekly limits', windows:[
+   {label:'Session', used:91, reset:22, span:300},
+   {label:'Weekly', used:58, reset:2*D+3*H+45, span:7*D}]}]},
+ {id:'openai', name:'ChatGPT', color:'#10A37F', logo:'openai', accounts:[
+  {name:'Personal', plan:'Plus', source:'Signed in', renew:[2026,11,28], credits:2, resetWhat:'5-hour and weekly limits', windows:[
+   {label:'5-hour', used:34, reset:185, span:300},
+   {label:'Weekly', used:88, reset:3*D+8*H+15, span:7*D}]}]},
+ {id:'grokbuild', name:'Grok Build', color:'#8a8a8a', logo:'cursor', accounts:[
+  {name:'Team', plan:'Pro+', source:'Proxy Hub', renew:[2026,11,12], windows:[
+   {label:'Included', used:47, reset:5*D+13*H+45, span:30*D},
+   {label:'On-demand', used:37, value:'$18 of $50', reset:5*D+13*H+45, span:30*D}]}]},
+ {id:'copilot', name:'Copilot', color:'#6e7681', logo:'githubcopilot', accounts:[
+  {name:'Personal', plan:'Pro', source:'Detected', renew:[2027,1,2], windows:[
+   {label:'AI credits', used:75, value:'1,128 of 1,500', reset:25*D+13*H+45, span:31*D}]}]},
+ {id:'gemini', name:'Gemini', color:'#4285F4', logo:'googlegemini', accounts:[
+  {name:'Work', plan:'AI Pro', source:'Detected', renew:[2026,11,30], broken:'Login expired 3h ago', windows:[
+   {label:'5-hour', used:18, reset:140, span:300},
+   {label:'Weekly', used:22, reset:4*D+2*H, span:7*D}]}]},
+ {id:'grok', name:'Grok', color:'#777', logo:'x', accounts:[
+  {name:'Personal', plan:'SuperGrok', source:'Signed in', renew:[2026,11,22], windows:[
+   {label:'Weekly pool', used:96, reset:21*H+45, span:7*D}]}]},
+];
+let data = base();
+const ST = u => u >= 95 ? 'crit' : u >= 80 ? 'warn' : '';
+const pace = w => Math.max(0, Math.min(100, 100 * (1 - w.reset / w.span)));
+const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const at = m => new Date(NOW.getTime() + m * 60000);
+const hhmm = d => String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
+function dur(m){ m = Math.round(m); if (m < 60) return m + 'm'; if (m < D) return Math.floor(m/H) + 'h ' + String(m%H).padStart(2,'0') + 'm'; return Math.floor(m/D) + 'd ' + Math.floor((m%D)/H) + 'h'; }
+function when(m){ if (m < D) return dur(m); const d = at(m); if (m < 7*D) return DAYS[d.getDay()] + ' ' + hhmm(d); return MON[d.getMonth()] + ' ' + d.getDate(); }
+function renewDays(r){ return Math.round((new Date(r[0], r[1], r[2]) - new Date(2026,11,6)) / 864e5); }
+function renewShort(r){ const d = new Date(r[0], r[1], r[2]); return MON[d.getMonth()] + ' ' + d.getDate(); }
+const logo = (p, s) => '<svg class="logo" viewBox="0 0 24 24" aria-hidden="true"' + (s ? ' style="width:' + s + 'px;height:' + s + 'px"' : '') + '><path fill="currentColor" d="' + LOGO[p.logo || p] + '"/></svg>';
+const I = {
+ refresh:'<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>',
+ refreshSpin:'<svg class="spin" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg>',
+ gear15:'<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M14.2 8h-1.6M3.4 8H1.8M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1M12.4 12.4l-1.1-1.1M4.7 4.7 3.6 3.6"/></svg>',
+ chart:'<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 13.5h11M4.5 11V8M8 11V4M11.5 11V6.5"/></svg>',
+ alert:'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.6M8 11h0"/></svg>',
+ offline:'<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2l12 12M5.2 8.6a4 4 0 0 1 2-1.1M2.5 6a8 8 0 0 1 2.7-1.8M10.4 7.6a4 4 0 0 1 .9.8M8 4a8 8 0 0 1 5.5 2M8 12h0"/></svg>',
+ users:'<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="7" r="3"/><path d="M2.5 16c.8-2.6 3-4 5.5-4s4.7 1.4 5.5 4"/><path d="M13.5 4.2a3 3 0 0 1 0 5.6M15.5 12.4c1 .7 1.7 1.9 2 3.6"/></svg>',
+ bell:'<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8.5a5 5 0 0 1 10 0c0 4 1.5 5.5 1.5 5.5h-13S5 12.5 5 8.5Z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/></svg>',
+ gear:'<svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M14.2 8h-1.6M3.4 8H1.8M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1M12.4 12.4l-1.1-1.1M4.7 4.7 3.6 3.6"/></svg>',
+ grip:'<svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1.2"/><circle cx="7" cy="3" r="1.2"/><circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="3" cy="11" r="1.2"/><circle cx="7" cy="11" r="1.2"/></svg>',
+ more:'<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>',
+ cal:'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3"/></svg>',
+ chev:'<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>',
+ x:'<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg>'
+};
+function derived(){
+  const all = []; data.forEach(p => p.accounts.forEach(a => a.windows.forEach(w => all.push({p, a, w}))));
+  const live = all.filter(x => !x.a.broken);
+  return {all, live, over: live.filter(x => x.w.used >= 80).length, tight: live.slice().sort((x, y) => y.w.used - x.w.used)[0], next: live.slice().sort((x, y) => x.w.reset - y.w.reset)[0]};
+}
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+function prep(){ seed = 7; data.forEach(p => p.accounts.forEach(a => a.windows.forEach(w => { w.daily = Array.from({length:7}, (_, i) => i === 6 ? w.used : Math.round(Math.max(4, Math.min(100, w.used * (0.45 + rnd() * 0.75))))); }))); }
+const paceDelta = w => Math.round(w.used - pace(w));
+function paceTxt(w){ const d = paceDelta(w); if (Math.abs(d) < 5) return '<span class="muted">On pace</span>'; return d > 0 ? '<span class="pace-ahead">' + d + '% ahead</span>' : '<span class="muted">' + (-d) + '% under</span>'; }
+function bar(w){ return '<div class="bar" role="meter" aria-valuenow="' + w.used + '" aria-valuemin="0" aria-valuemax="100" aria-label="' + w.label + ' ' + w.used + '% used"><i style="width:' + w.used + '%"></i><b style="left:' + pace(w) + '%"></b></div>'; }
+function spark(w){ return '<div class="spark" aria-label="Daily peak, last 7 days">' + w.daily.map(v => '<i class="' + ST(v) + '" style="height:' + Math.max(2, v * 0.16) + 'px"></i>').join('') + '</div>'; }
+
+/* ================= tray icon ================= */
+function meterIcon(u, c, stateColor){
+  const h = 10 * u / 100; const f = stateColor || c;
+  return '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.75" y="1.75" width="10.5" height="12.5" rx="2.5" fill="none" stroke="' + c + '" stroke-width="1.5"/><rect x="4.5" y="' + (12.5 - h) + '" width="7" height="' + h + '" rx="1" fill="' + f + '"/></svg>';
+}
+
+/* ================= popup ================= */
+function pRow(w, st){
+  if (st === 'first') return '<div class="p-row"><span class="lbl">' + w.label + '</span><div class="bar"></div><span class="pct"><span class="sk" style="width:28px;height:10px"></span></span><span class="rst"><span class="sk" style="width:44px;height:10px"></span></span></div>';
+  return '<div class="p-row ' + ST(w.used) + '"><span class="lbl">' + w.label + '</span>' + bar(w) + '<span class="pct num">' + w.used + '%</span><span class="rst num">' + when(w.reset) + '</span></div>';
+}
+function pAcct(p, a, st){
+  let h = '<div class="p-acct' + (a.broken || st === 'offline' ? ' stale' : '') + '"><div class="p-acct-h"><span class="n">' + a.name + '</span><span class="m">' + a.plan + '</span><span class="rn">Renews ' + renewShort(a.renew) + ' · ' + renewDays(a.renew) + 'd</span></div>';
+  if (a.broken) h += '<div class="p-broken">' + I.alert + '<span>' + a.broken + '</span><button class="btn sm">Sign in</button></div>';
+  h += a.windows.map(w => pRow(w, st)).join('');
+  if (a.credits && st !== 'first' && st !== 'offline') {
+    h += st === 'confirm' && a.name === 'Work'
+      ? '<div class="p-confirm" role="alertdialog" aria-label="Confirm reset"><p>' + (a.credits === 1 ? 'Spend your last reset credit' : 'Spend 1 of ' + a.credits + ' reset credits') + ' to refill ' + p.name + ' ' + a.name + ' ' + a.resetWhat + ' now?</p><div class="acts"><button class="btn sm">Cancel</button><button class="btn sm pri">Reset now</button></div></div>'
+      : '<div class="p-credit"><span>' + a.credits + ' reset credit' + (a.credits > 1 ? 's' : '') + (a.creditNote ? ' · ' + a.creditNote : '') + '</span><button class="btn sm">Use credit</button></div>';
+  }
+  return h + '</div>';
+}
+function popup(mode, st){
+  const d = derived();
+  const foot = (t) => '<footer class="p-foot"><span>' + t + '</span><div><button class="icon-btn" aria-label="Open Dashboard">' + I.chart + '</button><button class="icon-btn" aria-label="Open Settings">' + I.gear15 + '</button></div></footer>';
+  if (st === 'empty') {
+    return '<div class="pop t ' + mode + '"><div class="p-empty"><b>No accounts yet</b><p>Headroom found 2 logins on this Mac.</p>' +
+      '<div class="p-found">' + logo('claude', 16) + '<div>Claude Code<small>Max 5x</small></div><button class="btn sm">Add</button></div>' +
+      '<div class="p-found">' + logo('openai', 16) + '<div>Codex CLI<small>Plus</small></div><button class="btn sm">Add</button></div>' +
+      '<div style="margin-top:12px"><button class="btn pri">Add another account</button></div></div>' + foot('') + '</div>';
+  }
+  let head;
+  if (st === 'first') head = '<div class="p-sum"><b>Checking 7 accounts…</b><button class="icon-btn" aria-label="Refresh" disabled>' + I.refreshSpin + '</button></div><div class="p-sub">This takes a few seconds the first time.</div>';
+  else if (st === 'offline') head = '<div class="p-sum"><b>Offline</b><button class="icon-btn" aria-label="Retry now">' + I.refresh + '</button></div><div class="p-sub">Showing values from 09:41. Retrying every minute.</div>';
+  else if (st === 'clear') head = '<div class="p-sum"><b>All limits under 80%</b><button class="icon-btn" aria-label="Refresh">' + I.refresh + '</button></div><div class="p-sub">Next refill: ' + d.next.p.name + ' ' + d.next.a.name + ' ' + d.next.w.label.toLowerCase() + ' in ' + dur(d.next.w.reset) + '</div>';
+  else head = '<div class="p-sum"><b>' + d.over + ' limits over 80%</b><button class="icon-btn" aria-label="Refresh">' + (st === 'refresh' ? I.refreshSpin : I.refresh) + '</button></div><div class="p-sub">Next refill: ' + d.next.p.name + ' ' + d.next.a.name + ' ' + d.next.w.label.toLowerCase() + ' in ' + dur(d.next.w.reset) + '</div>';
+  const ft = st === 'first' || st === 'refresh' ? 'Updating…' : st === 'offline' ? 'Last update 09:41' : 'Updated 1m ago';
+  return '<div class="pop t ' + mode + '"><header class="p-head">' + head + '</header>' +
+    data.map(p => '<section class="p-prov"><div class="p-prov-h">' + logo(p) + '<span>' + p.name + '</span></div>' + p.accounts.map(a => pAcct(p, a, st)).join('') + '</section>').join('') + foot(ft) + '</div>';
+}
+function popupScreen(st){
+  if (st === 'clear') { data = base(); data.forEach(p => p.accounts.forEach(a => { delete a.broken; a.windows.forEach(w => { if (w.used >= 80) w.used = Math.round(w.used * 0.62); }); })); }
+  else data = base();
+  const d = derived();
+  const pinTight = id => Math.max(...data.find(p => p.id === id).accounts.filter(a => !a.broken).flatMap(a => a.windows.map(w => w.used)));
+  const tray = (m) => { const c = m === 'dark' ? '#ececec' : '#1b1b1b';
+    if (st === 'empty') return '<span class="tray" title="Headroom">' + meterIcon(0, c) + '</span>';
+    return ['claude', 'openai'].map((id, i) => '<span class="tray"' + (i ? ' style="background:none"' : '') + ' title="Headroom">' + logo(id).replace('fill="currentColor"', 'fill="' + c + '"') + '<span>' + (st === 'first' || st === 'offline' ? '–' : pinTight(id) + '%') + '</span></span>').join(''); };
+  return '<div class="pstages">' + ['light','dark'].map(m => '<section class="pstage ' + m + '"><div class="menubar">' + tray(m) + '<span style="opacity:.85">Sun 6 Dec 10:15</span></div><div class="popwrap">' + popup(m, st) + '</div></section>').join('') + '</div>';
+}
+
+/* ================= dashboard ================= */
+function lanes(){
+  const x = m => 100 * Math.min(m, 7*D) / (7*D);
+  const mid = (24*60) - (10*60+15);
+  let axis = '<div class="lane-axis"><span style="left:0">Today</span>';
+  for (let i = 1; i < 7; i++) { const m = mid + (i-1)*D; const dd = at(m); axis += '<span style="left:' + x(m) + '%">' + DAYS[dd.getDay()] + ' ' + dd.getDate() + '</span>'; }
+  axis += '</div>';
+  let rows = '';
+  data.forEach(p => p.accounts.forEach(a => {
+    let lane = '';
+    for (let i = 1; i < 7; i++) lane += '<div class="vline" style="left:' + x(mid + (i-1)*D) + '%"></div>';
+    const evs = [];
+    a.windows.forEach(w => { if (w.reset <= 7*D) evs.push({m:w.reset, cls:ST(w.used) + (a.broken ? ' stale' : ''), label: w.span <= 300 ? '' : w.label}); });
+    const n = renewDays(a.renew); if (n <= 7) evs.push({m:n*D - (10*60+15), cls:'renew', label:'Renews'});
+    const merged = []; evs.sort((p1, p2) => p1.m - p2.m).forEach(e => { const q = merged.find(z => Math.abs(z.m - e.m) < 90); if (q) { q.label = [q.label, e.label].filter(Boolean).join(' · '); if (e.cls === 'renew') q.cls = 'renew'; } else merged.push({...e}); });
+    merged.forEach(e => { lane += '<div class="mk ' + e.cls + '" style="left:' + x(e.m) + '%"></div>' + (e.label ? '<div class="mk-l" style="left:' + x(e.m) + '%">' + e.label + '</div>' : ''); });
+    lane += '<div class="now-line" style="left:0"></div>';
+    rows += '<div class="lane-n">' + logo(p) + '<b>' + p.name + '</b>' + a.name + '</div><div class="lane">' + lane + '</div>';
+  }));
+  return '<section class="lanes"><div class="sect-h"><h2>Refills and renewals, next 7 days</h2><div class="legend"><span><i></i>Limit refills</span><span><i class="d"></i>Renewal</span></div></div><div class="lane-grid"><div></div>' + axis + rows + '</div></section>';
+}
+function calEvents(){
+  const ev = {};
+  const add = (d, e) => { const k = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); (ev[k] = ev[k] || []).push(e); };
+  data.forEach(p => p.accounts.forEach(a => {
+    add(new Date(a.renew[0], a.renew[1], a.renew[2]), {cls:'renew'});
+    a.windows.forEach(w => { if (w.span > 300) { add(at(w.reset), {cls:ST(w.used)}); if (w.span === 7*D) [1,2,3].forEach(k => add(at(w.reset + k*7*D), {cls:''})); } });
+  }));
+  return ev;
+}
+function miniCal(){
+  const ev = calEvents();
+  const start = new Date(2026, 10, 30);
+  let g = '<div class="cal-g">' + ['M','T','W','T','F','S','S'].map(x => '<div class="dw">' + x + '</div>').join('');
+  for (let i = 0; i < 35; i++) { const d = new Date(2026, 10, 30 + i); const k = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); const e = ev[k] || []; g += '<div class="d' + (d.getMonth() !== 11 ? ' out' : '') + (d.getMonth() === 11 && d.getDate() === 6 ? ' today' : '') + '">' + d.getDate() + '<div class="dots">' + e.slice(0, 3).map(x => '<i class="' + x.cls + '"></i>').join('') + '</div></div>'; }
+  return '<div class="cal-h"><h2>December 2026</h2></div>' + g + '</div>';
+}
+function upcoming(){
+  const rows = []; data.forEach(p => p.accounts.forEach(a => rows.push({p, a, n:renewDays(a.renew)}))); rows.sort((x, y) => x.n - y.n);
+  return '<div class="up-list"><div class="sect-h" style="margin-bottom:6px"><h2>Renewals</h2></div>' + rows.map(r => '<div class="up-row">' + logo(r.p) + '<span class="what">' + r.p.name + ' <span>' + r.a.name + '</span></span><span class="when num">' + renewShort(r.a.renew) + ' · ' + r.n + 'd</span></div>').join('') + '</div>';
+}
+function series(w){
+  const E = w.span - w.reset; const n = Math.max(2, Math.round(E / 60)); const pts = []; let acc = 0; const ws = [];
+  for (let i = 0; i < n; i++) { const t = at(-E + i*60); const h = t.getHours(); const wk = t.getDay() % 6 !== 0; ws.push((h >= 9 && h <= 19 ? 1 : 0.12) * (wk ? 1 : 0.4) * (0.5 + rnd())); }
+  const tot = ws.reduce((a, b) => a + b, 0);
+  ws.forEach((v, i) => { acc += v; pts.push([i / n, w.used * acc / tot]); });
+  return {pts, E};
+}
+function burn(w, W, Hh){
+  const L = 42, R = 12, T = 22, B = 26; const iw = W - L - R, ih = Hh - T - B;
+  const s = series(w); const nowX = L + iw * (s.E / w.span);
+  const X = f => L + iw * f * (s.E / w.span), Y = v => T + ih * (1 - v / 100);
+  let g = '<svg class="chart" viewBox="0 0 ' + W + ' ' + Hh + '" role="img" aria-label="' + w.label + ' use in this window">';
+  [0, 50, 80, 95, 100].forEach(v => { const th = v === 80 || v === 95; g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="' + (v === 80 ? 'var(--warn)' : v === 95 ? 'var(--crit)' : 'var(--hair)') + '" stroke-opacity="' + (th ? .5 : 1) + '"' + (th ? ' stroke-dasharray="3 3"' : '') + '/>' + (v === 95 ? '' : '<text x="' + (L - 8) + '" y="' + (Y(v) + 4) + '" text-anchor="end">' + v + '%</text>'); });
+  for (let i = 0; i <= 7; i++) { const x = L + iw * i / 7; const dd = at(-s.E + i * D); g += '<text x="' + x + '" y="' + (Hh - 6) + '" text-anchor="' + (i === 0 ? 'start' : i === 7 ? 'end' : 'middle') + '">' + DAYS[dd.getDay()] + '</text>'; }
+  g += '<line x1="' + L + '" y1="' + Y(0) + '" x2="' + (W - R) + '" y2="' + Y(100) + '" stroke="var(--ink)" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="1 4" stroke-linecap="round"/>';
+  const d = s.pts.map((p, i) => (i ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join(' ');
+  const c = ST(w.used) ? 'var(--' + ST(w.used) + ')' : 'var(--fill)';
+  g += '<path d="' + d + ' L ' + nowX + ' ' + Y(w.used) + ' L ' + nowX + ' ' + Y(0) + ' L ' + L + ' ' + Y(0) + 'Z" fill="' + c + '" fill-opacity=".10"/><path d="' + d + '" fill="none" stroke="' + c + '" stroke-width="2" stroke-linejoin="round"/>';
+  const rate = w.used / s.E; const outM = (100 - w.used) / rate; const endM = Math.min(outM, w.reset); const endV = w.used + rate * endM;
+  g += '<line x1="' + nowX + '" y1="' + Y(w.used) + '" x2="' + (nowX + iw * endM / w.span) + '" y2="' + Y(Math.min(100, endV)) + '" stroke="' + c + '" stroke-width="2" stroke-dasharray="4 4"/>';
+  g += '<circle cx="' + nowX + '" cy="' + Y(w.used) + '" r="4" fill="' + c + '" stroke="var(--raised)" stroke-width="2"/><line x1="' + nowX + '" x2="' + nowX + '" y1="' + T + '" y2="' + Y(0) + '" stroke="var(--ink)" stroke-opacity=".5"/><text x="' + nowX + '" y="' + (T - 8) + '" text-anchor="middle" style="fill:var(--ink)">Now</text>';
+  return {svg: g + '</svg>', outM};
+}
+function detail(p, a, w, W){
+  const b = burn(w, W, 220); const out = at(b.outM);
+  const runs = b.outM < w.reset ? 'At this pace it runs out <b>' + DAYS[out.getDay()] + ' ' + hhmm(out) + '</b>, ' + dur(w.reset - b.outM) + ' before it refills.' : 'At this pace it lasts until it refills.';
+  return {b, runs};
+}
+function dashboard(det){
+  data = base(); prep();
+  const d = derived();
+  const selP = data[1], selA = selP.accounts[0], selW = selA.windows[1];
+  let t = '<table class="tbl"><thead><tr><th>Limit</th><th>Used</th><th>Pace</th><th>Last 7 days</th><th class="r">Refills</th><th class="r">Renews</th></tr></thead><tbody>';
+  data.forEach(p => p.accounts.forEach(a => {
+    t += '<tr class="acct' + (a.broken ? ' stale' : '') + '"><td class="keep" colspan="5"><span class="prov-cell">' + logo(p) + '<b style="font-weight:600">' + p.name + '</b><span>' + a.name + '</span><span class="muted">' + a.plan + '</span>' + (a.broken ? '<span class="err" style="display:inline-flex;align-items:center;gap:5px;margin-left:8px">' + I.alert + a.broken + '</span><button class="btn sm" style="margin-left:6px">Sign in</button>' : '') + (a.credits ? '<span class="muted" style="margin-left:8px">' + a.credits + ' reset credit' + (a.credits > 1 ? 's' : '') + '</span>' : '') + '</span></td><td class="r keep num muted">' + renewShort(a.renew) + ' · ' + renewDays(a.renew) + 'd</td></tr>';
+    a.windows.forEach(w => {
+      const sel = det !== 'none' && w === selW;
+      t += '<tr class="lim ' + ST(w.used) + (a.broken ? ' stale' : '') + (sel ? ' sel' : '') + '" tabindex="0"><td style="padding-left:22px" class="muted">' + w.label + (w.value ? ' · ' + w.value : '') + '</td><td><div class="usedcell">' + bar(w) + '<span class="pct num" style="text-align:right">' + w.used + '%</span></div></td><td>' + paceTxt(w) + '</td><td>' + spark(w) + '</td><td class="r num muted">' + when(w.reset) + '</td><td></td></tr>';
+    });
+  }));
+  t += '</tbody></table>';
+  let drawer = '';
+  if (det === 'drawer') {
+    const x = detail(selP, selA, selW, 416);
+    drawer = '<aside class="drawer t" role="dialog" aria-label="ChatGPT Personal weekly limit"><div class="drawer-h"><div><div class="prov-cell muted">' + logo(selP) + 'ChatGPT · Personal · Plus</div><div style="display:flex;align-items:baseline;gap:10px;margin-top:8px"><span class="big num" style="color:var(--warn-t)">' + selW.used + '%</span><span style="font-size:15px;font-weight:600">Weekly limit</span></div></div><button class="icon-btn" aria-label="Close detail">' + I.x + '</button></div><div class="proj">' + x.runs + '</div>' + x.b.svg + '<div class="legend" style="margin-top:2px"><span><i style="background:var(--warn)"></i>Used</span><span><i class="t"></i>Even pace</span><span>Dashed: projection</span></div><dl class="facts"><dt>Pace</dt><dd>' + paceTxt(selW) + '</dd><dt>Refills</dt><dd class="num">' + when(selW.reset) + ' · in ' + dur(selW.reset) + '</dd><dt>Window</dt><dd>7 days</dd><dt>Reset credits</dt><dd>2 banked</dd></dl><div style="margin-top:16px"><button class="btn">Use reset credit</button></div></aside>';
+  }
+  return '<div class="win t dash"><div class="titlebar"><span class="lights"><i></i><i></i><i></i></span>Headroom</div><header class="dash-head"><div class="sum"><b>' + d.over + ' of ' + d.live.length + ' limits over 80%</b><div>Tightest: ' + d.tight.p.name + ' ' + d.tight.w.label.toLowerCase() + ' at ' + d.tight.w.used + '%, refills in ' + dur(d.tight.w.reset) + ' · Gemini Work needs a new login</div></div><div class="seg"><button aria-pressed="false">24 hours</button><button aria-pressed="true">7 days</button><button aria-pressed="false">30 days</button></div><button class="btn">' + I.refresh + 'Refresh</button></header>' + lanes() + '<div class="d1-body"><section class="d1-main"><div class="sect-h"><h2>All limits</h2><div class="legend"><span><i class="t"></i>Even pace</span></div></div>' + t + '</section><aside class="d1-rail">' + miniCal() + upcoming() + '</aside>' + drawer + '</div></div>';
+}
+
+/* ================= settings ================= */
+function accountsPane(){
+  data = base();
+  let l = '<div class="acc-list">';
+  data.forEach(p => p.accounts.forEach(a => {
+    l += '<div class="acc"><span class="grip" aria-label="Drag to reorder">' + I.grip + '</span>' + logo(p, 16) + '<div class="nm"><b>' + p.name + ' · ' + a.name + '</b><small>' + (a.broken ? '<span class="err">' + a.broken + '</span>' : a.plan) + '</small></div>' + (a.broken ? '<button class="btn sm">Sign in</button>' : '<span class="badge">' + a.source + '</span>') + '<span class="field num date" title="Renewal Date">' + I.cal + renewShort(a.renew) + ', ' + a.renew[0] + '</span><button class="icon-btn" aria-label="More for ' + p.name + ' ' + a.name + '">' + I.more + '</button></div>';
+  }));
+  return l + '</div><div class="acc-foot"><span class="muted" style="font-size:12px">Drag to set the order in the tray popup.</span><button class="btn pri">Add account</button></div>';
+}
+const alertsPane = () => '<div class="rowc"><div class="lab">Warn at</div><span class="stepper"><button aria-label="Lower">−</button><span class="num">80%</span><button aria-label="Raise">+</button></span></div><div class="rowc"><div class="lab">Critical at</div><span class="stepper"><button aria-label="Lower">−</button><span class="num">95%</span><button aria-label="Raise">+</button></span></div><div class="thr-viz" aria-hidden="true"><span style="left:80%">80</span><span style="left:95%">95</span></div><div class="rowc"><div class="lab">Notify when a limit crosses a threshold</div><span class="sw on" role="switch" aria-checked="true"></span></div><div class="rowc"><div class="lab">Notify when a login expires</div><span class="sw on" role="switch" aria-checked="true"></span></div><div class="rowc"><div class="lab">Remind me before a renewal</div><span class="field w">3 days before ' + I.chev + '</span></div>';
+const generalPane = () => '<div class="rowc"><div class="lab">Refresh every</div><span class="field w">5 minutes ' + I.chev + '</span></div><div class="rowc"><div class="lab">Launch at login</div><span class="sw on" role="switch" aria-checked="true"></span></div><div class="rowc"><div class="lab">Appearance</div><span class="seg"><button aria-pressed="true">System</button><button aria-pressed="false">Light</button><button aria-pressed="false">Dark</button></span></div><div class="rowc"><div class="lab">Menu bar<small>What sits next to the icon</small></div><span class="seg"><button aria-pressed="false">Tightest limit</button><button aria-pressed="true">Pinned providers</button></span></div><div class="rowc"><div class="lab">Pinned<small>Up to 3. Each shows the tightest of its accounts.</small></div><span class="chips">' + [['claude','Claude',1],['openai','ChatGPT',1],['cursor','Grok Build',0],['githubcopilot','Copilot',0],['googlegemini','Gemini',0],['x','Grok',0]].map(([k, n, on]) => '<button class="chip' + (on ? ' on' : '') + '" aria-pressed="' + !!on + '">' + logo(k, 12) + n + '</button>').join('') + '</span></div>';
+function sheet(){
+  return '<div class="scrim"><div class="sheet t" role="dialog" aria-label="Add account"><h3>Add account</h3>' +
+   '<div class="sub">Found on this Mac</div>' +
+   '<div class="src">' + logo('claude', 16) + '<div>Claude Code login<small>Max 5x · read only, Headroom never refreshes it</small></div><button class="btn sm">Add</button></div>' +
+   '<div class="src">' + logo('openai', 16) + '<div>Codex CLI login<small>Plus · already added as ChatGPT Personal</small></div><span class="muted" style="font-size:12px">Added</span></div>' +
+   '<div class="sub">Sign in</div><div class="prov-grid">' + [['claude','Claude'],['openai','ChatGPT'],['cursor','Grok Build'],['githubcopilot','Copilot'],['googlegemini','Gemini'],['x','Grok']].map(([k, n]) => '<button>' + logo(k) + n + '</button>').join('') + '</div>' +
+   '<div class="sub">Proxy Hub</div><div class="hub"><div class="input">http://127.0.0.1:8317</div><button class="btn">Connect</button></div>' +
+   '<div class="sheet-foot"><button class="btn">Done</button></div></div></div>';
+}
+function settings(pane){
+  const p = pane === 'add' ? 'accounts' : pane;
+  const body = p === 'accounts' ? accountsPane() : p === 'alerts' ? alertsPane() : generalPane();
+  const title = {accounts:'Accounts', alerts:'Alerts', general:'General'}[p];
+  return '<div class="win t set"><div class="titlebar"><span class="lights"><i></i><i></i><i></i></span>' + title + '</div><div class="toolbar" role="tablist"><button role="tab" aria-pressed="' + (p === 'accounts') + '">' + I.users + 'Accounts</button><button role="tab" aria-pressed="' + (p === 'alerts') + '">' + I.bell + 'Alerts</button><button role="tab" aria-pressed="' + (p === 'general') + '">' + I.gear + 'General</button></div><div class="set-body">' + body + '</div>' + (pane === 'add' ? sheet() : '') + '</div>';
+}
+
+/* ================= tray sheet ================= */
+function traySheet(){
+  const stateHex = {'':'#4b5563', warn:'#b45309', crit:'#c81e1e'};
+  const winNum = (n) => '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x=".5" y=".5" width="15" height="15" rx="3" fill="' + stateHex[ST(n)] + '"/><text x="8" y="11.6" text-anchor="middle" font-family="Segoe UI,Arial" font-weight="700" font-size="9.5" fill="#fff">' + n + '</text></svg>';
+  const pinned = [['claude', 91], ['openai', 88]];
+  const macPinned = (cls, c) => '<div class="mbar ' + cls + '">' + pinned.map(([k, u]) => '<span class="tray" style="background:none">' + logo(k).replace('fill="currentColor"', 'fill="' + c + '"') + '<span>' + u + '%</span></span>').join('') + '<span style="opacity:.8">Sun 6 Dec 10:15</span></div>';
+  const macTight = (cls, c) => '<div class="mbar ' + cls + '"><span class="tray" style="background:none">' + meterIcon(96, c) + '<span>96%</span></span><span style="opacity:.8">Sun 6 Dec 10:15</span></div>';
+  const winPinned = cls => '<div class="task ' + cls + '"><span class="tip">Claude · Work · Session 91%</span>' + pinned.map(([, u]) => winNum(u)).join('') + '<span>10:15</span></div>';
+  const winTight = cls => '<div class="task ' + cls + '"><span class="tip">Grok · Weekly pool 96%</span>' + meterIcon(96, cls === 'l' ? '#111' : '#fff', stateHex.crit) + '<span>10:15</span></div>';
+  return '<div class="tsheet t"><div class="tgrid"><div class="tcell"><h2>macOS · Pinned providers (default)</h2>' + macPinned('l', '#1b1b1b') + macPinned('d', '#ececec') + '<p class="muted" style="font-size:12px;margin:10px 0 18px">One status item per pinned provider: its logo as a template icon and the tightest % across its accounts as the title. The first 2 providers you add are pinned; up to 3.</p><h2>macOS · Tightest limit</h2>' + macTight('l', '#1b1b1b') + macTight('d', '#ececec') + '<p class="muted" style="font-size:12px;margin:10px 0 0">One item: the meter fills to the tightest limit; the title is its %.</p></div><div class="tcell"><h2>Windows · Pinned providers</h2>' + winPinned('') + winPinned('l') + '<p class="muted" style="font-size:12px;margin:10px 0 18px">No text beside tray icons on Windows: each pinned provider gets its own icon with the % drawn in, on its state colour. The tooltip names provider, account and limit.</p><h2>Windows · Tightest limit</h2>' + winTight('') + winTight('l') + '<p class="muted" style="font-size:12px;margin:10px 0 0">The meter fills in the state colour.</p></div></div><p class="muted" style="font-size:12px;margin:16px 0 0">Linux: as macOS where the tray host shows titles; the icon alone elsewhere.</p></div>';
+}
+
+/* ================= primitives ================= */
+function primitives(mode){
+  const sw = (name, v, role) => '<div class="swatch"><div style="background:var(' + v + ')"></div><p><b>' + name + '</b>' + role + '<br><span>' + v + '</span></p></div>';
+  const colors = [
+    ['Ink','--ink','Text, pace tick'],['Muted','--muted','Labels, secondary text'],['Faint','--faint','Disabled, off-month days'],['Hairline','--hair','Separators, field edges'],['Track','--track','Bar track, skeleton'],['Button','--btn','Default button fill'],
+    ['Background','--bg','Window surface'],['Sunken','--sunken','Wells'],['Raised','--raised','Sheets, drawer, fields'],['Popover','--pop','Tray popup (over vibrancy)'],['Accent','--fill','Normal bars, primary'],['Selection','--sel','Selected row, today'],
+    ['Warn','--warn','Bars at ≥ warn threshold'],['Warn text','--warn-t','Warn % and pace text'],['Critical','--crit','Bars at ≥ critical'],['Critical text','--crit-t','Critical %, errors'],['Primary ink','--pri-ink','Text on primary'],['Accent text','--fill-t','Links, today']
+  ];
+  const type = [
+    ['Summary','15/20 · 600 · Inter','<span style="font-size:15px;font-weight:600">3 of 11 limits over 80%</span>'],
+    ['Popup summary','14/18 · 600 · Inter','<span style="font-size:14px;font-weight:600">3 limits over 80%</span>'],
+    ['Body / row','13/18 · 400–500 · Inter','<span>Personal <span class="muted">Max 20x</span></span>'],
+    ['Small','12/16 · 400 · Inter','<span style="font-size:12px" class="muted">Renews Dec 19 · 13d</span>'],
+    ['Micro','11/14 · 400 · Inter','<span style="font-size:11px" class="muted">Mon 7 · Tue 8</span>'],
+    ['Figures','12/16 · 400–500 · JetBrains Mono, -0.01em','<span class="num">62%  1h 48m  Thu 09:00</span>'],
+    ['Detail figure','32/36 · 500 · JetBrains Mono, -0.02em','<span class="num" style="font-size:32px;font-weight:500;letter-spacing:-.02em">88%</span>'],
+  ];
+  const w1 = {label:'Session', used:62, reset:108, span:300}, w2 = {label:'Session', used:91, reset:22, span:300}, w3 = {label:'Weekly', used:96, reset:1305, span:10080};
+  return '<div class="prim t">' +
+   '<section><div class="sect-h"><h2>Colour roles · ' + (mode === 'dark' ? 'dark' : 'light') + '</h2><span class="muted" style="font-size:12px">Accent hue 251, neutrals tinted 255 (ink) and 75 (surfaces)</span></div><div class="sw-grid">' + colors.map(c => sw(...c)).join('') + '</div></section>' +
+   '<section><div class="sect-h"><h2>Type</h2></div>' + type.map(t => '<div class="scale-row"><span class="k">' + t[0] + '</span><span class="v">' + t[1] + '</span>' + t[2] + '</div>').join('') + '</section>' +
+   '<section style="display:grid;grid-template-columns:1fr 1fr;gap:32px"><div><div class="sect-h"><h2>Spacing (4 px grid)</h2></div><div class="space-row">' + [[4,'tight'],[8,'item'],[12,'row gap'],[16,'group / inset'],[24,'section'],[32,'page']].map(([v, n]) => '<div><i style="width:' + v + 'px"></i>' + v + '<br>' + n + '</div>').join('') + '</div></div><div><div class="sect-h"><h2>Radii</h2></div><div class="rad-row">' + [[2,'bar'],[6,'control'],[8,'list, confirm'],[12,'popup, window, sheet']].map(([v, n]) => '<div style="border-radius:' + v + 'px">' + v + ' · ' + n + '</div>').join('') + '</div></div></section>' +
+   '<section><div class="sect-h"><h2>Components</h2></div><div class="comp-grid">' +
+     '<div class="comp"><h3>Usage bar · normal, warn, critical, stale</h3>' + [w1, w2, w3].map(w => '<div class="row ' + ST(w.used) + '" style="display:grid;grid-template-columns:1fr 36px;gap:10px">' + bar(w) + '<span class="pct num" style="text-align:right">' + w.used + '%</span></div>').join('') + '<div class="row" style="display:grid;grid-template-columns:1fr 36px;gap:10px;opacity:.45">' + bar({label:'5-hour', used:18, reset:140, span:300}) + '<span class="pct num" style="text-align:right">18%</span></div></div>' +
+     '<div class="comp"><h3>Buttons · default, primary, small, disabled, pending</h3><div class="row"><button class="btn">Refresh</button><button class="btn pri">Add account</button></div><div class="row"><button class="btn sm">Use credit</button><button class="btn sm" disabled>Use credit</button><button class="btn sm pri" disabled>Resetting…</button></div><div class="row"><button class="icon-btn" aria-label="Refresh">' + I.refresh + '</button><button class="icon-btn" aria-label="Dashboard">' + I.chart + '</button><button class="icon-btn" aria-label="Settings">' + I.gear15 + '</button></div></div>' +
+     '<div class="comp"><h3>Controls</h3><div class="row"><span class="sw on"></span><span class="sw"></span><span class="seg"><button aria-pressed="true">System</button><button aria-pressed="false">Light</button><button aria-pressed="false">Dark</button></span></div><div class="row"><span class="stepper"><button>−</button><span class="num">80%</span><button>+</button></span><span class="field num date">' + I.cal + 'Dec 19, 2026</span></div><div class="row"><span class="badge">Signed in</span><span class="badge">Detected</span><span class="badge">Proxy Hub</span></div></div>' +
+     '<div class="comp"><h3>Pace</h3><div class="row"><span class="muted">On pace</span><span class="pace-ahead">29% ahead</span><span class="muted">11% under</span></div><div class="row legend"><span><i class="t"></i>Even pace tick on every bar</span></div></div>' +
+     '<div class="comp"><h3>Login expired</h3><div class="row err" style="font-size:12px;gap:8px">' + I.alert + '<span style="flex:1">Login expired 3h ago</span><button class="btn sm" style="color:var(--ink)">Sign in</button></div></div>' +
+     '<div class="comp"><h3>Timeline markers</h3><div class="row legend"><span><i></i>Refill</span><span><i style="background:var(--warn)"></i>Refill, warn</span><span><i style="background:var(--crit)"></i>Critical</span><span><i class="d"></i>Renewal</span></div></div>' +
+   '</div></section></div>';
+}
+
+const S = {screen:'popup', pst:'ok', det:'drawer', pane:'accounts', mode:'light'};
+function readHash(){ const q = new URLSearchParams(location.hash.slice(1)); for (const k in S) if (q.get(k)) S[k] = q.get(k); document.body.classList.toggle('shot', q.has('shot')); }
+function writeHash(){ location.hash = Object.entries(S).map(([k, v]) => k + '=' + v).join('&'); }
+function render(){
+  document.body.classList.toggle('dark', S.mode === 'dark' && S.screen !== 'popup');
+  const st = document.getElementById('stage');
+  st.innerHTML = S.screen === 'popup' ? popupScreen(S.pst) : S.screen === 'dash' ? dashboard(S.det) : S.screen === 'set' ? settings(S.pane) : S.screen === 'tray' ? traySheet() : primitives(S.mode);
+  document.querySelectorAll('.picker button').forEach(b => b.setAttribute('aria-pressed', S[b.dataset.k] === b.dataset.v));
+  document.querySelectorAll('.picker [data-for]').forEach(g => g.classList.toggle('off', !g.dataset.for.split(' ').includes(S.screen)));
+  document.title = 'Headroom mockups · ' + Object.values(S).join(' · ');
+}
+document.querySelector('.picker').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[b.dataset.k] = b.dataset.v; writeHash(); });
+addEventListener('keydown', e => { const m = {1:'popup',2:'dash',3:'set',4:'tray',5:'prim'}[e.key]; if (m) { S.screen = m; writeHash(); } });
+addEventListener('hashchange', () => { readHash(); render(); });
+readHash(); render();
+</script>
+</body>
+</html>
