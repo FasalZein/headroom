@@ -14,6 +14,7 @@ test-endpoints = []
 headroom-core.workspace = true
 serde_json.workspace = true
 base64.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 ureq.workspace = true
 # Read-only access to Cursor's local state database (Detected Account).
 rusqlite.workspace = true

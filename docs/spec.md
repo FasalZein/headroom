@@ -189,7 +189,8 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 
 - Claude windows map as herdr does: session → 5-hour, weekly_all → Weekly, weekly_scoped with a model scope → "Weekly · <model>", any other kind kept with its own label.
 - Codex windows: rate_limit primary and secondary windows (used_percent, limit_window_seconds, reset_at); Subscription name from plan_type; Reset Credits from rate_limit_reset_credits.
-- A Provider that reports only a money or credit balance with no span of time (for example OpenRouter credits) shows that balance as an Account detail, not as a Usage Window. See Further Notes, open question on the glossary.
+- A Provider that reports only a money or credit balance with no span of time (for example OpenRouter credits) shows that balance as an Account detail, not as a Usage Window. See Further Notes, open question on the glossary. As built in #10: a used/limit pair with a span of time (a Window Reset or a length) is a Usage Window, one without is a balance (`UsageReport.balances`).
+- Ollama (#10): Usage Windows from /api/balance (session and weekly percents, the monthly dollar allowance over its period), purchased credits as a balance, e-mail and plan from POST /api/me; /api/usage is spend history and is not read. OpenRouter: key limit and budget per their UTC reset period, free-model requests per UTC day, credits (total bought minus used) as a balance. Z.ai: token or credit limits under a day are the session window, longer ones weekly; web searches monthly; plan from the first subscription's productName.
 
 ### Account Sources
 

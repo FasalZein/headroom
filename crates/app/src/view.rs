@@ -1,7 +1,7 @@
 //! The walking skeleton's popup: an unstyled plain list (replaced by the designed popup).
 
 use chrono::{DateTime, Local};
-use headroom_core::{AccountId, AccountStatus, ProviderError, Snapshot, UnixTime, UsageWindow};
+use headroom_core::{AccountId, AccountStatus, Balance, ProviderError, Snapshot, UnixTime, UsageWindow};
 
 /// When the shown Snapshot was read, and whether a newer read is running. None before any read.
 pub fn last_read_line(snapshot: Option<&Snapshot>, reading: bool) -> Option<String> {
@@ -49,11 +49,14 @@ pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime) -> Vec<String> {
                 if let Some(plan) = &report.subscription {
                     out.push(format!("  Subscription: {plan}"));
                 }
-                if report.windows.is_empty() {
+                if report.windows.is_empty() && report.balances.is_empty() {
                     out.push("  No Usage Windows reported".into());
                 }
                 for w in &report.windows {
                     out.push(window_line(w, now));
+                }
+                for b in &report.balances {
+                    out.push(balance_line(b));
                 }
             }
             AccountStatus::Failed(ProviderError::LoginBroken { provider, .. }) => {
@@ -70,6 +73,14 @@ pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime) -> Vec<String> {
         }
     }
     out
+}
+
+/// A balance with no span of time: an Account detail, such as `Credits: $12.50 left`.
+fn balance_line(b: &Balance) -> String {
+    match b.limit_usd {
+        Some(limit) => format!("  {}: ${:.2} left of ${limit:.2}", b.label, b.remaining_usd),
+        None => format!("  {}: ${:.2} left", b.label, b.remaining_usd),
+    }
 }
 
 fn window_line(w: &UsageWindow, now: UnixTime) -> String {
@@ -127,6 +138,7 @@ mod tests {
         );
         let report = UsageReport {
             subscription: None,
+            balances: Vec::new(),
             windows: windows
                 .iter()
                 .enumerate()

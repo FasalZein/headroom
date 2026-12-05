@@ -49,6 +49,7 @@ fn documented_example_is_what_headroom_writes() {
         label: "someone@example.com".into(),
         status: AccountStatus::Ok(UsageReport {
             subscription: Some("plus".into()),
+            balances: Vec::new(),
             windows: vec![UsageWindow {
                 id: "codex:primary".into(),
                 label: "5-hour".into(),
@@ -161,6 +162,7 @@ fn window_without_reset_or_duration_has_explicit_nulls() {
         label: "someone@example.com".into(),
         status: AccountStatus::Ok(UsageReport {
             subscription: None,
+            balances: Vec::new(),
             windows: vec![UsageWindow {
                 id: "codex:secondary".into(),
                 label: "Weekly".into(),

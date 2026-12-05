@@ -310,6 +310,7 @@ pub fn map_current_period(body: &[u8], url: &str) -> Result<CurrentPeriod, Provi
     }
     Ok(CurrentPeriod::Report(UsageReport {
         subscription: None,
+        balances: Vec::new(),
         windows,
     }))
 }
@@ -389,7 +390,11 @@ pub fn map_summary(body: &[u8], url: &str) -> Result<UsageReport, ProviderError>
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    Ok(UsageReport { subscription, windows })
+    Ok(UsageReport {
+        subscription,
+        windows,
+        balances: Vec::new(),
+    })
 }
 
 impl Provider for CursorProvider {

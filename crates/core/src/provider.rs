@@ -17,6 +17,9 @@ pub enum ProviderId {
     /// Cursor, renamed Grok Build in November 2026 (cursor.com: "Cursor is now Grok Build").
     Cursor,
     Copilot,
+    Ollama,
+    OpenRouter,
+    Zai,
 }
 
 impl ProviderId {
@@ -25,6 +28,9 @@ impl ProviderId {
             ProviderId::Codex => "Codex",
             ProviderId::Cursor => "Grok Build (Cursor)",
             ProviderId::Copilot => "GitHub Copilot",
+            ProviderId::Ollama => "Ollama",
+            ProviderId::OpenRouter => "OpenRouter",
+            ProviderId::Zai => "Z.ai",
         }
     }
 
@@ -34,6 +40,9 @@ impl ProviderId {
             ProviderId::Codex => "codex",
             ProviderId::Cursor => "cursor",
             ProviderId::Copilot => "copilot",
+            ProviderId::Ollama => "ollama",
+            ProviderId::OpenRouter => "openrouter",
+            ProviderId::Zai => "zai",
         }
     }
 
@@ -43,6 +52,9 @@ impl ProviderId {
             "codex" => Some(ProviderId::Codex),
             "cursor" => Some(ProviderId::Cursor),
             "copilot" => Some(ProviderId::Copilot),
+            "ollama" => Some(ProviderId::Ollama),
+            "openrouter" => Some(ProviderId::OpenRouter),
+            "zai" => Some(ProviderId::Zai),
             _ => None,
         }
     }
@@ -53,6 +65,9 @@ impl ProviderId {
             ProviderId::Codex => "the Codex CLI",
             ProviderId::Cursor => "Grok Build (Cursor) or its CLI",
             ProviderId::Copilot => "your editor's Copilot plugin or the GitHub CLI (gh auth login)",
+            ProviderId::OpenRouter => "the OPENROUTER_API_KEY environment variable",
+            // No Detected Account source: the key was entered in Headroom.
+            ProviderId::Ollama | ProviderId::Zai => "Headroom with a new API key",
         }
     }
 }
@@ -73,7 +88,8 @@ pub struct DetectedAccount {
     pub label: String,
     /// The Provider's own account id, where the login carries one.
     pub provider_account_id: Option<String>,
-    /// The file the login came from.
+    /// The file the login came from; for a login held in an environment variable, a path
+    /// `$NAME` naming that variable.
     pub source: PathBuf,
     pub access_token: Secret,
     /// The access token's expiry, where the login records one.
@@ -151,6 +167,29 @@ impl fmt::Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
+
+/// Who an API key belongs to, as the Provider reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyIdentity {
+    /// The login label shown to the user (an e-mail, the key's own label).
+    pub label: String,
+    /// The Provider's own account id, where it reports one.
+    pub provider_account_id: Option<String>,
+}
+
+/// One read with an API key: whose key it is and the usage it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyRead {
+    pub identity: KeyIdentity,
+    pub report: UsageReport,
+}
+
+/// A Provider whose Accounts sign in with an API key. An API key does not expire and is never
+/// refreshed; a refused key is a broken login.
+pub trait ApiKeyProvider: Provider {
+    /// Reads usage and identity with `key` through `http`.
+    fn read_with_key(&self, key: &Secret, http: &dyn HttpTransport, now: UnixTime) -> Result<KeyRead, ProviderError>;
+}
 
 /// One Provider module.
 pub trait Provider: Send + Sync {

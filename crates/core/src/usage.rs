@@ -31,12 +31,16 @@ impl From<Percent> for f64 {
 pub enum PercentError {
     /// The Provider sent NaN or an infinity.
     NotFinite(f64),
+    /// A used/limit pair whose limit is zero, negative or not finite: there is no allowance to
+    /// take a percent of.
+    NoLimit(f64),
 }
 
 impl fmt::Display for PercentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             PercentError::NotFinite(v) => write!(f, "percent used is not a finite number: {v}"),
+            PercentError::NoLimit(v) => write!(f, "limit is not a positive finite number: {v}"),
         }
     }
 }
@@ -55,6 +59,19 @@ impl Percent {
 
     pub fn value(self) -> f64 {
         self.0
+    }
+
+    /// The percent of `limit` that `used` is, clamped to 0–100. A limit that is not a positive
+    /// finite number has no percent; a non-finite `used` is not a reading.
+    pub fn of(used: f64, limit: f64) -> Result<Self, PercentError> {
+        if !limit.is_finite() || limit <= 0.0 {
+            return Err(PercentError::NoLimit(limit));
+        }
+        if !used.is_finite() {
+            return Err(PercentError::NotFinite(used));
+        }
+        // A tiny limit can push the ratio to +/- infinity; that clamps like any other overflow.
+        Ok(Self((used / limit * 100.0).clamp(0.0, 100.0)))
     }
 }
 
@@ -83,15 +100,106 @@ impl UsageWindow {
     }
 }
 
+/// A money balance with no span of time (spec open question 4): an Account detail, never a
+/// Usage Window. Amounts are US dollars, never negative.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Balance {
+    /// Stable id within the Provider, such as `openrouter:credits`.
+    pub id: String,
+    /// Human label, such as `Credits`.
+    pub label: String,
+    pub remaining_usd: f64,
+    /// The allowance the remainder is out of, where there is one (a key's spending limit).
+    pub limit_usd: Option<f64>,
+}
+
+/// The span of time an allowance belongs to: its Window Reset, its length, or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    resets_at: Option<UnixTime>,
+    duration_secs: Option<u64>,
+}
+
+impl Span {
+    /// None when neither the reset nor a positive length is known: then there is no span.
+    pub fn new(resets_at: Option<UnixTime>, duration_secs: Option<u64>) -> Option<Self> {
+        let duration_secs = duration_secs.filter(|d| *d > 0);
+        (resets_at.is_some() || duration_secs.is_some()).then_some(Self {
+            resets_at,
+            duration_secs,
+        })
+    }
+
+    pub fn resets_at(self) -> Option<UnixTime> {
+        self.resets_at
+    }
+
+    pub fn duration_secs(self) -> Option<u64> {
+        self.duration_secs
+    }
+}
+
+/// A used/limit pair in US dollars as a Provider reports it, with its span of time if any.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Allowance {
+    pub id: String,
+    pub label: String,
+    pub used: f64,
+    pub limit: f64,
+    pub span: Option<Span>,
+}
+
+/// One reading of an Account: a Usage Window, or a balance shown as an Account detail.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reading {
+    Window(UsageWindow),
+    Balance(Balance),
+}
+
+impl Allowance {
+    /// An allowance with a span of time is a Usage Window (percent of the limit used); one without
+    /// is a balance (what is left of the limit). Errors when used or limit is no number.
+    pub fn classify(self) -> Result<Reading, PercentError> {
+        let percent_used = Percent::of(self.used, self.limit)?;
+        Ok(match self.span {
+            Some(span) => Reading::Window(UsageWindow {
+                id: self.id,
+                label: self.label,
+                percent_used,
+                resets_at: span.resets_at,
+                duration_secs: span.duration_secs,
+            }),
+            None => Reading::Balance(Balance {
+                id: self.id,
+                label: self.label,
+                remaining_usd: (self.limit - self.used.max(0.0)).max(0.0),
+                limit_usd: Some(self.limit),
+            }),
+        })
+    }
+}
+
 /// What one usage read returns for one Account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageReport {
     /// Subscription name where the Provider reports it (for example `plus`).
     pub subscription: Option<String>,
     pub windows: Vec<UsageWindow>,
+    /// Balances with no span of time, shown as Account details. Absent in Snapshots stored
+    /// before balances existed.
+    #[serde(default)]
+    pub balances: Vec<Balance>,
 }
 
 impl UsageReport {
+    /// Adds one reading to the windows or the balances.
+    pub fn push(&mut self, reading: Reading) {
+        match reading {
+            Reading::Window(w) => self.windows.push(w),
+            Reading::Balance(b) => self.balances.push(b),
+        }
+    }
+
     /// The windows that are still current at `now`, in report order.
     pub fn current_windows(&self, now: UnixTime) -> impl Iterator<Item = &UsageWindow> {
         self.windows.iter().filter(move |w| w.is_current(now))

@@ -40,6 +40,7 @@ fn status(tc: &TestCase) -> AccountStatus {
     match tc.draw(gs::integers::<u8>().max_value(5)) {
         0 => AccountStatus::Ok(UsageReport {
             subscription: opt(tc, |tc| tc.draw(gs::text())),
+            balances: Vec::new(),
             windows: (0..tc.draw(gs::integers::<usize>().max_value(4)))
                 .map(|_| window(tc))
                 .collect(),
@@ -165,6 +166,7 @@ fn unrepresentable_reset_time_is_null_not_a_failed_feed(tc: TestCase) {
             label: "me@example.com".into(),
             status: AccountStatus::Ok(UsageReport {
                 subscription: None,
+                balances: Vec::new(),
                 windows: vec![UsageWindow {
                     id: "codex:primary".into(),
                     label: "5-hour".into(),

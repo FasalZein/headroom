@@ -129,6 +129,7 @@ impl Provider for FakeProvider {
         let _ = http.send(&HttpRequest::get("https://example.invalid/usage").bearer(account.access_token.clone()));
         Ok(UsageReport {
             subscription: Some("plus".into()),
+            balances: Vec::new(),
             windows: vec![UsageWindow {
                 id: "codex:primary".into(),
                 label: "5-hour".into(),

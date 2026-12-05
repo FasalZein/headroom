@@ -71,6 +71,7 @@ fn current_windows_filters_passed_resets_in_order(tc: TestCase) {
     let now = tc.draw(gs::integers::<i64>());
     let report = UsageReport {
         subscription: None,
+        balances: Vec::new(),
         windows: resets
             .iter()
             .enumerate()

@@ -34,6 +34,7 @@ fn snapshot(n: usize) -> Snapshot {
                 label: format!("user{i}@example.com"),
                 status: AccountStatus::Ok(UsageReport {
                     subscription: Some("plus".into()),
+                    balances: Vec::new(),
                     windows: vec![UsageWindow {
                         id: "codex:primary".into(),
                         label: "5-hour".into(),

@@ -172,7 +172,11 @@ pub fn map_usage(body: &[u8], url: &str) -> Result<UsageReport, ProviderError> {
             });
         }
     }
-    Ok(UsageReport { subscription, windows })
+    Ok(UsageReport {
+        subscription,
+        windows,
+        balances: Vec::new(),
+    })
 }
 
 impl Provider for CodexProvider {

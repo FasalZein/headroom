@@ -32,6 +32,7 @@ fn current_period_pro_maps_to_total_pools_and_on_demand_resetting_at_period_end(
         got,
         CurrentPeriod::Report(UsageReport {
             subscription: None,
+            balances: Vec::new(),
             windows: vec![
                 w("cursor:total", "Total usage", 75.0),
                 w("cursor:auto", "Cursor models", 40.5),
@@ -59,6 +60,7 @@ fn usage_summary_enterprise_maps_plan_percent_and_on_demand() {
         got,
         UsageReport {
             subscription: Some("enterprise".into()),
+            balances: Vec::new(),
             windows: vec![
                 w("cursor:total", "Total usage", 6.25),
                 w("cursor:on_demand", "On-demand", 6.1725),

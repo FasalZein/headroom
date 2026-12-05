@@ -12,13 +12,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use headroom::keychain::{BUNDLE_ID, system_store};
 use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, DetectedAccount, Provider,
-    ProviderId, SecretStore, Snapshot, Store, TokenRecord, UnixTime,
+    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, ApiKeyProvider,
+    DetectedAccount, Provider, ProviderId, SecretStore, Snapshot, Store, TokenRecord, UnixTime,
 };
 use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
 use headroom_providers::device_code::SystemClock;
-use headroom_providers::{CodexProvider, CopilotProvider, CursorProvider, DirectTransport};
+use headroom_providers::{
+    CodexProvider, CopilotProvider, CursorProvider, DirectTransport, OllamaProvider, OpenRouterProvider, ZaiProvider,
+};
 use rune::tok::{self, space, type_};
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
@@ -136,6 +138,16 @@ fn cursor() -> CursorProvider {
     provider
 }
 
+fn openrouter() -> OpenRouterProvider {
+    let provider = OpenRouterProvider::from_env();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_OPENROUTER_BASE_URL") {
+        Ok(url) => provider.with_base_url(url),
+        Err(_) => provider,
+    };
+    provider
+}
+
 /// Opens `url` in the default browser.
 fn open_in_browser(url: &str) -> std::io::Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
@@ -220,7 +232,8 @@ fn refresh(app: AppHandle<Popup>, store: SharedStore) {
         let codex = codex();
         let cursor = cursor();
         let copilot = CopilotProvider::from_env();
-        let providers: [&dyn Provider; 3] = [&codex, &cursor, &copilot];
+        let openrouter = openrouter();
+        let providers: [&dyn Provider; 4] = [&codex, &cursor, &copilot, &openrouter];
         let http = DirectTransport::new();
         let mut snapshot = Snapshot::read_all(&providers, &http, now());
         let signed_in = store
@@ -281,6 +294,23 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
                     };
                     match copilot::read_usage(&login, http, now()) {
                         Ok(report) => AccountStatus::Ok(report),
+                        Err(e) => AccountStatus::Failed(e),
+                    }
+                }
+                Err(reason) => AccountStatus::Failed(headroom_core::ProviderError::LoginBroken {
+                    provider: account.provider,
+                    reason,
+                }),
+            },
+            ProviderId::Ollama | ProviderId::OpenRouter | ProviderId::Zai => match keychain_record(&account.id) {
+                Ok(record) => {
+                    let provider: Box<dyn ApiKeyProvider> = match account.provider {
+                        ProviderId::Ollama => Box::new(OllamaProvider::new()),
+                        ProviderId::OpenRouter => Box::new(OpenRouterProvider::with_env_key(None)),
+                        _ => Box::new(ZaiProvider::new()),
+                    };
+                    match provider.read_with_key(&record.access_token, http, now()) {
+                        Ok(read) => AccountStatus::Ok(read.report),
                         Err(e) => AccountStatus::Failed(e),
                     }
                 }
@@ -396,7 +426,9 @@ fn save_signed_in(store: &SharedStore, signed: &copilot::SignedIn) -> Result<Acc
 
 fn status_word(status: &headroom_core::AccountStatus) -> String {
     match status {
-        headroom_core::AccountStatus::Ok(r) => format!("ok, {} Usage Windows", r.windows.len()),
+        headroom_core::AccountStatus::Ok(r) => {
+            format!("ok, {} Usage Windows, {} balances", r.windows.len(), r.balances.len())
+        }
         headroom_core::AccountStatus::Failed(e) => format!("{e}"),
         headroom_core::AccountStatus::Unreadable(e) => format!("{e}"),
     }

@@ -17,9 +17,10 @@ ubuntu-latest for every push and pull request.
 - `crates/core` (headroom-core): domain model, Provider trait, usage report (`Percent`, `UsageWindow`), Snapshot,
   `Secret`, the injected HTTP transport and the recorded-response test transport (`RecordedTransport`, logs every
   request URL).
-- `crates/providers` (headroom-providers): one module per Provider (Codex, Copilot) and the direct ureq + rustls
+- `crates/providers` (headroom-providers): one module per Provider (Codex, Copilot, Cursor, Ollama, OpenRouter, Z.ai) and the direct ureq + rustls
   transport. `device_code`: the shared RFC 8628 device-code flow (`DeviceClient`, `sign_in`, `PollSchedule`,
-  injected `Clock`); later Providers reuse it with their own endpoints. `HttpRequest::post_form` sends form bodies.
+  injected `Clock`); later Providers reuse it with their own endpoints. `api_key` holds what the API-key Providers share (bearer request,
+  status mapping, field readers whose errors name the field, UTC daily/weekly/monthly periods via chrono). `HttpRequest::post_form` sends form bodies.
 - Copilot (`copilot.rs`): Provider account id is `<host>/<login>` (`github.com/octocat`, `octo.ghe.com/mona`);
   the usage read takes `api.<host>` from it. Detected sources in order: `~/.config/github-copilot/apps.json`, then
   `hosts.json`, then gh's `hosts.yml` active `user` per host with its `oauth_token` or the keychain item service
@@ -46,6 +47,17 @@ ubuntu-latest for every push and pull request.
   `<AppDirs data dir>/state.sqlite3`. `Store::open_at(path, version)` exists only for migration tests.
 - `scripts/e2e-restart-macos.sh <out-dir>`: restart flow for the state store: run 1 stores a read, run 2 starts against a
   fake server delayed 10s and screenshots the stored Snapshot, then the new reading; dumps rows with `sqlite3`.
+- API-key sign-in: core `sign_in_with_api_key(&dyn ApiKeyProvider, key, http, &dyn SecretStore, &Store, now)` reads
+  usage once (`ApiKeyProvider::read_with_key`), stores `TokenRecord { access_token: key }` under
+  `AccountKey::for_account`, adds the Account (`add_account_if_new`, source SignedIn). 401/403 → `SignInError::KeyRefused`
+  (message starts `<Provider>: the API key was refused`); nothing is stored on any error.
+- Balances: `UsageReport.balances` (`#[serde(default)]`, so older stored Snapshots decode) holds money with no span of
+  time (spec open question 4). `Allowance::classify` turns a used/limit pair into a Usage Window when it has a `Span`,
+  else a `Balance`. The Usage Feed does not carry balances yet (adding them changes docs/usage-feed.md).
+- `crates/providers/examples/live_api_key.rs`: live sign-in check, `HEADROOM_LIVE_KEY=… cargo run -p headroom-providers
+  --example live_api_key -- <ollama|openrouter|zai>`; prints the report, never the key, label redacted.
+- `scripts/e2e-openrouter-macos.sh <out-dir>`: OpenRouter Detected Account from OPENROUTER_API_KEY against a fake
+  server (`HEADROOM_OPENROUTER_BASE_URL`, test-endpoints build); screenshots set and unset, checks the feed.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
@@ -121,5 +133,14 @@ ubuntu-latest for every push and pull request.
   GetCurrentPeriodUsage is a Connect POST with body `{}`; int64 fields arrive as strings. usage-summary needs the
   cookie `WorkosCursorSessionToken=<user id>%3A%3A<token>` (`HttpRequest::cookie`, a Secret). Recorded fixtures are
   shaped from OpenUsage v0.8, not a live account (the owner had no Cursor login on 2026-12-05).
+- e2e scripts: other workers' headroom e2e runs may be up at the same time; address the app through System Events by
+  pid (`first process whose unix id is $app`), not by the name "headroom" (that clicked another run's tray item).
+- Provider facts (checked live 2026-12-05 for OpenRouter; Ollama and Z.ai from OpenUsage v0.8 98d8243 + their 401 answers):
+  Ollama usage is /api/balance (GET) and identity/plan /api/me (POST, keys `Email`/`Plan` capitalised); /api/usage
+  is spend history only and is not read. OpenRouter /api/v1/credits answers 403 to a workspace-scoped management key
+  (no balance then); limits reset per UTC day/week (Monday)/month. Z.ai answers HTTP 200 with `{"code":401,
+  "success":false}` for a bad key, and `success:false` with "coding plan" in `msg` for a key without a plan (read as
+  no Usage Windows). Z.ai reports no account identity: its Accounts are labelled `Z.ai key …<last 4>`.
+- A Detected Account from an environment variable has `source` = `$NAME` (DetectedAccount.source is a PathBuf).
 - Rune: there is no `App::tray` (README is wrong); use `rune::Tray::new`. `Tray::rect()` is None on Linux and
   stale until the status item is laid out; read it at click time.

@@ -202,6 +202,7 @@ fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
                 want += pcts.len();
                 AccountStatus::Ok(UsageReport {
                     subscription: Some("plus".into()),
+                    balances: Vec::new(),
                     windows: pcts.iter().enumerate().map(|(i, p)| window(i, *p)).collect(),
                 })
             } else {
