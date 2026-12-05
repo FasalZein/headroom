@@ -1,0 +1,160 @@
+//! Property tests (Hegel) for the Usage Feed (ticket #5): Snapshot -> feed JSON -> parsed feed
+//! preserves every field, and the schema version is always present.
+
+use std::path::PathBuf;
+
+use chrono::DateTime;
+use headroom_core::{
+    AccountSnapshot, AccountSource, AccountStatus, DetectionError, Percent, ProviderError, ProviderId, Snapshot,
+    UnixTime, UsageReport, UsageWindow,
+};
+use headroom_feed::{Feed, FeedSource, FeedStatus, SCHEMA_VERSION};
+use hegel::TestCase;
+use hegel::generators as gs;
+
+// Times RFC 3339 can carry: years 0000-9999.
+const MIN_T: i64 = -62_167_219_200;
+const MAX_T: i64 = 253_402_300_799;
+
+fn time(tc: &TestCase) -> UnixTime {
+    UnixTime(tc.draw(gs::integers::<i64>().min_value(MIN_T).max_value(MAX_T)))
+}
+
+fn opt<T>(tc: &TestCase, f: impl FnOnce(&TestCase) -> T) -> Option<T> {
+    tc.draw(gs::booleans()).then(|| f(tc))
+}
+
+fn window(tc: &TestCase) -> UsageWindow {
+    UsageWindow {
+        id: tc.draw(gs::text()),
+        label: tc.draw(gs::text()),
+        percent_used: Percent::clamped(tc.draw(gs::floats::<f64>().allow_nan(false).allow_infinity(false)))
+            .expect("finite"),
+        resets_at: opt(tc, time),
+        duration_secs: opt(tc, |tc| tc.draw(gs::integers::<u64>())),
+    }
+}
+
+fn status(tc: &TestCase) -> AccountStatus {
+    let provider = ProviderId::Codex;
+    match tc.draw(gs::integers::<u8>().max_value(5)) {
+        0 => AccountStatus::Ok(UsageReport {
+            subscription: opt(tc, |tc| tc.draw(gs::text())),
+            windows: (0..tc.draw(gs::integers::<usize>().max_value(4)))
+                .map(|_| window(tc))
+                .collect(),
+        }),
+        1 => AccountStatus::Failed(ProviderError::LoginBroken {
+            provider,
+            reason: tc.draw(gs::text()),
+        }),
+        2 => AccountStatus::Failed(ProviderError::BackingOff {
+            provider,
+            retry_after_secs: opt(tc, |tc| tc.draw(gs::integers::<u64>())),
+        }),
+        3 => AccountStatus::Failed(ProviderError::Network {
+            provider,
+            url: tc.draw(gs::text()),
+            reason: tc.draw(gs::text()),
+        }),
+        4 => AccountStatus::Failed(ProviderError::UnexpectedResponse {
+            provider,
+            url: tc.draw(gs::text()),
+            reason: tc.draw(gs::text()),
+        }),
+        _ => AccountStatus::Unreadable(DetectionError {
+            provider,
+            source: PathBuf::from(tc.draw(gs::text())),
+            reason: tc.draw(gs::text()),
+        }),
+    }
+}
+
+fn snapshot(tc: &TestCase) -> Snapshot {
+    Snapshot {
+        taken_at: time(tc),
+        accounts: (0..tc.draw(gs::integers::<usize>().max_value(4)))
+            .map(|_| AccountSnapshot {
+                id: tc.draw(gs::text()),
+                provider: ProviderId::Codex,
+                source: tc.draw(gs::sampled_from(vec![
+                    AccountSource::SignedIn,
+                    AccountSource::Detected,
+                    AccountSource::ProxyHub,
+                ])),
+                label: tc.draw(gs::text()),
+                status: status(tc),
+            })
+            .collect(),
+    }
+}
+
+fn parse_time(s: &str) -> UnixTime {
+    assert!(s.ends_with('Z'), "not UTC: {s}");
+    UnixTime(DateTime::parse_from_rfc3339(s).expect("RFC 3339").timestamp())
+}
+
+// Requirement: Snapshot -> feed JSON -> parsed feed preserves every field of every Account.
+#[hegel::test]
+fn feed_round_trip_preserves_every_field(tc: TestCase) {
+    let snap = snapshot(&tc);
+    let now = time(&tc);
+    let feed = Feed::from_snapshot(&snap, now).expect("times in range");
+    let parsed: Feed = serde_json::from_str(&feed.to_json()).expect("valid feed JSON");
+    assert_eq!(parsed, feed);
+
+    assert_eq!(parsed.schema_version, SCHEMA_VERSION);
+    assert_eq!(parse_time(&parsed.generated_at), now);
+    assert_eq!(parsed.accounts.len(), snap.accounts.len());
+    for (f, a) in parsed.accounts.iter().zip(&snap.accounts) {
+        assert_eq!(f.id, a.id);
+        assert_eq!(f.provider, a.provider.key());
+        assert_eq!(f.label, a.label);
+        let source = match a.source {
+            AccountSource::SignedIn => FeedSource::SignedIn,
+            AccountSource::Detected => FeedSource::Detected,
+            AccountSource::ProxyHub => FeedSource::ProxyHub,
+        };
+        assert_eq!(f.source, source);
+        assert_eq!(f.renewal_date, None);
+        assert_eq!(f.reset_credits, None);
+        let expected_status = match &a.status {
+            AccountStatus::Ok(_) => FeedStatus::Ok,
+            AccountStatus::Failed(ProviderError::LoginBroken { .. }) | AccountStatus::Unreadable(_) => {
+                FeedStatus::LoginBroken
+            }
+            AccountStatus::Failed(ProviderError::BackingOff { .. }) => FeedStatus::BackingOff,
+            AccountStatus::Failed(ProviderError::Network { .. }) => FeedStatus::Stale,
+            AccountStatus::Failed(ProviderError::UnexpectedResponse { .. }) => FeedStatus::UnexpectedResponse,
+        };
+        assert_eq!(f.status, expected_status);
+        match &a.status {
+            AccountStatus::Ok(report) => {
+                assert_eq!(f.subscription, report.subscription);
+                assert_eq!(f.last_read_at.as_deref().map(parse_time), Some(snap.taken_at));
+                assert_eq!(f.windows.len(), report.windows.len());
+                for (fw, w) in f.windows.iter().zip(&report.windows) {
+                    assert_eq!(fw.id, w.id);
+                    assert_eq!(fw.label, w.label);
+                    assert_eq!(fw.percent_used.to_bits(), w.percent_used.value().to_bits());
+                    assert_eq!(fw.resets_at.as_deref().map(parse_time), w.resets_at);
+                    assert_eq!(fw.duration_secs, w.duration_secs);
+                }
+            }
+            _ => {
+                assert_eq!(f.subscription, None);
+                assert_eq!(f.last_read_at, None);
+                assert!(f.windows.is_empty());
+            }
+        }
+    }
+}
+
+// Requirement: every feed document carries its schema version at the top level.
+#[hegel::test]
+fn schema_version_is_always_present(tc: TestCase) {
+    let snap = snapshot(&tc);
+    let feed = Feed::from_snapshot(&snap, time(&tc)).expect("times in range");
+    let value: serde_json::Value = serde_json::from_str(&feed.to_json()).expect("valid JSON");
+    assert_eq!(value["schema_version"], serde_json::json!(SCHEMA_VERSION));
+}

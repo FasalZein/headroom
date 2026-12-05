@@ -12,5 +12,5 @@ pub mod usage;
 pub use http::{HttpRequest, HttpResponse, HttpTransport, RecordedTransport, TransportError};
 pub use provider::{DetectedAccount, DetectionError, Provider, ProviderError, ProviderId, SignInMethod};
 pub use secret::Secret;
-pub use snapshot::{AccountSnapshot, AccountStatus, Snapshot};
+pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
 pub use usage::{Percent, PercentError, UnixTime, UsageReport, UsageWindow};

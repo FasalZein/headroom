@@ -20,6 +20,13 @@ impl ProviderId {
         }
     }
 
+    /// Stable lowercase key used in Account ids and the Usage Feed, such as `codex`.
+    pub fn key(self) -> &'static str {
+        match self {
+            ProviderId::Codex => "codex",
+        }
+    }
+
     /// The tool a user signs in again with when a Detected Account's login is broken.
     pub fn local_tool(self) -> &'static str {
         match self {

@@ -14,9 +14,24 @@ pub enum AccountStatus {
     Unreadable(DetectionError),
 }
 
+/// Where an Account's login comes from (GLOSSARY: Account Source).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccountSource {
+    /// Signed in inside Headroom; its token lives in the OS keychain.
+    SignedIn,
+    /// A Detected Account: a login another tool keeps on this machine.
+    Detected,
+    /// Read through a Proxy Hub.
+    ProxyHub,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccountSnapshot {
+    /// Stable Account id: `<provider key>:<Provider account id>`, or the login label when the
+    /// login carries no account id, or the login file for a login that cannot be read.
+    pub id: String,
     pub provider: ProviderId,
+    pub source: AccountSource,
     pub label: String,
     pub status: AccountStatus,
 }
@@ -34,7 +49,9 @@ impl Snapshot {
         for provider in providers {
             match provider.detect() {
                 Err(e) => accounts.push(AccountSnapshot {
+                    id: format!("{}:{}", provider.id().key(), e.source.display()),
                     provider: provider.id(),
+                    source: AccountSource::Detected,
                     label: e.source.display().to_string(),
                     status: AccountStatus::Unreadable(e),
                 }),
@@ -44,8 +61,11 @@ impl Snapshot {
                             Ok(report) => AccountStatus::Ok(report),
                             Err(e) => AccountStatus::Failed(e),
                         };
+                        let key = account.provider_account_id.as_deref().unwrap_or(&account.label);
                         accounts.push(AccountSnapshot {
+                            id: format!("{}:{key}", provider.id().key()),
                             provider: provider.id(),
+                            source: AccountSource::Detected,
                             label: account.label,
                             status,
                         });

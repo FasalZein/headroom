@@ -60,7 +60,28 @@ fn codex() -> CodexProvider {
     provider
 }
 
-/// Reads every Account off the UI thread and hands the Snapshot to the popup.
+/// The Usage Feed file in the OS app data directory (docs/usage-feed.md). `RUNE_DIRS_ROOT` moves
+/// it, for isolated runs.
+fn feed_path() -> Option<std::path::PathBuf> {
+    rune::dirs::AppDirs::new(BUNDLE_ID).map(|d| headroom_feed::path_in(d.data()))
+}
+
+/// Writes the Usage Feed for `snapshot`; a failure is logged and the popup keeps working.
+fn write_feed(snapshot: &Snapshot) {
+    let Some(path) = feed_path() else {
+        eprintln!("headroom: usage feed not written: no home folder to put the app data directory in");
+        return;
+    };
+    let result = headroom_feed::Feed::from_snapshot(snapshot, now())
+        .map_err(|e| e.to_string())
+        .and_then(|feed| headroom_feed::write(&path, &feed).map_err(|e| e.to_string()));
+    match result {
+        Ok(()) => eprintln!("headroom: usage feed written to {}", path.display()),
+        Err(e) => eprintln!("headroom: usage feed not written: {e}"),
+    }
+}
+
+/// Reads every Account off the UI thread, writes the Usage Feed and hands the Snapshot to the popup.
 fn refresh(app: AppHandle<Popup>) {
     app.update(|s, _| s.snapshot = None);
     std::thread::spawn(move || {
@@ -70,6 +91,7 @@ fn refresh(app: AppHandle<Popup>) {
         for a in &snapshot.accounts {
             eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
         }
+        write_feed(&snapshot);
         app.update(move |s, _| s.snapshot = Some(snapshot));
     });
 }
@@ -179,6 +201,8 @@ fn main() {
         }
         Err(e) => eprintln!("headroom: tray unavailable: {e}"),
     }
+    // One read at launch, so the Usage Feed exists while the app runs before the popup first opens.
+    refresh(app.handle());
     app.run();
     drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
 }

@@ -13,6 +13,7 @@ test-endpoints = ["headroom-providers/test-endpoints"]
 [dependencies]
 headroom-core.workspace = true
 headroom-providers.workspace = true
+headroom-feed.workspace = true
 rune.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 

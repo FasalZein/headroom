@@ -1,0 +1,22 @@
+[package]
+name = "headroom-feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headroom Usage Feed: a local read-only JSON copy of current usage for other tools (ADR 0004)."
+
+[dependencies]
+headroom-core.workspace = true
+serde.workspace = true
+# float_roundtrip: a percent read back from the feed is bit-for-bit the one written.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+headroom-providers.workspace = true
+hegeltest.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+base64.workspace = true
+
+[lints]
+workspace = true

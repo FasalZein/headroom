@@ -1,0 +1,235 @@
+//! The Usage Feed (ADR 0004): a local, read-only JSON copy of the current usage data that other
+//! tools on this machine (herdr first) read. Its format is a contract with those tools; the schema
+//! and the file path are documented in docs/usage-feed.md. A breaking change bumps
+//! [`SCHEMA_VERSION`].
+//!
+//! The feed is built from a [`Snapshot`], which holds no token, key or hub secret, so the feed
+//! cannot carry one either.
+
+use std::fmt;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, SecondsFormat};
+use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, ProviderError, Snapshot, UnixTime};
+use serde::{Deserialize, Serialize};
+
+/// The schema version every feed file carries. Bump it on any breaking change.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// The feed file's name inside the app data directory.
+pub const FILE_NAME: &str = "usage-feed.json";
+
+/// The whole feed document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Feed {
+    pub schema_version: u32,
+    /// When this file was written, RFC 3339 UTC.
+    pub generated_at: String,
+    pub accounts: Vec<FeedAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeedAccount {
+    pub id: String,
+    /// Provider key, such as `codex`.
+    pub provider: String,
+    pub label: String,
+    pub source: FeedSource,
+    /// Subscription name where the Provider reports it.
+    pub subscription: Option<String>,
+    /// Renewal Date (RFC 3339 UTC) when the user set one.
+    pub renewal_date: Option<String>,
+    pub status: FeedStatus,
+    /// Last successful read, RFC 3339 UTC; null when this Account has no successful read.
+    pub last_read_at: Option<String>,
+    /// Usage Windows of the last successful read; empty when there is none.
+    pub windows: Vec<FeedWindow>,
+    /// Available Reset Credits; null when the Provider reports none or they are not read.
+    pub reset_credits: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedSource {
+    SignedIn,
+    Detected,
+    ProxyHub,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedStatus {
+    Ok,
+    /// The last read failed for a reason other than the ones below (such as a network failure).
+    Stale,
+    BackingOff,
+    LoginBroken,
+    UnexpectedResponse,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeedWindow {
+    pub id: String,
+    pub label: String,
+    /// Percent used, 0–100.
+    pub percent_used: f64,
+    /// Window Reset time, RFC 3339 UTC, when the Provider reports one.
+    pub resets_at: Option<String>,
+    pub duration_secs: Option<u64>,
+}
+
+/// A time that RFC 3339 cannot represent (outside years 0–9999 or chrono's range).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimeOutOfRange(pub UnixTime);
+
+impl fmt::Display for TimeOutOfRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Usage Feed: time {} s since the epoch has no RFC 3339 form",
+            self.0.0
+        )
+    }
+}
+
+impl std::error::Error for TimeOutOfRange {}
+
+/// `t` as RFC 3339 UTC with second precision, such as `2026-12-05T23:06:29Z`.
+pub fn rfc3339(t: UnixTime) -> Result<String, TimeOutOfRange> {
+    DateTime::from_timestamp(t.0, 0)
+        .filter(|d| (0..=9999).contains(&chrono::Datelike::year(d)))
+        .map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true))
+        .ok_or(TimeOutOfRange(t))
+}
+
+impl Feed {
+    /// The feed for `snapshot`, generated at `now`.
+    pub fn from_snapshot(snapshot: &Snapshot, now: UnixTime) -> Result<Self, TimeOutOfRange> {
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            generated_at: rfc3339(now)?,
+            accounts: snapshot
+                .accounts
+                .iter()
+                .map(|a| account(a, snapshot.taken_at))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("the feed is plain data and always serialises")
+    }
+}
+
+fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeOutOfRange> {
+    let (status, report) = match &a.status {
+        AccountStatus::Ok(report) => (FeedStatus::Ok, Some(report)),
+        AccountStatus::Failed(e) => (
+            match e {
+                ProviderError::LoginBroken { .. } => FeedStatus::LoginBroken,
+                ProviderError::BackingOff { .. } => FeedStatus::BackingOff,
+                ProviderError::Network { .. } => FeedStatus::Stale,
+                ProviderError::UnexpectedResponse { .. } => FeedStatus::UnexpectedResponse,
+            },
+            None,
+        ),
+        // A local login that exists but cannot be read: the user has to sign in again.
+        AccountStatus::Unreadable(_) => (FeedStatus::LoginBroken, None),
+    };
+    let windows = match report {
+        Some(r) => r
+            .windows
+            .iter()
+            .map(|w| {
+                Ok(FeedWindow {
+                    id: w.id.clone(),
+                    label: w.label.clone(),
+                    percent_used: w.percent_used.value(),
+                    resets_at: w.resets_at.map(rfc3339).transpose()?,
+                    duration_secs: w.duration_secs,
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
+    Ok(FeedAccount {
+        id: a.id.clone(),
+        provider: a.provider.key().to_owned(),
+        label: a.label.clone(),
+        source: match a.source {
+            AccountSource::SignedIn => FeedSource::SignedIn,
+            AccountSource::Detected => FeedSource::Detected,
+            AccountSource::ProxyHub => FeedSource::ProxyHub,
+        },
+        subscription: report.and_then(|r| r.subscription.clone()),
+        // Renewal Dates arrive with the local state store and Settings; none can be set yet.
+        renewal_date: None,
+        status,
+        last_read_at: report.map(|_| rfc3339(taken_at)).transpose()?,
+        windows,
+        // Reset Credits are not read yet (Reset Credit ticket).
+        reset_credits: None,
+    })
+}
+
+/// The feed file inside the app data directory `data_dir`.
+pub fn path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join(FILE_NAME)
+}
+
+/// Writes `feed` to `path` atomically: a temporary file in the same directory, flushed to disk,
+/// then renamed over `path`, so a reader sees the old or the new document, never a part. On
+/// macOS and Linux the file is readable and writable only by the current user (mode 0600).
+pub fn write(path: &Path, feed: &Feed) -> io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Usage Feed path {} has no parent directory", path.display()),
+        )
+    })?;
+    let context = |op: &str, p: &Path| {
+        let p = p.display().to_string();
+        let op = op.to_owned();
+        move |e: io::Error| io::Error::new(e.kind(), format!("Usage Feed: {op} {p}: {e}"))
+    };
+    std::fs::create_dir_all(dir).map_err(context("create directory", dir))?;
+    let tmp = dir.join(format!(".{FILE_NAME}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = create_private(&tmp).map_err(context("create", &tmp))?;
+        file.write_all(feed.to_json().as_bytes())
+            .map_err(context("write", &tmp))?;
+        file.sync_all().map_err(context("flush", &tmp))?;
+        drop(file);
+        std::fs::rename(&tmp, path).map_err(context("rename into place", path))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    // A leftover temporary file from a crashed run keeps its old mode; set it again.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    // Windows: files under the user's %APPDATA% inherit an ACL that grants only that user (plus
+    // SYSTEM and Administrators).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+}

@@ -1286,6 +1286,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "headroom-core",
+ "headroom-feed",
  "headroom-providers",
  "hegeltest",
  "rune",
@@ -1296,6 +1297,19 @@ name = "headroom-core"
 version = "0.1.0"
 dependencies = [
  "hegeltest",
+]
+
+[[package]]
+name = "headroom-feed"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "headroom-core",
+ "headroom-providers",
+ "hegeltest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

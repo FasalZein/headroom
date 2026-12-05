@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/providers", "crates/app"]
+members = ["crates/core", "crates/providers", "crates/feed", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 headroom-core = { path = "crates/core" }
 headroom-providers = { path = "crates/providers" }
+headroom-feed = { path = "crates/feed" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
