@@ -12,7 +12,7 @@ The existing tools don't cover this. OpenUsage is macOS only and no longer reads
 
 Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune. It asks each Provider for the usage of each Account directly and shows, in one place, how much of every Usage Window is left and when it resets, and when every Subscription renews.
 
-- **Tray icon.** Always present. On macOS and Linux it carries text: the percent of the tightest Usage Window across all shown Accounts. Clicking it opens the **tray popup**, a borderless window placed under the icon (Linux, which reports no tray position, uses a screen-corner fallback). The popup lists Accounts grouped by Provider with their Usage Windows, Window Reset times, Reset Credits and status, and refreshes when it opens.
+- **Tray icon.** Always present, in one of two modes chosen in Settings (layout in docs/design.md): **Pinned providers** (default; one tray item per pinned Provider, up to 3, showing the highest percent used across that Provider's shown Accounts; the first 2 Providers added are pinned) or **Tightest limit** (one item showing the percent of the tightest Usage Window across all shown Accounts). On macOS and Linux the percent is tray text; on Windows it is drawn into the icon. Clicking any item opens the **tray popup**, a borderless window placed under the icon (Linux, which reports no tray position, uses a screen-corner fallback). The popup lists Accounts grouped by Provider with their Usage Windows, Window Reset times, Reset Credits and status, and refreshes when it opens.
 - **Dashboard window.** Usage across all Providers and Accounts, history charts of Usage Window percentages over time, a renewal calendar of Renewal Dates and Window Resets, and system-wide metrics (Accounts by status, tightest windows, upcoming Window Resets and renewals, pace).
 - **Settings window.** Accounts (add, sign in, remove or hide, Proxy Hub), Renewal Dates, notification thresholds, refresh interval, launch at login.
 - **Account Sources.** An Account comes from an in-app sign-in (browser OAuth, device code or API key, as each Provider allows), from a login already on this machine (a Detected Account, whose token Headroom reads and never refreshes), or from a Proxy Hub (CLIProxyAPI management API).
@@ -26,8 +26,8 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 ### Seeing headroom at a glance
 
 1. As a subscriber, I want a tray icon that is always visible, so that I can check usage without switching apps.
-2. As a subscriber on macOS or Linux, I want the tray icon to show the percent of my tightest Usage Window, so that I know at a glance how close I am to a limit.
-3. As a subscriber, I want the tightest Usage Window to be chosen across every shown Account and Provider, so that the tray text reflects my real constraint.
+2. As a subscriber, I want one tray item per pinned Provider (up to 3) showing the highest percent used across that Provider's Accounts, so that I see each subscription I care about at a glance.
+3. As a subscriber, I want to switch the tray to a single Tightest limit item, chosen across every shown Account and Provider, so that the tray reflects my one real constraint.
 4. As a subscriber, I want to click the tray icon and get a popup right under it, so that the details are one click away.
 5. As a Linux user whose tray host gives no icon position, I want the popup to open in a predictable screen corner, so that it still appears in a sensible place.
 6. As a subscriber, I want the popup to close when I click elsewhere or press Escape, so that it behaves like a native tray popup.
@@ -219,7 +219,7 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 - HTTP 429: wait max(Retry-After, 5 minutes × 2^(n−1)), capped at 60 minutes (herdr's rule). HTTP 401/403 or an expired Detected Account token: login broken; no more requests for that Account until its login changes (a new sign-in, a changed local token file) or the user retries.
 - Popup-open refresh skips Accounts read in the last 30 seconds and Accounts that are backing off or login broken.
 - After each refresh: update the Snapshot, the tray text, the history samples, the notification rules, and the Usage Feed.
-- Tightest Usage Window: among shown (not hidden) Accounts with a fresh reading, the Usage Window with the highest percent used whose Window Reset time has not passed; ties go to the sooner Window Reset. The tray text shows its percent on macOS and Linux (Rune's set_title). Windows has no tray text; the tooltip carries it if Rune supports one. Whether the text shows percent used or percent left is a Design direction decision; until then it shows percent used.
+- Tightest Usage Window: among shown (not hidden) Accounts with a fresh reading, the Usage Window with the highest percent used whose Window Reset time has not passed; ties go to the sooner Window Reset. In Tightest limit mode the tray shows its percent; in Pinned providers mode each pinned Provider's item shows the same selection restricted to that Provider's Accounts. The tray shows percent used. macOS and Linux use Rune's set_title; Windows draws the number into the icon and carries details in the tooltip (docs/design.md).
 
 ### Notifications
 
@@ -308,7 +308,6 @@ An example-based test is written only where none of the three kinds reaches the 
 
 ### Open questions
 
-3. **Tray text: percent used or percent left.** Decided in Design direction; percent used until then.
 4. **Balance-only Providers.** OpenRouter, Amp, Ollama and similar report a balance with no span of time. The glossary has no term for it. Proposed: show it as an Account detail; the owner may add a glossary term.
 5. **Remote Proxy Hubs.** v1 accepts loopback URLs only (as herdr does). Allow HTTPS remote hubs later?
 8. **Walking skeleton vs Design direction.** The walking skeleton's popup is an unstyled list and is not blocked by Design direction; the designed popup is.
