@@ -49,16 +49,13 @@ fn os_tool_sees(service: &str) -> bool {
             code => panic!("security find-generic-password for {service} exited with {code:?}"),
         }
     } else if cfg!(windows) {
-        let out = Command::new("cmdkey")
-            .arg(format!("/list:{service}"))
-            .output()
-            .expect("run cmdkey");
-        assert!(
-            out.status.success(),
-            "cmdkey /list:{service} failed with {:?}",
-            out.status.code()
-        );
-        String::from_utf8_lossy(&out.stdout).contains(&format!("target={service}"))
+        // cmdkey lists targets and user names, never passwords.
+        let out = Command::new("cmdkey").arg("/list").output().expect("run cmdkey");
+        assert!(out.status.success(), "cmdkey /list failed with {:?}", out.status.code());
+        let text = String::from_utf8_lossy(&out.stdout);
+        let ours: Vec<&str> = text.lines().filter(|l| l.contains(BUNDLE_ID)).collect();
+        eprintln!("cmdkey lines naming {BUNDLE_ID}: {ours:?}");
+        ours.iter().any(|l| l.trim_end().ends_with(service))
     } else {
         let out = Command::new("secret-tool")
             .args(["search", "--all", "service", service])
