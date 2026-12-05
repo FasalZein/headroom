@@ -1,1 +1,184 @@
-fn main() {}
+//! Headroom: a tray app showing each Account's Usage Windows.
+//!
+//! Walking skeleton: a tray icon (placeholder art); clicking it opens a borderless popup under
+//! the icon (Linux, where `Tray::rect()` is None: the top-right screen corner) that reads the
+//! Codex Detected Account's usage and lists it.
+
+mod place;
+mod view;
+
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use headroom_core::{Provider, Snapshot, UnixTime};
+use headroom_providers::{CodexProvider, DirectTransport};
+use rune::tok::{self, space, type_};
+use rune::{
+    Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ScreenEdge, Tray, TrayEvent, TrayIcon,
+    TrayItem, TraySpec, WindowOptions, col, text,
+};
+
+const BUNDLE_ID: &str = "io.github.fasalzein.headroom";
+const POPUP_WIDTH: f32 = 360.0;
+
+struct Popup {
+    snapshot: Option<Snapshot>,
+}
+
+fn now() -> UnixTime {
+    UnixTime(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+    )
+}
+
+fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
+    let t = tok::theme(cx.system_dark());
+    let mut list = col()
+        .key("popup")
+        .w_full()
+        .fill(t.bg)
+        .px(space::S3)
+        .py(space::S3)
+        .gap(space::S2)
+        .child(text("Headroom").key("title").font(type_::TITLE).color(t.text));
+    for (i, line) in view::lines(s.snapshot.as_ref(), now()).into_iter().enumerate() {
+        list = list.child(text(line).key(format!("line-{i}")).font(type_::BODY).color(t.text));
+    }
+    list
+}
+
+fn codex() -> CodexProvider {
+    let provider = CodexProvider::from_env();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_CODEX_BASE_URL") {
+        Ok(url) => provider.with_base_url(url),
+        Err(_) => provider,
+    };
+    provider
+}
+
+/// Reads every Account off the UI thread and hands the Snapshot to the popup.
+fn refresh(app: AppHandle<Popup>) {
+    app.update(|s, _| s.snapshot = None);
+    std::thread::spawn(move || {
+        let provider = codex();
+        let providers: [&dyn Provider; 1] = [&provider];
+        let snapshot = Snapshot::read_all(&providers, &DirectTransport::new(), now());
+        for a in &snapshot.accounts {
+            eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
+        }
+        app.update(move |s, _| s.snapshot = Some(snapshot));
+    });
+}
+
+fn status_word(status: &headroom_core::AccountStatus) -> String {
+    match status {
+        headroom_core::AccountStatus::Ok(r) => format!("ok, {} Usage Windows", r.windows.len()),
+        headroom_core::AccountStatus::Failed(e) => format!("{e}"),
+        headroom_core::AccountStatus::Unreadable(e) => format!("{e}"),
+    }
+}
+
+fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
+    match rect {
+        Some(rect) => app.set_position(place::under_icon(rect, POPUP_WIDTH, scale)),
+        None => app.place(
+            DisplayTarget::Primary,
+            OverlayPlacement::Edge {
+                edge: ScreenEdge::Top,
+                margin: 8.0,
+                align: Align::End,
+                inset: 8.0,
+            },
+        ),
+    }
+    eprintln!("headroom: popup opened, tray rect {rect:?}");
+    app.open();
+    refresh(app.clone());
+}
+
+/// Placeholder art: a 44×44 ring, a macOS template image.
+fn tray_icon() -> TrayIcon {
+    const SIZE: u32 = 44;
+    let c = (SIZE as f32 - 1.0) * 0.5;
+    let mut px = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+            let a = ((2.0 - (d - 14.0).abs()).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let i = ((y * SIZE + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[0, 0, 0, a]);
+        }
+    }
+    TrayIcon::rgba(SIZE, SIZE, px).template(true)
+}
+
+fn main() {
+    let scale = rune::primary_display_scale().unwrap_or(1.0);
+    let options = if cfg!(target_os = "macos") {
+        WindowOptions::launcher_panel()
+    } else {
+        WindowOptions {
+            visible: false,
+            borderless: true,
+            resizable: false,
+            ..Default::default()
+        }
+        .into()
+    };
+    let spec = AppSpec::<Popup> {
+        scenes: &[("empty", |s| {
+            s.snapshot = Some(Snapshot {
+                taken_at: UnixTime(0),
+                accounts: Vec::new(),
+            })
+        })],
+        ..AppSpec::new("Headroom", (POPUP_WIDTH, 200.0), || Popup { snapshot: None }, view)
+    };
+    let app = App::new(spec)
+        .app_id(BUNDLE_ID)
+        .windowless()
+        .keep_running()
+        .accessory()
+        .fit_content_height()
+        .configured_options(options)
+        .on_focus(|_, focused, tx| {
+            if !focused {
+                tx.close_window();
+            }
+        });
+    let handle = app.handle();
+    let slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
+    let tray_slot = slot.clone();
+    let spec = TraySpec::new(BUNDLE_ID, "Headroom", tray_icon())
+        .tooltip("Headroom")
+        .menu(vec![
+            TrayItem::action("open", "Open Headroom"),
+            TrayItem::Separator,
+            TrayItem::action("quit", "Quit"),
+        ]);
+    let tray = Tray::new(spec, move |event| match event {
+        TrayEvent::Menu(id) if id == "quit" => handle.quit(),
+        TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
+            let rect = tray_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(Tray::rect);
+            open_popup(&handle, rect, scale);
+        }
+        _ => {}
+    });
+    match tray {
+        Ok(tray) => {
+            eprintln!("headroom: tray icon shown, rect {:?}", tray.rect());
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray);
+        }
+        Err(e) => eprintln!("headroom: tray unavailable: {e}"),
+    }
+    app.run();
+    drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
+}

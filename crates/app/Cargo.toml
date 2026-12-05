@@ -3,5 +3,21 @@ name = "headroom"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Headroom tray app (Rune)."
+
+[features]
+# Lets an end-to-end run point the Codex endpoint at a local fake server (HEADROOM_CODEX_BASE_URL).
+# Release builds never enable it.
+test-endpoints = ["headroom-providers/test-endpoints"]
 
 [dependencies]
+headroom-core.workspace = true
+headroom-providers.workspace = true
+rune.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+hegeltest.workspace = true
+
+[lints]
+workspace = true
