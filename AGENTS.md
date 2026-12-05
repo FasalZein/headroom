@@ -83,5 +83,13 @@ ubuntu-latest for every push and pull request.
   `dbus-run-session` after `gnome-keyring-daemon --unlock` (see ci.yml); locally install gnome-keyring and
   libsecret-tools. `RUNE_CREDENTIALS=memory` or a headless Rune run swaps in an in-memory store; the live tests
   assert they got the persistent one.
+- Cursor (Grok Build, `ProviderId::Cursor`, key `cursor`): cursor.com's banner reads "Cursor is now Grok Build"
+  (checked 2026-12-05); OpenUsage labels it Grok Build since 98d8243. Detected Account sources: Cursor's
+  `<config>/Cursor/User/globalStorage/state.vscdb` ItemTable `cursorAuth/accessToken`/`cachedEmail` (opened read-only),
+  the Cursor CLI's macOS Keychain service `cursor-access-token` (read with /usr/bin/security; label from
+  ~/.cursor/cli-config.json `authInfo.email`). The access token is a JWT whose `sub` is `auth0|<user id>`.
+  GetCurrentPeriodUsage is a Connect POST with body `{}`; int64 fields arrive as strings. usage-summary needs the
+  cookie `WorkosCursorSessionToken=<user id>%3A%3A<token>` (`HttpRequest::cookie`, a Secret). Recorded fixtures are
+  shaped from OpenUsage v0.8, not a live account (the owner had no Cursor login on 2026-12-05).
 - Rune: there is no `App::tray` (README is wrong); use `rune::Tray::new`. `Tray::rect()` is None on Linux and
   stale until the status item is laid out; read it at click time.

@@ -42,8 +42,20 @@ impl HttpTransport for DirectTransport {
         if let Some(token) = &request.bearer {
             builder = builder.header("Authorization", format!("Bearer {}", token.expose()));
         }
-        let req = builder.body(()).map_err(|e| fail(e.to_string()))?;
-        let mut response = self.agent.run(req).map_err(|e| fail(e.to_string()))?;
+        if let Some(cookie) = &request.cookie {
+            builder = builder.header("Cookie", cookie.expose());
+        }
+        let mut response = match &request.body {
+            Some(body) => {
+                let req = builder.body(body.clone()).map_err(|e| fail(e.to_string()))?;
+                self.agent.run(req)
+            }
+            None => {
+                let req = builder.body(()).map_err(|e| fail(e.to_string()))?;
+                self.agent.run(req)
+            }
+        }
+        .map_err(|e| fail(e.to_string()))?;
         let status = response.status().as_u16();
         let headers = response
             .headers()

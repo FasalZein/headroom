@@ -12,7 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use headroom::keychain::BUNDLE_ID;
 use headroom_core::{AccountId, Provider, Snapshot, Store, UnixTime};
-use headroom_providers::{CodexProvider, DirectTransport};
+use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
+use headroom_providers::{CodexProvider, CursorProvider, DirectTransport};
 use rune::tok::{self, space, type_};
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
@@ -114,6 +115,71 @@ fn codex() -> CodexProvider {
     provider
 }
 
+fn cursor() -> CursorProvider {
+    let provider = CursorProvider::from_env();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_CURSOR_BASE_URL") {
+        Ok(url) => provider.with_base_urls(url.clone(), url),
+        Err(_) => provider,
+    };
+    provider
+}
+
+/// Opens `url` in the default browser.
+fn open_in_browser(url: &str) -> std::io::Result<()> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(url).spawn().map(drop)
+}
+
+/// The Cursor (Grok Build) browser sign-in from the tray menu (until the Settings window lands):
+/// opens cursor.com, polls every 2 seconds for up to 5 minutes, and stores the token record in the
+/// OS keychain under the Account `cursor:<user id>`.
+fn sign_in_cursor() {
+    std::thread::spawn(|| {
+        let sign_in = match BrowserSignIn::start() {
+            Ok(s) => s,
+            Err(e) => return eprintln!("headroom: {e}"),
+        };
+        if let Err(e) = open_in_browser(&sign_in.login_url()) {
+            return eprintln!("headroom: Cursor sign-in: cannot open the browser: {e}");
+        }
+        let http = DirectTransport::new();
+        for _ in 0..150 {
+            match sign_in.poll(&http) {
+                PollOutcome::Pending => std::thread::sleep(std::time::Duration::from_secs(2)),
+                PollOutcome::Failed(e) => return eprintln!("headroom: {e}"),
+                PollOutcome::Complete(record) => {
+                    let Some(user) = record.provider_account_id.clone() else {
+                        return eprintln!("headroom: Cursor sign-in: no user id in the token");
+                    };
+                    let id = AccountId::new(format!("cursor:{user}"));
+                    let result = headroom_core::AccountKey::for_account(&id)
+                        .map_err(|e| e.to_string())
+                        .and_then(|key| {
+                            use headroom_core::SecretStore;
+                            headroom::keychain::system_store()
+                                .write(&key, &record.encode())
+                                .map_err(|e| e.to_string())
+                        });
+                    return match result {
+                        Ok(()) => eprintln!("headroom: Cursor sign-in: Account {id} stored in the keychain"),
+                        Err(e) => eprintln!("headroom: Cursor sign-in: cannot store Account {id}: {e}"),
+                    };
+                }
+            }
+        }
+        eprintln!("headroom: Cursor sign-in timed out after 5 minutes");
+    });
+}
+
 /// The Usage Feed file in the OS app data directory (docs/usage-feed.md). `RUNE_DIRS_ROOT` moves
 /// it, for isolated runs.
 fn feed_path() -> Option<std::path::PathBuf> {
@@ -140,8 +206,9 @@ fn write_feed(snapshot: &Snapshot) {
 fn refresh(app: AppHandle<Popup>, store: SharedStore) {
     app.update(|s, _| s.reading = true);
     std::thread::spawn(move || {
-        let provider = codex();
-        let providers: [&dyn Provider; 1] = [&provider];
+        let codex = codex();
+        let cursor = cursor();
+        let providers: [&dyn Provider; 2] = [&codex, &cursor];
         let snapshot = Snapshot::read_all(&providers, &DirectTransport::new(), now());
         for a in &snapshot.accounts {
             eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
@@ -314,10 +381,13 @@ fn main() {
         .menu(vec![
             TrayItem::action("open", "Open Headroom"),
             TrayItem::Separator,
+            TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
+            TrayItem::Separator,
             TrayItem::action("quit", "Quit"),
         ]);
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Menu(id) if id == "quit" => handle.quit(),
+        TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
         TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
             let rect = tray_slot
                 .lock()

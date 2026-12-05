@@ -1353,6 +1353,8 @@ dependencies = [
  "base64 0.22.1",
  "headroom-core",
  "hegeltest",
+ "ring",
+ "rusqlite",
  "serde_json",
  "ureq",
 ]

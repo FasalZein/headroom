@@ -22,6 +22,9 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub bearer: Option<Secret>,
+    /// A `Cookie` header value that carries a credential; kept a [`Secret`] like the bearer.
+    pub cookie: Option<Secret>,
+    pub body: Option<Vec<u8>>,
 }
 
 impl HttpRequest {
@@ -31,7 +34,22 @@ impl HttpRequest {
             url: url.into(),
             headers: Vec::new(),
             bearer: None,
+            cookie: None,
+            body: None,
         }
+    }
+
+    pub fn post(url: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            method: Method::Post,
+            body: Some(body.into()),
+            ..Self::get(url)
+        }
+    }
+
+    pub fn cookie(mut self, cookie: Secret) -> Self {
+        self.cookie = Some(cookie);
+        self
     }
 
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {

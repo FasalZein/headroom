@@ -14,12 +14,15 @@ use crate::usage::{UnixTime, UsageReport};
 #[serde(rename_all = "snake_case")]
 pub enum ProviderId {
     Codex,
+    /// Cursor, renamed Grok Build in November 2026 (cursor.com: "Cursor is now Grok Build").
+    Cursor,
 }
 
 impl ProviderId {
     pub fn name(self) -> &'static str {
         match self {
             ProviderId::Codex => "Codex",
+            ProviderId::Cursor => "Grok Build (Cursor)",
         }
     }
 
@@ -27,6 +30,7 @@ impl ProviderId {
     pub fn key(self) -> &'static str {
         match self {
             ProviderId::Codex => "codex",
+            ProviderId::Cursor => "cursor",
         }
     }
 
@@ -34,6 +38,7 @@ impl ProviderId {
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
             "codex" => Some(ProviderId::Codex),
+            "cursor" => Some(ProviderId::Cursor),
             _ => None,
         }
     }
@@ -42,6 +47,7 @@ impl ProviderId {
     pub fn local_tool(self) -> &'static str {
         match self {
             ProviderId::Codex => "the Codex CLI",
+            ProviderId::Cursor => "Grok Build (Cursor) or its CLI",
         }
     }
 }
