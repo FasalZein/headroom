@@ -30,16 +30,18 @@ sleep 1
 shoot() { # <png> [VAR=value...]
   local png=$1
   shift
-  env -u OPENROUTER_API_KEY "$@" CODEX_HOME="$tmp/empty" HEADROOM_OPENROUTER_BASE_URL=http://127.0.0.1:8766 \
+  # An empty HOME keeps the owner's own logins (Copilot via gh, Cursor) out of the popup.
+  env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN "$@" HOME="$tmp/empty" CODEX_HOME="$tmp/empty" \
+    HEADROOM_OPENROUTER_BASE_URL=http://127.0.0.1:8766 \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root-$(basename "$png" .png)" ./target/debug/headroom >"$tmp/app.log" 2>&1 &
   local app=$!
   pids+=("$app")
-  sleep 4
+  sleep 6
   # Address this run's process by pid: another headroom (a parallel e2e run) may be up too.
   local pos proc="(first process whose unix id is $app)"
   pos=$(osascript -e "tell application \"System Events\" to tell $proc to get position of menu bar item 1 of menu bar 1")
   osascript -e "tell application \"System Events\" to tell $proc to click menu bar item 1 of menu bar 1" >/dev/null
-  sleep 2
+  sleep 4
   local x=${pos%%,*}
   screencapture -x -R "$((x + 20 - 190)),0,380,280" "$png"
   cat "$tmp/app.log"
