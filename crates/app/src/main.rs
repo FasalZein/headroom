@@ -10,10 +10,15 @@ mod view;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use headroom::keychain::BUNDLE_ID;
-use headroom_core::{AccountId, Provider, Snapshot, Store, UnixTime};
+use headroom::keychain::{BUNDLE_ID, system_store};
+use headroom_core::{
+    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, DetectedAccount, Provider,
+    ProviderId, SecretStore, Snapshot, Store, TokenRecord, UnixTime,
+};
+use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
-use headroom_providers::{CodexProvider, CursorProvider, DirectTransport};
+use headroom_providers::device_code::SystemClock;
+use headroom_providers::{CodexProvider, CopilotProvider, CursorProvider, DirectTransport};
 use rune::tok::{self, space, type_};
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
@@ -31,6 +36,8 @@ struct Popup {
     reading: bool,
     /// Accounts the user hid (state store); left out of the popup.
     hidden: Vec<AccountId>,
+    /// The state of a running or finished in-app sign-in, shown at the top of the popup.
+    sign_in: Option<String>,
 }
 
 /// What the state store held at launch, for `AppSpec::init` (a plain fn).
@@ -44,6 +51,7 @@ fn init() -> Popup {
         snapshot,
         reading: false,
         hidden,
+        sign_in: None,
     }
 }
 
@@ -95,6 +103,9 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         .py(space::S3)
         .gap(space::S2)
         .child(text("Headroom").key("title").font(type_::TITLE).color(t.text));
+    if let Some(line) = &s.sign_in {
+        list = list.child(text(line.clone()).key("sign-in").font(type_::BODY).color(t.text));
+    }
     if let Some(line) = view::last_read_line(s.snapshot.as_ref(), s.reading) {
         list = list.child(text(line).key("last-read").font(type_::BODY).color(t.text));
     }
@@ -208,8 +219,17 @@ fn refresh(app: AppHandle<Popup>, store: SharedStore) {
     std::thread::spawn(move || {
         let codex = codex();
         let cursor = cursor();
-        let providers: [&dyn Provider; 2] = [&codex, &cursor];
-        let snapshot = Snapshot::read_all(&providers, &DirectTransport::new(), now());
+        let copilot = CopilotProvider::from_env();
+        let providers: [&dyn Provider; 3] = [&codex, &cursor, &copilot];
+        let http = DirectTransport::new();
+        let mut snapshot = Snapshot::read_all(&providers, &http, now());
+        let signed_in = store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(signed_in_accounts)
+            .unwrap_or_default();
+        read_signed_in(&mut snapshot, &signed_in, &http);
         for a in &snapshot.accounts {
             eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
         }
@@ -228,6 +248,150 @@ fn refresh(app: AppHandle<Popup>, store: SharedStore) {
             s.hidden = hidden;
         });
     });
+}
+
+/// Accounts signed in inside Headroom, from the state store.
+fn signed_in_accounts(store: &Store) -> Vec<AccountRecord> {
+    match store.accounts() {
+        Ok(accounts) => accounts
+            .into_iter()
+            .filter(|a| a.source == AccountSource::SignedIn)
+            .collect(),
+        Err(e) => {
+            eprintln!("headroom: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Reads each Account signed in inside Headroom with its keychain token, and puts it in the
+/// Snapshot in place of a Detected Account with the same id (the in-app sign-in wins, spec).
+fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &DirectTransport) {
+    for account in accounts {
+        let status = match account.provider {
+            ProviderId::Copilot => match keychain_record(&account.id) {
+                Ok(record) => {
+                    let login = DetectedAccount {
+                        provider: ProviderId::Copilot,
+                        label: account.label.clone(),
+                        provider_account_id: record.provider_account_id.clone(),
+                        source: format!("keychain:{BUNDLE_ID}/{}", account.id).into(),
+                        access_token: record.access_token,
+                        expires_at: record.expires_at,
+                    };
+                    match copilot::read_usage(&login, http, now()) {
+                        Ok(report) => AccountStatus::Ok(report),
+                        Err(e) => AccountStatus::Failed(e),
+                    }
+                }
+                Err(reason) => AccountStatus::Failed(headroom_core::ProviderError::LoginBroken {
+                    provider: account.provider,
+                    reason,
+                }),
+            },
+            other => {
+                eprintln!(
+                    "headroom: {}: no in-app sign-in reader yet; {} skipped",
+                    other.name(),
+                    account.id
+                );
+                continue;
+            }
+        };
+        snapshot.accounts.retain(|a| a.id != account.id.as_str());
+        snapshot.accounts.push(AccountSnapshot {
+            id: account.id.as_str().to_owned(),
+            provider: account.provider,
+            source: AccountSource::SignedIn,
+            label: account.label.clone(),
+            status,
+        });
+    }
+}
+
+fn keychain_record(id: &AccountId) -> Result<TokenRecord, String> {
+    let key = AccountKey::for_account(id).map_err(|e| e.to_string())?;
+    let stored = system_store()
+        .read(&key)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no keychain entry for {id}; sign in again"))?;
+    TokenRecord::decode(&stored).map_err(|e| e.to_string())
+}
+
+/// Tray menu → Add account → GitHub Copilot: a device-code sign-in on github.com. The code shows
+/// in the popup and beside the tray icon, the browser opens the link, and once approved the token
+/// goes to the keychain and the Account to the state store. An expired code adds nothing.
+fn sign_in_copilot(app: AppHandle<Popup>, store: SharedStore, tray: Arc<Mutex<Option<Tray>>>) {
+    let set_tray_title = {
+        let tray = tray.clone();
+        move |title: &str| {
+            if let Some(t) = tray.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                t.set_title(title);
+            }
+        }
+    };
+    app.update(|s, _| s.sign_in = Some("GitHub Copilot: starting sign-in…".into()));
+    app.open();
+    std::thread::spawn(move || {
+        let host = GitHubHost::GitHub;
+        let http = DirectTransport::new();
+        let shown = app.clone();
+        let title = set_tray_title.clone();
+        let result = CopilotProvider::from_env().sign_in(&host, &http, &SystemClock, &mut |code| {
+            let line = format!("GitHub Copilot: enter {} at {}", code.user_code, code.verification_uri);
+            let link = code.link().to_owned();
+            eprintln!("headroom: {line}");
+            title(&code.user_code);
+            shown.update(move |s, tx| {
+                s.sign_in = Some(line);
+                if let Err(e) = tx.open_url(&link) {
+                    eprintln!("headroom: cannot open {link}: {e}");
+                }
+            });
+            shown.open();
+        });
+        set_tray_title("");
+        let line = match result {
+            Err(e) => format!("{e}. No Account was added."),
+            Ok(signed) => match save_signed_in(&store, &signed) {
+                Ok(id) => {
+                    eprintln!("headroom: signed in {id}");
+                    format!("GitHub Copilot: added {}", signed.label)
+                }
+                Err(e) => format!("GitHub Copilot: signed in, but not saved: {e}"),
+            },
+        };
+        eprintln!("headroom: {line}");
+        app.update(move |s, _| s.sign_in = Some(line));
+        app.open();
+        refresh(app, store);
+    });
+}
+
+/// Writes the token record to the keychain, then the Account to the state store.
+fn save_signed_in(store: &SharedStore, signed: &copilot::SignedIn) -> Result<AccountId, String> {
+    let account_id = signed
+        .record
+        .provider_account_id
+        .as_deref()
+        .ok_or("the sign-in returned no account id")?;
+    let id = AccountId::new(format!("{}:{account_id}", ProviderId::Copilot.key()));
+    let key = AccountKey::for_account(&id).map_err(|e| e.to_string())?;
+    system_store()
+        .write(&key, &signed.record.encode())
+        .map_err(|e| e.to_string())?;
+    let guard = store.lock().unwrap_or_else(|e| e.into_inner());
+    let store = guard.as_ref().ok_or("no state store")?;
+    store
+        .save_account(&AccountRecord {
+            id: id.clone(),
+            provider: ProviderId::Copilot,
+            source: AccountSource::SignedIn,
+            label: signed.label.clone(),
+            hidden: false,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 fn status_word(status: &headroom_core::AccountStatus) -> String {
@@ -376,18 +540,23 @@ fn main() {
     let slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
     let tray_slot = slot.clone();
     let tray_store = store.clone();
+    let sign_in_tray = slot.clone();
     let spec = TraySpec::new(BUNDLE_ID, "Headroom", tray_icon())
         .tooltip("Headroom")
         .menu(vec![
             TrayItem::action("open", "Open Headroom"),
             TrayItem::Separator,
             TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
+            TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
             TrayItem::Separator,
             TrayItem::action("quit", "Quit"),
         ]);
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Menu(id) if id == "quit" => handle.quit(),
         TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
+        TrayEvent::Menu(id) if id == "add:copilot" => {
+            sign_in_copilot(handle.clone(), tray_store.clone(), sign_in_tray.clone());
+        }
         TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
             let rect = tray_slot
                 .lock()

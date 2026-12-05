@@ -16,6 +16,7 @@ pub enum ProviderId {
     Codex,
     /// Cursor, renamed Grok Build in November 2026 (cursor.com: "Cursor is now Grok Build").
     Cursor,
+    Copilot,
 }
 
 impl ProviderId {
@@ -23,6 +24,7 @@ impl ProviderId {
         match self {
             ProviderId::Codex => "Codex",
             ProviderId::Cursor => "Grok Build (Cursor)",
+            ProviderId::Copilot => "GitHub Copilot",
         }
     }
 
@@ -31,6 +33,7 @@ impl ProviderId {
         match self {
             ProviderId::Codex => "codex",
             ProviderId::Cursor => "cursor",
+            ProviderId::Copilot => "copilot",
         }
     }
 
@@ -39,6 +42,7 @@ impl ProviderId {
         match key {
             "codex" => Some(ProviderId::Codex),
             "cursor" => Some(ProviderId::Cursor),
+            "copilot" => Some(ProviderId::Copilot),
             _ => None,
         }
     }
@@ -48,6 +52,7 @@ impl ProviderId {
         match self {
             ProviderId::Codex => "the Codex CLI",
             ProviderId::Cursor => "Grok Build (Cursor) or its CLI",
+            ProviderId::Copilot => "your editor's Copilot plugin or the GitHub CLI (gh auth login)",
         }
     }
 }

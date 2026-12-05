@@ -47,6 +47,16 @@ impl HttpRequest {
         }
     }
 
+    /// A POST with `fields` as an `application/x-www-form-urlencoded` body.
+    pub fn post_form(url: impl Into<String>, fields: &[(&str, &str)]) -> Self {
+        let body = fields
+            .iter()
+            .map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        Self::post(url, body).header("Content-Type", "application/x-www-form-urlencoded")
+    }
+
     pub fn cookie(mut self, cookie: Secret) -> Self {
         self.cookie = Some(cookie);
         self
@@ -61,6 +71,19 @@ impl HttpRequest {
         self.bearer = Some(token);
         self
     }
+}
+
+/// Percent-encodes a form field: unreserved bytes stay, every other byte becomes `%XX`.
+fn form_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

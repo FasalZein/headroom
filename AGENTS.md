@@ -17,8 +17,19 @@ ubuntu-latest for every push and pull request.
 - `crates/core` (headroom-core): domain model, Provider trait, usage report (`Percent`, `UsageWindow`), Snapshot,
   `Secret`, the injected HTTP transport and the recorded-response test transport (`RecordedTransport`, logs every
   request URL).
-- `crates/providers` (headroom-providers): one module per Provider (Codex so far) and the direct ureq + rustls
-  transport. Feature `test-endpoints` allows pointing endpoints at a local fake server; release builds never enable it.
+- `crates/providers` (headroom-providers): one module per Provider (Codex, Copilot) and the direct ureq + rustls
+  transport. `device_code`: the shared RFC 8628 device-code flow (`DeviceClient`, `sign_in`, `PollSchedule`,
+  injected `Clock`); later Providers reuse it with their own endpoints. `HttpRequest::post_form` sends form bodies.
+- Copilot (`copilot.rs`): Provider account id is `<host>/<login>` (`github.com/octocat`, `octo.ghe.com/mona`);
+  the usage read takes `api.<host>` from it. Detected sources in order: `~/.config/github-copilot/apps.json`, then
+  `hosts.json`, then gh's `hosts.yml` active `user` per host with its `oauth_token` or the keychain item service
+  `gh:<host>` account `<user>` (value `go-keyring-base64:<b64>`, read through `/usr/bin/security`, macOS only).
+  Same id twice: first source wins. GitHub answers device-code errors with HTTP 200 + `error`. Bearer auth works on
+  `copilot_internal/user` (checked live 2026-12-05). Live checks: `cargo run -p headroom-providers --example
+  copilot_live` (Detected Accounts + usage) and `--example copilot_sign_in [host]` (device code, stores nothing).
+- `scripts/e2e-copilot-macos.sh <out-dir> [sign-in-wait-seconds]`: live Copilot popup screenshot; with a wait, a
+  person runs tray menu → Add account: GitHub Copilot. Other Headroom builds may run at once (parallel workers):
+  address the app as `first process whose unix id is <pid>` in System Events, never `process "headroom"`. Feature `test-endpoints` allows pointing endpoints at a local fake server; release builds never enable it.
 - `crates/feed` (headroom-feed): the Usage Feed (ADR 0004). `Feed::from_snapshot` + atomic `write`. The schema and
   per-OS path are a contract with herdr: docs/usage-feed.md. A breaking change bumps `SCHEMA_VERSION` and that doc.
 - `crates/app` (binary `headroom`): the Rune tray app. Bundle id `io.github.fasalzein.headroom`. Its small library
@@ -74,6 +85,10 @@ ubuntu-latest for every push and pull request.
 ## Rules that bite
 
 - Tokens of Detected Accounts are read and never refreshed; no request may go to a token endpoint for them.
+- Accounts signed in inside Headroom: token record in the keychain SecretStore under
+  `AccountKey::for_account(<account id>)`, `AccountRecord` with source `SignedIn` in the state store; the app reads
+  them after `Snapshot::read_all` and drops a Detected Account with the same id (in-app sign-in wins). Only Copilot
+  has a signed-in reader so far (`main.rs` `read_signed_in`); no refresh of signed-in tokens yet.
 - Never print or commit a token. `Secret` redacts itself in Debug/Display; keep tokens in it.
 - App data paths come from `rune::dirs::AppDirs::new(BUNDLE_ID)`. Set `RUNE_DIRS_ROOT=<tmp>` in any e2e run, or it
   writes the owner's real app data directory (the feed lands at `<root>/data/<bundle id>/usage-feed.json`).
