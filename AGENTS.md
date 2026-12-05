@@ -80,7 +80,7 @@ ubuntu-latest for every push and pull request.
   `scripts/package-macos.sh <app> <version> <dist>` makes `Headroom-<v>-macos-universal.{zip,dmg}` + SHA256SUMS.
 - Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true` (job `sign-macos`, secrets
   listed at the top of release.yml). It has never run: the first signed release is its first test.
-- Linux: job `build-linux` (matrix x64 on ubuntu-24.04, arm64 on ubuntu-24.04-arm) builds in the pinned
+- Linux: job `build-linux` (matrix: x64 on ubuntu-24.04; arm64 left out because its binary NEEDs libxkbcommon.so.0) builds in the pinned
   manylinux_2_28 image (glibc 2.28), then `scripts/package-linux.sh <binary> <version> <x64|arm64> <dist>` makes
   `Headroom-<v>-linux-<arch>.{AppImage,tar.gz}` + SHA256SUMS (headroom.desktop, 256 px icon from
   `scripts/icon-png.py`, the same placeholder art as icon.swift; appimagetool 1.9.1 and type2 runtime 20251108,

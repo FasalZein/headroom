@@ -175,7 +175,7 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
-  # Linux x64 and arm64: built in manylinux_2_28 (AlmaLinux 8, glibc 2.28) as Deadbolt does, so the binary runs
+  # Linux x64: built in manylinux_2_28 (AlmaLinux 8, glibc 2.28) as Deadbolt does, so the binary runs
   # on any distribution with glibc 2.28 or newer. Rune loads Wayland, X11 and the GPU drivers at run time, so the
   # binary links only glibc and libgcc_s (checked below; libxkbcommon is linked, then dropped by --as-needed).
   # Packaging (AppImage + .tar.gz) runs on the host with appimagetool and the type2 runtime pinned by sha256.
@@ -194,14 +194,8 @@ jobs:
             builder: quay.io/pypa/manylinux_2_28_x86_64:2026.10.31-1@sha256:43f7ce12d79ed98b6dbfa3291d5afe389efd40a7e76de089959ffe99501b6edf
             appimagetool-sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
             runtime-sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-          - arch: arm64
-            runs-on: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            loader: ld-linux-aarch64.so.1
-            appimage-arch: aarch64
-            builder: quay.io/pypa/manylinux_2_28_aarch64:2026.10.31-1@sha256:724b504247662e1cf122590957c857211ec2d16b113ec134f92c570a2d01250f
-            appimagetool-sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
-            runtime-sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+          # arm64 (ubuntu-24.04-arm, manylinux_2_28_aarch64, appimagetool/runtime aarch64) is left out: its binary
+          # NEEDs libxkbcommon.so.0 (not dropped by --as-needed there), which the Check step rejects (#19 follow-up).
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 90
     env:
@@ -293,7 +287,7 @@ jobs:
     if: vars.HEADROOM_LINUX_SIGNING == 'true'
     strategy:
       matrix:
-        arch: [x64, arm64]
+        arch: [x64]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
