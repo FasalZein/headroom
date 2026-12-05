@@ -12,6 +12,8 @@ name: Release
 # notarization (job sign-macos). Off (unset), the job is skipped and the release is unsigned.
 # Secrets it needs when on: MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD,
 # MACOS_SIGNING_IDENTITY, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD.
+# Repository variable HEADROOM_LINUX_SIGNING=true turns on detached GPG signatures for the Linux files
+# (job sign-linux). Secrets: LINUX_GPG_PRIVATE_KEY (armored), LINUX_GPG_PASSPHRASE.
 on:
   push:
     tags: ["v*"]
@@ -173,13 +175,165 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
+  # Linux x64 and arm64: built in manylinux_2_28 (AlmaLinux 8, glibc 2.28) as Deadbolt does, so the binary runs
+  # on any distribution with glibc 2.28 or newer. Rune loads Wayland, X11 and the GPU drivers at run time, so the
+  # binary links only glibc and libgcc_s (checked below; libxkbcommon is linked, then dropped by --as-needed).
+  # Packaging (AppImage + .tar.gz) runs on the host with appimagetool and the type2 runtime pinned by sha256.
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runs-on: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            loader: ld-linux-x86-64.so.2
+            appimage-arch: x86_64
+            builder: quay.io/pypa/manylinux_2_28_x86_64:2026.10.31-1@sha256:43f7ce12d79ed98b6dbfa3291d5afe389efd40a7e76de089959ffe99501b6edf
+            appimagetool-sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+            runtime-sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+          - arch: arm64
+            runs-on: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            loader: ld-linux-aarch64.so.1
+            appimage-arch: aarch64
+            builder: quay.io/pypa/manylinux_2_28_aarch64:2026.10.31-1@sha256:724b504247662e1cf122590957c857211ec2d16b113ec134f92c570a2d01250f
+            appimagetool-sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+            runtime-sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      LOADER: ${{ matrix.loader }}
+      BUILDER: ${{ matrix.builder }}
+      # A glibc 2.28 box with no display and no desktop libraries.
+      RUNNER_IMAGE: almalinux:8-minimal@sha256:3f9b9fdb5957745afcc9269e82c8c43e3140ab8802172967927070c5bc8be907
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e TARGET -e HOST_UID="$(id -u)" "$BUILDER" bash -euo pipefail -c '
+            # Linked against, then dropped as unused (--as-needed): Rune loads libxkbcommon at run time.
+            dnf install -y -q libxkbcommon-devel
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup toolchain install  # reads rust-toolchain.toml
+            cargo build --release --locked -p headroom --bin headroom --target "$TARGET"
+            chown -R "$HOST_UID" target'
+      - name: Fetch pinned AppImage tools
+        run: |
+          tools="$RUNNER_TEMP/appimage"
+          mkdir -p "$tools"
+          curl -sSfL -o "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.appimage-arch }}.AppImage"
+          curl -sSfL -o "$tools/runtime" \
+            "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ matrix.appimage-arch }}"
+          printf '%s  %s\n' "${{ matrix.appimagetool-sha256 }}" "$tools/appimagetool" "${{ matrix.runtime-sha256 }}" "$tools/runtime" \
+            | sha256sum -c
+          chmod 755 "$tools/appimagetool"
+      - name: Package
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q desktop-file-utils
+          APPIMAGETOOL="$RUNNER_TEMP/appimage/appimagetool" APPIMAGE_RUNTIME="$RUNNER_TEMP/appimage/runtime" \
+            scripts/package-linux.sh "target/$TARGET/release/headroom" "$VERSION" "$ARCH" "$RUNNER_TEMP/dist"
+      - name: Check
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+          name="Headroom-$VERSION-linux-$ARCH"
+          check=$(mktemp -d)
+          tar -xzf "$name.tar.gz" -C "$check"
+          desktop-file-validate "$check/$name/headroom.desktop"
+          (cd "$check" && "$RUNNER_TEMP/dist/$name.AppImage" --appimage-extract >/dev/null)
+          cmp "$check/$name/headroom" "$check/squashfs-root/usr/bin/headroom"
+          [[ -L $check/squashfs-root/AppRun && -f $check/squashfs-root/headroom.png ]]
+          # Only glibc and libgcc_s at link time, and no glibc symbol newer than 2.28.
+          bin="$check/$name/headroom"
+          needed=$(readelf -dW "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+          echo "NEEDED: $(tr '\n' ' ' <<<"$needed")"
+          for lib in $needed; do
+            case "$lib" in
+              "$LOADER" | libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | librt.so.1 | libutil.so.1 | libgcc_s.so.1) ;;
+              *) echo "::error::headroom needs $lib, beyond glibc and libgcc_s."; exit 1 ;;
+            esac
+          done
+          newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "newest glibc symbol: $newest"
+          if [[ $(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -1) != GLIBC_2.28 ]]; then
+            echo "::error::headroom needs $newest, newer than glibc 2.28."
+            exit 1
+          fi
+          # Self-check on a glibc 2.28 box with no display and no desktop libraries: the bare binary, and the
+          # AppImage through its runtime (extract-and-run: containers have no FUSE).
+          docker run --rm -v "$check:/check:ro" -v "$RUNNER_TEMP/dist:/dist:ro" -e VERSION -e NAME="$name" "$RUNNER_IMAGE" \
+            bash -euo pipefail -c '
+            if ls /usr/lib64/libwayland-client.so* /usr/lib64/libX11.so* /usr/lib64/libxkbcommon.so* 2>/dev/null; then
+              echo "this image has desktop libraries" >&2
+              exit 1
+            fi
+            [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]
+            export HOME=$(mktemp -d)
+            out=$(/check/$NAME/headroom --version); echo "tar.gz: $out"; [[ $out == "headroom $VERSION" ]]
+            cp /dist/$NAME.AppImage "$HOME/" && cd "$HOME"
+            out=$(APPIMAGE_EXTRACT_AND_RUN=1 ./$NAME.AppImage --version); echo "AppImage: $out"; [[ $out == "headroom $VERSION" ]]'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  # Detached GPG signatures (.asc) for the Linux files. Off unless HEADROOM_LINUX_SIGNING is 'true'.
+  sign-linux:
+    name: Sign Linux (${{ matrix.arch }})
+    needs: [plan, build-linux]
+    if: vars.HEADROOM_LINUX_SIGNING == 'true'
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist
+      - name: Sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+          name="Headroom-$VERSION-linux-${{ matrix.arch }}"
+          for f in "$name.AppImage" "$name.tar.gz"; do
+            printf '%s' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign "$f"
+            gpg --batch --verify "$f.asc" "$f"
+          done
+          sha256sum "$name.AppImage" "$name.tar.gz" "$name.AppImage.asc" "$name.tar.gz.asc" >SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
-    needs: [plan, build-macos, sign-macos]
-    # Tags only. sign-macos may be skipped (signing off); it must not have failed.
+    needs: [plan, build-macos, sign-macos, build-linux, sign-linux]
+    # Tags only. sign-<os> may be skipped (signing off); it must not have failed.
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.build-macos.result == 'success'
       && (needs.sign-macos.result == 'success' || needs.sign-macos.result == 'skipped')
+      && needs.build-linux.result == 'success'
+      && (needs.sign-linux.result == 'success' || needs.sign-linux.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
