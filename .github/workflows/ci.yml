@@ -17,12 +17,20 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Linux desktop headers
+      # gnome-keyring and secret-tool: the keychain live tests need a real Secret Service.
+      - name: Linux desktop headers and Secret Service
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev
+        run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev gnome-keyring libsecret-tools dbus
       # rustup reads rust-toolchain.toml and installs the pinned toolchain with clippy and rustfmt.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Verify
+        if: runner.os != 'Linux'
         shell: bash
         run: scripts/verify.sh
+      # A D-Bus session with gnome-keyring's login keyring created and unlocked (empty prompt-free
+      # password), so the keychain live tests reach a real Secret Service.
+      - name: Verify (D-Bus session with gnome-keyring)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: dbus-run-session -- bash -c 'printf ci-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null && scripts/verify.sh'

@@ -10,6 +10,7 @@ mod view;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use headroom::keychain::BUNDLE_ID;
 use headroom_core::{AccountId, Provider, Snapshot, Store, UnixTime};
 use headroom_providers::{CodexProvider, DirectTransport};
 use rune::tok::{self, space, type_};
@@ -18,7 +19,6 @@ use rune::{
     TrayIcon, TrayItem, TraySpec, WindowOptions, col, text,
 };
 
-const BUNDLE_ID: &str = "io.github.fasalzein.headroom";
 const POPUP_WIDTH: f32 = 360.0;
 /// The popup's height in points before its content is laid out (the AppSpec size).
 const POPUP_HEIGHT: f32 = 200.0;

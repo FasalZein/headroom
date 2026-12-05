@@ -21,7 +21,11 @@ ubuntu-latest for every push and pull request.
   transport. Feature `test-endpoints` allows pointing endpoints at a local fake server; release builds never enable it.
 - `crates/feed` (headroom-feed): the Usage Feed (ADR 0004). `Feed::from_snapshot` + atomic `write`. The schema and
   per-OS path are a contract with herdr: docs/usage-feed.md. A breaking change bumps `SCHEMA_VERSION` and that doc.
-- `crates/app` (binary `headroom`): the Rune tray app. Bundle id `io.github.fasalzein.headroom`.
+- `crates/app` (binary `headroom`): the Rune tray app. Bundle id `io.github.fasalzein.headroom`. Its small library
+  (`src/lib.rs`) holds what integration tests reach: `keychain` (the `rune::credentials` secret-store backend,
+  `system_store()`).
+- Secret store: core `SecretStore` (one secret per `AccountKey`), `ChunkedStore` over an `EntryStore`,
+  `MemoryEntries` for tests, `TokenRecord` (access, refresh, expiry, Provider account id) encodes to a `Secret`.
 - `scripts/herdr-codex-reference.mjs`: regenerates the herdr reference outputs (`*.herdr.json`) for the Codex
   differential test from herdr's usage-limits parser (needs a herdr checkout; last run against herdr 52f3fef).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
@@ -69,5 +73,15 @@ ubuntu-latest for every push and pull request.
   (JSON that no longer decodes makes `last_snapshot()` fail with `BadValue`; the app logs it and starts empty).
   `ProviderId::key()`/`from_key` and `AccountSource::key()` are stored strings: never rename one.
 - serde_json needs feature `float_roundtrip` for an f64 to parse back bit-for-bit (found by the feed property test).
+- Keychain layout: Rune keys a credential by service name alone (one item per service), so each entry has its own
+  service `io.github.fasalzein.headroom/<account key>`, pieces of a secret over 2,560 B at `…/<key>#1`, `#2`, …; the
+  first entry starts `HR1:<piece count>:`. Get an Account's key with `AccountKey::for_account(&AccountId)` (escapes
+  bytes outside `[A-Za-z0-9._-@:]` as `+XX`, injective; ids over ~16 non-ASCII characters can exceed the 200-byte cap).
+  about 2.0 KB (access token 1,726 B), Claude about 0.3 KB (evidence: ~/.pi/artifacts/headroom/ticket-3/).
+- `cargo test` runs live keychain tests (crates/app/tests/keychain_live.rs) against the real OS store and its OS tool
+  (security, cmdkey, secret-tool). Linux needs a D-Bus session with an unlocked Secret Service: CI runs verify inside
+  `dbus-run-session` after `gnome-keyring-daemon --unlock` (see ci.yml); locally install gnome-keyring and
+  libsecret-tools. `RUNE_CREDENTIALS=memory` or a headless Rune run swaps in an in-memory store; the live tests
+  assert they got the persistent one.
 - Rune: there is no `App::tray` (README is wrong); use `rune::Tray::new`. `Tray::rect()` is None on Linux and
   stale until the status item is laid out; read it at click time.
