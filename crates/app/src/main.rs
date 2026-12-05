@@ -139,6 +139,12 @@ fn tray_icon() -> TrayIcon {
 }
 
 fn main() {
+    // Self-check for release builds: prints the version and exits before any window or tray exists,
+    // so CI can run it from inside Headroom.app.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("headroom {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let scale = rune::primary_display_scale().unwrap_or(1.0);
     let options = if cfg!(target_os = "macos") {
         WindowOptions::launcher_panel()

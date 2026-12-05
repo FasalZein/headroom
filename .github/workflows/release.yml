@@ -1,0 +1,213 @@
+name: Release
+
+# Tag v<version> builds, checks and publishes a GitHub release; a manual dispatch builds and checks
+# without publishing (its files stay as workflow artifacts). Shape follows Deadbolt's release:
+# build jobs have no secrets and make unsigned files; every artifact set carries SHA256SUMS; the
+# publish job verifies the sums and uploads every file plus one combined SHA256SUMS.
+#
+# Artifact names: build jobs upload `dist-<os>`; a signing job uploads `signed-<os>` with the same
+# file names. The publish job takes `signed-<os>` when it exists, else `dist-<os>`.
+#
+# Signing: repository variable HEADROOM_MACOS_SIGNING=true turns on Developer ID signing and
+# notarization (job sign-macos). Off (unset), the job is skipped and the release is unsigned.
+# Secrets it needs when on: MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD,
+# MACOS_SIGNING_IDENTITY, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Release version
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [[ -n $cargo_version ]] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
+          version=$cargo_version
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+            # The tag is v<workspace version>, or v<workspace version>-<suffix> for a pre-release.
+            if [[ $version != "$cargo_version" && $version != "$cargo_version"-* ]]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match workspace version $cargo_version"
+              exit 1
+            fi
+          fi
+          prerelease=false
+          [[ $version != *-* ]] || prerelease=true
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
+          echo "version $version (prerelease: $prerelease)"
+
+  build-macos:
+    name: Build macOS (universal)
+    needs: plan
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # rustup reads rust-toolchain.toml; both Darwin targets for the universal binary.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+      - name: Bundle
+        run: scripts/bundle-macos.sh "$RUNNER_TEMP/app"
+      - name: Package
+        run: scripts/package-macos.sh "$RUNNER_TEMP/app/Headroom.app" "$VERSION" "$RUNNER_TEMP/dist"
+      - name: Check
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          shasum -a 256 -c SHA256SUMS
+          name="Headroom-$VERSION-macos-universal"
+          # The app from the .zip and from the .dmg: universal, validly signed, self-check passes.
+          unzip_dir=$(mktemp -d)
+          ditto -x -k "$name.zip" "$unzip_dir"
+          mount=$(mktemp -d)
+          hdiutil attach "$name.dmg" -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          for app in "$unzip_dir/Headroom.app" "$mount/Headroom.app"; do
+            archs=$(lipo -archs "$app/Contents/MacOS/Headroom")
+            echo "$app: $archs"
+            [[ $archs == *arm64* && $archs == *x86_64* ]]
+            codesign --verify --deep --strict "$app"
+            [[ $(plutil -extract LSUIElement raw "$app/Contents/Info.plist") == true ]]
+            [[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == io.github.fasalzein.headroom ]]
+            "$app/Contents/MacOS/Headroom" --version
+          done
+          [[ -L "$mount/Applications" ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  # Developer ID signing and notarization. Off unless HEADROOM_MACOS_SIGNING is 'true'.
+  sign-macos:
+    name: Sign and notarize macOS
+    needs: [plan, build-macos]
+    if: vars.HEADROOM_MACOS_SIGNING == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/unsigned
+      - name: Import Developer ID certificate
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          printf '%s' "$P12_BASE64" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+          existing=()  # bash 3.2 on macOS: no mapfile
+          while IFS= read -r kc; do existing+=("$(tr -d '" ' <<<"$kc")"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+      - name: Sign, notarize and staple the app
+        env:
+          IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          work="$RUNNER_TEMP/work"
+          mkdir -p "$work"
+          ditto -x -k "$RUNNER_TEMP/unsigned/Headroom-$VERSION-macos-universal.zip" "$work"
+          app="$work/Headroom.app"
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$app"
+          scripts/package-macos.sh "$app" "$VERSION" "$RUNNER_TEMP/dist"
+      - name: Sign, notarize and staple the .dmg
+        env:
+          IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          dmg="Headroom-$VERSION-macos-universal.dmg"
+          codesign --force --timestamp --sign "$IDENTITY" "$dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$dmg"
+          shasum -a 256 "Headroom-$VERSION-macos-universal.zip" "$dmg" >SHA256SUMS
+          spctl --assess --type open --context context:primary-signature -v "$dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-macos
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [plan, build-macos, sign-macos]
+    # Tags only. sign-macos may be skipped (signing off); it must not have failed.
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.build-macos.result == 'success'
+      && (needs.sign-macos.result == 'success' || needs.sign-macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+      - name: Collect and verify
+        run: |
+          cd "$RUNNER_TEMP/artifacts"
+          release="$RUNNER_TEMP/release"
+          mkdir -p "$release"
+          : >"$release/SHA256SUMS"
+          for dist in dist-*; do
+            os=${dist#dist-}
+            src=$dist
+            [[ ! -d signed-$os ]] || src=signed-$os
+            echo "$os: $src"
+            (cd "$src" && sha256sum -c SHA256SUMS)
+            cat "$src/SHA256SUMS" >>"$release/SHA256SUMS"
+            find "$src" -type f ! -name SHA256SUMS -exec cp {} "$release/" \;
+          done
+          cd "$release" && sha256sum -c SHA256SUMS && ls -l
+      - name: Create release
+        run: |
+          flags=(--verify-tag --title "Headroom $GITHUB_REF_NAME" --generate-notes)
+          [[ $PRERELEASE != true ]] || flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${flags[@]}" "$RUNNER_TEMP"/release/*

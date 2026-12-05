@@ -29,6 +29,22 @@ ubuntu-latest for every push and pull request.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
+## Release
+
+- `.github/workflows/release.yml`: tag `v<version>` publishes a GitHub release; a manual dispatch
+  (`gh workflow run release.yml`) builds and checks only, files stay as workflow artifacts. The tag must be
+  `v<workspace version>` or `v<workspace version>-<suffix>` (published as a pre-release).
+- Jobs: `plan` (version) → `build-<os>` uploads artifact `dist-<os>` (files + its own SHA256SUMS, no secrets) →
+  optional `sign-<os>` uploads `signed-<os>` with the same file names → `publish` takes `signed-<os>` over
+  `dist-<os>`, verifies every SHA256SUMS and uploads all files plus one combined SHA256SUMS. A Windows or Linux
+  release job only has to upload `dist-windows` / `dist-linux` and be added to `publish.needs`.
+- macOS: `scripts/bundle-macos.sh <out-dir>` (universal Headroom.app, Info.plist with LSUIElement, minimum
+  macOS 12.0, icon from `scripts/icon.swift` placeholder art, ad-hoc codesign, verify, `--version` self-check);
+  `scripts/package-macos.sh <app> <version> <dist>` makes `Headroom-<v>-macos-universal.{zip,dmg}` + SHA256SUMS.
+- Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true` (job `sign-macos`, secrets
+  listed at the top of release.yml). It has never run: the first signed release is its first test.
+- `headroom --version` prints `headroom <version>` and exits before any tray or window: the release self-check.
+
 ## Pinned versions
 
 - Rust toolchain: 1.99.1 (rust-toolchain.toml), the same as the pinned Rune revision.
