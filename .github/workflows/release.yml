@@ -14,6 +14,8 @@ name: Release
 # MACOS_SIGNING_IDENTITY, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD.
 # Repository variable HEADROOM_LINUX_SIGNING=true turns on detached GPG signatures for the Linux files
 # (job sign-linux). Secrets: LINUX_GPG_PRIVATE_KEY (armored), LINUX_GPG_PASSPHRASE.
+# HEADROOM_MACOS_SIGNING=true also turns on Authenticode signing of the Windows .exe and .msi (job sign-windows).
+# Secrets it needs when on: WINDOWS_CERTIFICATE_PFX_BASE64, WINDOWS_CERTIFICATE_PASSWORD.
 on:
   push:
     tags: ["v*"]
@@ -319,15 +321,130 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
+  build-windows:
+    name: Build Windows (x64 .msi)
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      # Static C runtime: headroom.exe needs no Visual C++ redistributable on the user's machine.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Build
+        run: cargo build --release --locked -p headroom
+      - name: Install cargo-wix and WiX 3
+        run: echo "WIX_BIN=$(scripts/install-wix.sh "$RUNNER_TEMP/wix")" >>"$GITHUB_ENV"
+      - name: Package
+        run: scripts/package-windows.sh target/release/headroom.exe "$VERSION" "$RUNNER_TEMP/dist"
+      # End-to-end: silent per-user install, Start menu entry, self-check of the installed app, clean uninstall.
+      - name: Check (install, self-check, uninstall)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location (Join-Path $env:RUNNER_TEMP dist)
+          sha256sum -c SHA256SUMS
+          if ($LASTEXITCODE -ne 0) { throw "SHA256SUMS does not match" }
+          $msi = (Resolve-Path "Headroom-$env:VERSION-windows-x64.msi").Path
+          $log = Join-Path $env:RUNNER_TEMP 'msiexec.log'
+          function Invoke-Msi([string]$op) {
+            $p = Start-Process msiexec.exe -ArgumentList @($op, "`"$msi`"", '/qn', '/l*v', "`"$log`"") -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 60; throw "msiexec $op exited $($p.ExitCode)" }
+          }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Headroom'
+          $exe = Join-Path $dir 'headroom.exe'
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Headroom.lnk'
+
+          Invoke-Msi '/i'
+          if (-not (Test-Path $exe)) { throw "installed app not at $exe" }
+          if (-not (Test-Path $lnk)) { throw "Start menu entry not at $lnk" }
+          if (Test-Path 'C:\Program Files\Headroom') { throw "per-user install wrote C:\Program Files\Headroom" }
+          # headroom.exe is a GUI-subsystem app: piping makes PowerShell wait for it and read its stdout.
+          $out = (& $exe --version | Out-String).Trim()
+          $want = "headroom $($env:VERSION -replace '-.*$', '')"
+          Write-Output "installed: $exe -> $out"
+          if ($out -ne $want) { throw "self-check printed '$out', want '$want'" }
+
+          Invoke-Msi '/x'
+          foreach ($path in @($exe, $dir, $lnk)) { if (Test-Path $path) { throw "uninstall left $path" } }
+          $arp = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+            Get-ItemProperty | Where-Object DisplayName -eq 'Headroom'
+          if ($arp) { throw "uninstall left the Add/Remove Programs entry" }
+          Write-Output "uninstalled cleanly"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+      # The unsigned headroom.exe, for sign-windows to sign before it packages the .msi again.
+      - if: vars.HEADROOM_MACOS_SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-windows
+          path: target/release/headroom.exe
+          if-no-files-found: error
+
+  # Authenticode signing of headroom.exe and the .msi. Off unless HEADROOM_MACOS_SIGNING is 'true'
+  # (one switch for all release signing).
+  sign-windows:
+    name: Sign Windows
+    needs: [plan, build-windows]
+    if: vars.HEADROOM_MACOS_SIGNING == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-windows
+          path: ${{ runner.temp }}/bin
+      - name: Install cargo-wix and WiX 3
+        run: echo "WIX_BIN=$(scripts/install-wix.sh "$RUNNER_TEMP/wix")" >>"$GITHUB_ENV"
+      - name: Sign the app, package and sign the .msi
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          pfx="$RUNNER_TEMP/cert.pfx"
+          printf '%s' "$PFX_BASE64" | base64 --decode >"$pfx"
+          trap 'rm -f "$pfx"' EXIT
+          signtool=$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path '*/x64/signtool.exe' | sort -V | tail -1)
+          # MSYS2_ARG_CONV_EXCL: keep signtool's /flags from being rewritten as paths.
+          sign() {
+            MSYS2_ARG_CONV_EXCL='*' "$signtool" sign /f "$(cygpath -w "$pfx")" /p "$PFX_PASSWORD" /fd sha256 \
+              /tr http://timestamp.digicert.com /td sha256 "$(cygpath -w "$1")"
+            MSYS2_ARG_CONV_EXCL='*' "$signtool" verify /pa "$(cygpath -w "$1")"
+          }
+          sign "$RUNNER_TEMP/bin/headroom.exe"
+          scripts/package-windows.sh "$RUNNER_TEMP/bin/headroom.exe" "$VERSION" "$RUNNER_TEMP/dist"
+          msi="Headroom-$VERSION-windows-x64.msi"
+          sign "$RUNNER_TEMP/dist/$msi"
+          cd "$RUNNER_TEMP/dist" && sha256sum "$msi" >SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
-    needs: [plan, build-macos, sign-macos, build-linux, sign-linux]
+    needs: [plan, build-macos, sign-macos, build-linux, sign-linux, build-windows, sign-windows]
     # Tags only. sign-<os> may be skipped (signing off); it must not have failed.
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.build-macos.result == 'success'
       && (needs.sign-macos.result == 'success' || needs.sign-macos.result == 'skipped')
       && needs.build-linux.result == 'success'
       && (needs.sign-linux.result == 'success' || needs.sign-linux.result == 'skipped')
+      && needs.build-windows.result == 'success'
+      && (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
