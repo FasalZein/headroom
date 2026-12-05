@@ -4,7 +4,7 @@ Status: live. This file is the only authoritative copy of the Headroom specifica
 
 ## Problem Statement
 
-I pay for several metered AI Subscriptions at once (Claude, Codex/ChatGPT, Cursor, GitHub Copilot, Gemini, Grok and others), often with more than one Account per Provider. Each Provider puts its own Usage Windows on each Account (a 5-hour window, a weekly window, a model-scoped weekly window, monthly credits), and each one has its own Window Reset. Each Subscription also has its own Renewal Date. To know whether I can keep working on an Account, or which Account to switch to, I have to open several web dashboards or CLIs, and none of them tells me about the others. I find out that I hit a limit when work stops. I forget Renewal Dates. I don't notice when a login on one of my Accounts broke. Spending a Reset Credit means finding the right page at the right moment.
+I pay for several metered AI Subscriptions at once (Claude, Codex/ChatGPT, Cursor, GitHub Copilot, Grok and others), often with more than one Account per Provider. Each Provider puts its own Usage Windows on each Account (a 5-hour window, a weekly window, a model-scoped weekly window, monthly credits), and each one has its own Window Reset. Each Subscription also has its own Renewal Date. To know whether I can keep working on an Account, or which Account to switch to, I have to open several web dashboards or CLIs, and none of them tells me about the others. I find out that I hit a limit when work stops. I forget Renewal Dates. I don't notice when a login on one of my Accounts broke. Spending a Reset Credit means finding the right page at the right moment.
 
 The existing tools don't cover this. OpenUsage is macOS only and no longer reads logins that are already on the machine. My herdr usage-limits mod lives inside herdr, covers three Providers, and depends on a running CLIProxyAPI.
 
@@ -75,7 +75,7 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 39. As a Codex/ChatGPT subscriber, I want my primary and secondary Usage Windows, my Subscription name and my Reset Credits, so that I see all of Codex's limits.
 40. As a Cursor (Grok Build) subscriber, I want my current period usage, so that I see Cursor's limits.
 41. As a GitHub Copilot subscriber, I want my Copilot usage (credits, chat, completions) on github.com or GHE.com, so that I see Copilot's limits.
-42. As a Gemini subscriber, I want my Gemini usage limits, so that I see Gemini alongside the others.
+42. (Removed: Gemini is out of v1, see Further Notes.)
 43. As a Grok (xAI) subscriber, I want my credit usage for the current period, so that I see Grok's limits.
 44. As a user of Devin, Amp, Muse Code, Ollama, OpenCode, OpenRouter or Z.ai, I want those Providers too, so that Headroom covers everything OpenUsage covers.
 45. As a subscriber, I want one Provider's failure (a changed internal endpoint, an outage) to affect only that Provider's Accounts, so that the rest keeps working.
@@ -148,7 +148,7 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 
 - One Cargo workspace. Crates:
   - **core**: the domain model (Provider, Account, Subscription, Usage Window, Window Reset, Reset Credit, Renewal Date, Account Source, Detected Account), the Provider trait, the Snapshot (current usage of every Account), the refresh scheduler, notification rules, the local state store, and the secret-store interface. Core does not depend on Rune's UI, on any Provider module's internals, or on the Usage Feed.
-  - **providers**: one module per Provider behind the Provider trait (Claude, Codex, Cursor, Copilot, Gemini, Grok, Devin, Amp, Muse Code, Ollama, OpenCode, OpenRouter, Z.ai), plus the shared sign-in flows (browser OAuth with loopback redirect and PKCE, device code, API key) and the Proxy Hub Account Source.
+  - **providers**: one module per Provider behind the Provider trait (Claude, Codex, Cursor, Copilot, Grok, Devin, Amp, Muse Code, Ollama, OpenCode, OpenRouter, Z.ai), plus the shared sign-in flows (browser OAuth with loopback redirect and PKCE, device code, API key) and the Proxy Hub Account Source.
   - **feed**: the Usage Feed writer. It depends on core; core does not depend on it (ADR 0004).
   - **app**: the Rune binary: tray, tray popup, Dashboard, Settings, notifications (rune-notify), launch at login (rune::login_item), and the rune::credentials secret-store backend. It wires core, providers and feed together.
 - Rust stable, pinned with a toolchain file. Rune pinned to a git revision of its dev branch (ADR 0001; Rune takes no pull requests, so Headroom works around Rune gaps in its own code).
@@ -178,7 +178,6 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 | Codex / ChatGPT | Browser OAuth (auth.openai.com) with device-code fallback | chatgpt.com/backend-api/wham/usage (header ChatGPT-Account-Id); Reset Credits via wham/rate-limit-reset-credits, spend via its consume endpoint | $CODEX_HOME/auth.json or ~/.codex/auth.json |
 | Cursor (Grok Build since 2026-11-30) | Browser poll flow (cursor.com loginDeepControl, api2.cursor.sh/auth/poll) | api2.cursor.sh DashboardService (GetCurrentPeriodUsage), cursor.com/api/usage-summary | Cursor's local state database and Keychain entries; ~/.cursor/cli-config.json |
 | GitHub Copilot | Device code (github.com or GHE.com) | api.<host>/copilot_internal/user | ~/.config/github-copilot/apps.json (older hosts.json); gh hosts.yml; Keychain item gh:github.com |
-| Gemini | Google OAuth (to be confirmed) | Not in OpenUsage; the Gemini ticket finds and documents the endpoint first | ~/.gemini/oauth_creds.json |
 | Grok (xAI) | Device code (auth.x.ai) | cli-chat-proxy.grok.com/v1/billing?format=credits (header X-XAI-Token-Auth: xai-grok-cli): creditUsagePercent over currentPeriod becomes one Usage Window | ~/.grok/auth.json |
 | Devin | Browser (app.devin.ai/auth/cli/continue) | server.codeium.com SeatManagementService/GetUserStatus | ~/.local/share/devin/credentials.toml |
 | Amp | Device code | ampcode.com/api/internal?userDisplayBalanceInfo | none known |
@@ -293,21 +292,25 @@ An example-based test is written only where none of the three kinds reaches the 
 - Deadbolt as a token store.
 - Remote (non-loopback) Proxy Hubs in v1, pending the open question.
 - Providers outside the v1 list (for example Kiro, Antigravity, which OpenUsage dropped).
+- Gemini: no known usage endpoint; dropped from v1 by the owner.
 - Changing anything on the Provider side other than spending a Reset Credit.
 - Syncing settings or Accounts between machines.
 - A GNOME tray extension; GNOME users need one installed.
 
 ## Further Notes
 
+### Decided by the owner
+
+- **Bundle identifier:** io.github.fasalzein.headroom.
+- **Gemini:** dropped from v1.
+- **OAuth client ids:** reuse the vendors' public CLI client ids as OpenUsage does; the README states the terms-of-service risk.
+- **History retention:** 90 days, adjustable in Settings.
+
 ### Open questions
 
-1. **Bundle identifier.** The macOS bundle id, keychain service name and notification identity derive from it. Proposed default: io.github.fasalzein.headroom. Needed before the keychain and packaging tickets.
-2. **Gemini endpoint.** OpenUsage v0.8 has no Gemini Provider, so the usage endpoint and sign-in are unknown. The Gemini ticket starts by finding them; if no usable endpoint exists, the owner decides whether Gemini ships later.
 3. **Tray text: percent used or percent left.** Decided in Design direction; percent used until then.
 4. **Balance-only Providers.** OpenRouter, Amp, Ollama and similar report a balance with no span of time. The glossary has no term for it. Proposed: show it as an Account detail; the owner may add a glossary term.
 5. **Remote Proxy Hubs.** v1 accepts loopback URLs only (as herdr does). Allow HTTPS remote hubs later?
-6. **OAuth client ids.** In-app sign-in for Claude, Codex and others uses the same public client ids the vendors' CLIs use (as OpenUsage does). This is how these internal endpoints are reachable, and it carries a terms-of-service risk the owner accepts or not.
-7. **History retention.** 90 days proposed.
 8. **Walking skeleton vs Design direction.** The walking skeleton's popup is an unstyled list and is not blocked by Design direction; the designed popup is.
 
 ### Sources
