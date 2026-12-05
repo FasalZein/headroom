@@ -31,7 +31,9 @@ fn feed_json(accounts: Vec<AccountSnapshot>) -> Value {
 /// The first ```json block of docs/usage-feed.md.
 fn documented_example() -> Value {
     let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/usage-feed.md"))
-        .expect("docs/usage-feed.md");
+        .expect("docs/usage-feed.md")
+        // A Windows checkout may have CRLF line ends.
+        .replace("\r\n", "\n");
     let start = doc.find("```json\n").expect("the doc has a json example") + "```json\n".len();
     let len = doc[start..].find("```").expect("the json example ends");
     serde_json::from_str(&doc[start..start + len]).expect("the documented example is JSON")
