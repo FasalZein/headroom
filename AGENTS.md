@@ -187,8 +187,8 @@ ubuntu-latest for every push and pull request.
 - Backoff is `min(max(Retry-After, 5 min × 2^(n−1)), 60 min)`: a Retry-After over 60 minutes is cut to 60 (spec's cap).
   Refresh now retries a broken login but not an Account backing off.
 - Rune at the pinned rev, several live `Tray`s: each `Tray::new` creates its own `NSStatusItem` (tray/macos.rs,
-  `statusItemWithLength`) or SNI item; give each a distinct `TraySpec` id. Read from the code; the running app has
-  shown one item per Provider with Codex and Cursor pinned by default.
+  `statusItemWithLength`) or SNI item; give each a distinct `TraySpec` id. Seen running: the e2e pinned scenario showed two
+  items side by side (2026-12-06).
 - Rune tray light/dark before any window: on macOS the icon is a template image and `set_title` sets the
   `NSStatusBarButton` title, which AppKit recolours itself, so the tray needs no appearance event. Windows numbered
   icons (state colours) will need one; `Cx::system_dark()` exists only inside a window's view.

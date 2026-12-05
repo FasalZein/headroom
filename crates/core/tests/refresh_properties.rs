@@ -161,6 +161,7 @@ fn tightest_picks_max_and_breaks_ties_by_sooner_reset(tc: TestCase) {
             subscription: None,
             windows,
             balances: Vec::new(),
+            reset_credits: None,
         };
         accounts.push(AccountSnapshot {
             id: format!("codex:{a}"),
@@ -280,6 +281,7 @@ fn draw_result(tc: &TestCase, pct: f64) -> Result<UsageReport, ProviderError> {
             subscription: None,
             windows: vec![window(0, pct, None)],
             balances: Vec::new(),
+            reset_credits: None,
         }),
     }
 }
@@ -296,6 +298,7 @@ fn rounds_isolate_failures_and_popup_opens_send_at_most_one_read(tc: TestCase) {
             subscription: None,
             windows: vec![window(0, 42.0, None)],
             balances: Vec::new(),
+            reset_credits: None,
         }),
     )]);
     let providers: [&dyn Provider; 2] = [&failing, &good];
