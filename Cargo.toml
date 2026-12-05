@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/providers", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+headroom-core = { path = "crates/core" }
+headroom-providers = { path = "crates/providers" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+# Property tests: exact pin (build rules).
+hegeltest = "=0.54.3"
+# Rune is pre-release: pinned to one revision of its dev branch (ADR 0001).
+rune = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Cargo does not inherit Rune's [patch.crates-io] through a git dependency; keep these at the
+# same revision as the rune dependency above (see Rune's root Cargo.toml).
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }

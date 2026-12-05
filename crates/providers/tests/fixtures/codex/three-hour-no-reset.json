@@ -1,0 +1,9 @@
+{
+  "plan_type": "plus",
+  "rate_limit": {
+    "primary_window": {
+      "used_percent": 55.5,
+      "limit_window_seconds": 10800
+    }
+  }
+}

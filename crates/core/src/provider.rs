@@ -1,0 +1,145 @@
+//! The Provider trait, first version: identify, detect local logins, read usage.
+//! In-app sign-in, token refresh and Reset Credits join the trait with their tickets.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use crate::http::HttpTransport;
+use crate::secret::Secret;
+use crate::usage::{UnixTime, UsageReport};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProviderId {
+    Codex,
+}
+
+impl ProviderId {
+    pub fn name(self) -> &'static str {
+        match self {
+            ProviderId::Codex => "Codex",
+        }
+    }
+
+    /// The tool a user signs in again with when a Detected Account's login is broken.
+    pub fn local_tool(self) -> &'static str {
+        match self {
+            ProviderId::Codex => "the Codex CLI",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInMethod {
+    BrowserOAuth,
+    DeviceCode,
+    ApiKey,
+}
+
+/// An Account found from a login another tool keeps on this machine. Headroom reads its token
+/// and never refreshes, rewrites or deletes it (ADR 0003).
+#[derive(Clone, Debug)]
+pub struct DetectedAccount {
+    pub provider: ProviderId,
+    /// The login label shown to the user (for example the e-mail).
+    pub label: String,
+    /// The Provider's own account id, where the login carries one.
+    pub provider_account_id: Option<String>,
+    /// The file the login came from.
+    pub source: PathBuf,
+    pub access_token: Secret,
+    /// The access token's expiry, where the login records one.
+    pub expires_at: Option<UnixTime>,
+}
+
+/// A local login exists but cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectionError {
+    pub provider: ProviderId,
+    pub source: PathBuf,
+    pub reason: String,
+}
+
+impl fmt::Display for DetectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: cannot read login {}: {}",
+            self.provider.name(),
+            self.source.display(),
+            self.reason
+        )
+    }
+}
+
+impl std::error::Error for DetectionError {}
+
+/// Why a usage read failed. Each message names the Provider, the request and the bad value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderError {
+    /// HTTP 401/403, or a Detected Account token that has expired.
+    LoginBroken { provider: ProviderId, reason: String },
+    /// HTTP 429, with Retry-After in seconds when sent.
+    BackingOff {
+        provider: ProviderId,
+        retry_after_secs: Option<u64>,
+    },
+    /// The request got no HTTP answer.
+    Network {
+        provider: ProviderId,
+        url: String,
+        reason: String,
+    },
+    /// The answer no longer matches what the module expects (the endpoint changed).
+    UnexpectedResponse {
+        provider: ProviderId,
+        url: String,
+        reason: String,
+    },
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProviderError::LoginBroken { provider, reason } => write!(f, "{}: login broken: {reason}", provider.name()),
+            ProviderError::BackingOff {
+                provider,
+                retry_after_secs: Some(s),
+            } => {
+                write!(f, "{}: rate limited, retry after {s}s", provider.name())
+            }
+            ProviderError::BackingOff {
+                provider,
+                retry_after_secs: None,
+            } => write!(f, "{}: rate limited", provider.name()),
+            ProviderError::Network { provider, url, reason } => {
+                write!(f, "{}: GET {url} failed: {reason}", provider.name())
+            }
+            ProviderError::UnexpectedResponse { provider, url, reason } => {
+                write!(f, "{}: unexpected response from {url}: {reason}", provider.name())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+/// One Provider module.
+pub trait Provider: Send + Sync {
+    fn id(&self) -> ProviderId;
+
+    /// The in-app sign-in methods the Provider allows.
+    fn sign_in_methods(&self) -> &'static [SignInMethod];
+
+    /// Logins for this Provider that tools on this machine already hold. Never refreshes a token.
+    /// A missing login is an empty list; a login that exists but cannot be read is an error.
+    fn detect(&self) -> Result<Vec<DetectedAccount>, DetectionError>;
+
+    /// Reads the Account's usage through `http`. A Detected Account token that expired before
+    /// `now` is a broken login; no request is sent for it.
+    fn read_usage(
+        &self,
+        account: &DetectedAccount,
+        http: &dyn HttpTransport,
+        now: UnixTime,
+    ) -> Result<UsageReport, ProviderError>;
+}

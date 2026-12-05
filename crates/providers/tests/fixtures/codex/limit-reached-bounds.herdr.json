@@ -1,0 +1,19 @@
+{
+  "plan": "team",
+  "windows": [
+    {
+      "id": "codex:primary",
+      "long": "5-hour",
+      "percent": 100,
+      "resetsAt": 1796500060,
+      "durationSec": 18000
+    },
+    {
+      "id": "codex:secondary",
+      "long": "Weekly",
+      "percent": 0,
+      "resetsAt": 1797104000,
+      "durationSec": 604800
+    }
+  ]
+}
