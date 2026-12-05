@@ -71,7 +71,7 @@ ubuntu-latest for every push and pull request.
 - App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings at launch (`tray_mode`, `pinned`); changing them needs a restart until the
-  Settings window lands.
+  Settings window lands. With no Account stored yet, the first 2 entries of `PROVIDERS` stand in for "first 2 added".
 - `scripts/fake-codex-server.py <port> <dir>`: fake Codex usage endpoint driven by `<dir>/control.json` (status, used,
   retry_after, shape) that logs every request to `<dir>/requests.log`.
 - `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute
