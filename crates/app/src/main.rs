@@ -1,8 +1,10 @@
 //! Headroom: a tray app showing each Account's Usage Windows.
 //!
-//! Walking skeleton: a tray icon (placeholder art); clicking it opens a borderless popup under
-//! the icon (Linux, where `Tray::rect()` is None: the top-right screen corner) that reads the
-//! Codex Detected Account's usage and lists it.
+//! Tray items show the tightest Usage Window as text (Pinned providers or Tightest limit mode, from
+//! the state store's settings); clicking one opens a borderless popup under it (Linux, where
+//! `Tray::rect()` is None: the top-right screen corner). The refresh scheduler (core
+//! `refresh`) reads every Account at launch, every refresh interval (Rune poll wake-ups), on popup
+//! open and on Refresh now; requests run off the UI thread.
 
 // Windows release builds are GUI-subsystem: no console window opens behind the tray app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -10,13 +12,14 @@
 mod place;
 mod view;
 
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use headroom::keychain::{BUNDLE_ID, system_store};
+use headroom_core::refresh::{self, Built, Engine, Trigger};
 use headroom_core::{
     AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, ApiKeyProvider,
-    DetectedAccount, Provider, ProviderId, SecretStore, Snapshot, Store, TokenRecord, UnixTime,
+    DetectedAccount, Pinned, Provider, ProviderId, SecretStore, Snapshot, Store, TokenRecord, TrayMode, UnixTime,
 };
 use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
@@ -28,37 +31,105 @@ use headroom_providers::{
 use rune::tok::{self, space, type_};
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
-    TrayIcon, TrayItem, TraySpec, WindowOptions, col, text,
+    TrayIcon, TrayItem, TraySpec, Tx, WindowOptions, col, text,
 };
 
 const POPUP_WIDTH: f32 = 360.0;
 /// The popup's height in points before its content is laid out (the AppSpec size).
 const POPUP_HEIGHT: f32 = 200.0;
+/// Every Provider module this build has, in the order they were added to Headroom.
+const PROVIDERS: [ProviderId; 7] = [
+    ProviderId::Codex,
+    ProviderId::Claude,
+    ProviderId::Cursor,
+    ProviderId::Copilot,
+    ProviderId::Ollama,
+    ProviderId::OpenRouter,
+    ProviderId::Zai,
+];
 
 struct Popup {
     /// The last Snapshot: loaded from the state store at launch, replaced by each read.
     snapshot: Option<Snapshot>,
-    /// A read is running; the Snapshot shown is the previous one.
-    reading: bool,
-    /// Accounts the user hid (state store); left out of the popup.
+    /// Refresh rounds running; the Snapshot shown is the previous one while any runs.
+    reading: u32,
+    /// Accounts the user hid (state store); left out of the popup and the tray text.
     hidden: Vec<AccountId>,
     /// The state of a running or finished in-app sign-in, shown at the top of the popup.
     sign_in: Option<String>,
+    /// Accounts backing off after HTTP 429, with the time of their next read.
+    retry_at: Vec<(String, UnixTime)>,
+    /// The next scheduled refresh; None until the first poll, which reads at launch.
+    next_due: Option<Instant>,
+    /// The refresh interval from settings.
+    interval: Duration,
 }
 
-/// What the state store held at launch, for `AppSpec::init` (a plain fn).
-static AT_LAUNCH: OnceLock<(Option<Snapshot>, Vec<AccountId>)> = OnceLock::new();
+/// What the tray item shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayTarget {
+    /// The tightest Usage Window across this Provider's shown Accounts.
+    Provider(ProviderId),
+    /// The tightest Usage Window across every shown Account.
+    Tightest,
+}
 
-type SharedStore = Arc<Mutex<Option<Store>>>;
+/// Shared by the tray callbacks, the poll hook and the refresh threads; set once in main.
+struct Ctx {
+    app: AppHandle<Popup>,
+    store: Mutex<Option<Store>>,
+    engine: Mutex<Engine>,
+    trays: Mutex<Vec<(TrayTarget, Tray)>>,
+    /// The generation of the last published Snapshot: an older round never replaces it.
+    published: Mutex<u64>,
+}
+
+static CTX: OnceLock<Ctx> = OnceLock::new();
+
+/// What the state store held at launch, for `AppSpec::init` (a plain fn).
+static AT_LAUNCH: OnceLock<(Option<Snapshot>, Vec<AccountId>, Duration)> = OnceLock::new();
+
+fn ctx() -> &'static Ctx {
+    CTX.get()
+        .unwrap_or_else(|| unreachable!("CTX is set in main before the app runs"))
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn init() -> Popup {
-    let (snapshot, hidden) = AT_LAUNCH.get().cloned().unwrap_or_default();
+    let (snapshot, hidden, interval) = AT_LAUNCH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| (None, Vec::new(), Duration::from_secs(300)));
     Popup {
         snapshot,
-        reading: false,
+        reading: 0,
         hidden,
         sign_in: None,
+        retry_at: Vec::new(),
+        next_due: None,
+        interval,
     }
+}
+
+/// The scheduler's timer: a Rune poll wake-up per refresh interval, no timer thread.
+fn poll(s: &mut Popup, _: f64, tx: &mut Tx) -> bool {
+    let now = Instant::now();
+    let due = match s.next_due {
+        None => true,
+        Some(at) => now >= at,
+    };
+    let next = if due {
+        start_round(Trigger::Scheduled);
+        now + s.interval
+    } else {
+        s.next_due.unwrap_or(now + s.interval)
+    };
+    s.next_due = Some(next);
+    tx.wake_after(next.saturating_duration_since(now));
+    false
 }
 
 /// Opens the state store in the OS app data directory (RUNE_DIRS_ROOT moves it, for tests).
@@ -112,11 +183,12 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     if let Some(line) = &s.sign_in {
         list = list.child(text(line.clone()).key("sign-in").font(type_::BODY).color(t.text));
     }
-    if let Some(line) = view::last_read_line(s.snapshot.as_ref(), s.reading) {
+    if let Some(line) = view::last_read_line(s.snapshot.as_ref(), s.reading > 0) {
         list = list.child(text(line).key("last-read").font(type_::BODY).color(t.text));
     }
     let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
-    for (i, line) in view::lines(shown.as_ref(), now()).into_iter().enumerate() {
+    let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
+    for (i, line) in view::lines(shown.as_ref(), now(), &retry_at).into_iter().enumerate() {
         list = list.child(text(line).key(format!("line-{i}")).font(type_::BODY).color(t.text));
     }
     list
@@ -218,7 +290,8 @@ fn sign_in_cursor() {
 }
 
 /// Tray menu Add account → Claude: browser sign-in off the UI thread, then a refresh.
-fn add_claude_account(app: AppHandle<Popup>, store: SharedStore) {
+fn add_claude_account() {
+    let app = ctx().app.clone();
     std::thread::spawn(move || {
         let opener = app.clone();
         let result =
@@ -231,13 +304,13 @@ fn add_claude_account(app: AppHandle<Popup>, store: SharedStore) {
             });
         match result {
             Ok(account) => {
-                if let Some(store) = store.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                if let Some(store) = lock(&ctx().store).as_ref()
                     && let Err(e) = store.save_account(&account)
                 {
                     eprintln!("headroom: Claude account not saved: {e}");
                 }
                 eprintln!("headroom: Claude account signed in: {}", account.id);
-                refresh(app, store);
+                start_round(Trigger::RefreshNow);
             }
             Err(e) => eprintln!("headroom: Claude sign-in failed: {e}"),
         }
@@ -265,10 +338,12 @@ fn write_feed(snapshot: &Snapshot) {
     }
 }
 
-/// Reads every Account off the UI thread, writes the Usage Feed and hands the Snapshot to the popup.
-/// Stores it in the state store; the previous Snapshot stays shown, marked as reading, until then.
-fn refresh(app: AppHandle<Popup>, store: SharedStore) {
-    app.update(|s, _| s.reading = true);
+/// Starts one refresh round off the UI thread. Each Account's lifecycle decides whether it is
+/// read: a second round joins a read already in flight instead of sending another.
+fn start_round(trigger: Trigger) {
+    let c = ctx();
+    eprintln!("headroom: refresh ({trigger:?})");
+    c.app.update(|s, _| s.reading += 1);
     std::thread::spawn(move || {
         let codex = codex();
         let cursor = cursor();
@@ -277,39 +352,81 @@ fn refresh(app: AppHandle<Popup>, store: SharedStore) {
         let claude = claude();
         let providers: [&dyn Provider; 5] = [&codex, &cursor, &copilot, &openrouter, &claude];
         let http = DirectTransport::new();
-        let mut snapshot = Snapshot::read_all(&providers, &http, now());
-        let signed_in = store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(signed_in_accounts)
-            .unwrap_or_default();
-        read_signed_in(&mut snapshot, &signed_in, &http);
+        let mut built = refresh::round(&c.engine, &providers, &http, trigger, &now);
+        let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
+        read_signed_in(&mut built.snapshot, &signed_in, &http, trigger);
+        // Claude in-app sign-ins (token refresh included) are read on every round, outside the
+        // refresh lifecycle: follow-up for the scheduler.
         let claude_signed =
             headroom::signed_in::read_claude_accounts(&signed_in, &claude, &http, &system_store(), now());
         // The same Account through two Account Sources shows once, the in-app sign-in first.
-        snapshot
+        built
+            .snapshot
             .accounts
             .retain(|a| !claude_signed.iter().any(|s| s.id == a.id));
-        snapshot.accounts.extend(claude_signed);
-        for a in &snapshot.accounts {
-            eprintln!("headroom: {} account: {}", a.provider.name(), status_word(&a.status));
-        }
-        write_feed(&snapshot);
-        let mut hidden = Vec::new();
-        if let Some(store) = store.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            match store.record_read(&snapshot) {
-                Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
-                Err(e) => eprintln!("headroom: {e}"),
-            }
-            hidden = hidden_ids(store);
-        }
-        app.update(move |s, _| {
-            s.snapshot = Some(snapshot);
-            s.reading = false;
-            s.hidden = hidden;
-        });
+        built.snapshot.accounts.extend(claude_signed);
+        publish(built);
     });
+}
+
+/// Hands a round's Snapshot to the Usage Feed, the state store, the tray text and the popup,
+/// unless a newer round already published.
+fn publish(built: Built) {
+    let c = ctx();
+    let mut published = lock(&c.published);
+    if built.generation <= *published {
+        c.app.update(|s, _| s.reading = s.reading.saturating_sub(1));
+        return;
+    }
+    *published = built.generation;
+    let snapshot = built.snapshot;
+    for a in &snapshot.accounts {
+        eprintln!(
+            "headroom: {} account {}: {}",
+            a.provider.name(),
+            a.id,
+            status_word(&a.status)
+        );
+    }
+    write_feed(&snapshot);
+    let mut hidden = Vec::new();
+    if let Some(store) = lock(&c.store).as_ref() {
+        match store.record_read(&snapshot) {
+            Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
+            Err(e) => eprintln!("headroom: {e}"),
+        }
+        hidden = hidden_ids(store);
+    }
+    let retry_at: Vec<(String, UnixTime)> = {
+        let engine = lock(&c.engine);
+        snapshot
+            .accounts
+            .iter()
+            .filter_map(|a| engine.retry_at(&a.id).map(|t| (a.id.clone(), t)))
+            .collect()
+    };
+    let shown = view::without_hidden(&snapshot, &hidden);
+    for (target, tray) in lock(&c.trays).iter() {
+        let title = tray_title(*target, &shown, now());
+        eprintln!("headroom: tray {target:?} title {title}");
+        tray.set_title(title);
+    }
+    c.app.update(move |s, _| {
+        s.snapshot = Some(snapshot);
+        s.reading = s.reading.saturating_sub(1);
+        s.hidden = hidden;
+        s.retry_at = retry_at;
+    });
+}
+
+/// The tray text for one item: the tightest Usage Window's percent used among the shown Accounts
+/// it covers.
+fn tray_title(target: TrayTarget, shown: &Snapshot, now: UnixTime) -> String {
+    let accounts = shown.accounts.iter().filter(|a| match target {
+        TrayTarget::Provider(p) => a.provider == p,
+        TrayTarget::Tightest => true,
+    });
+    refresh::tray_text(refresh::tightest(accounts, now).map(|(_, w)| w))
 }
 
 /// Accounts signed in inside Headroom, from the state store.
@@ -328,46 +445,62 @@ fn signed_in_accounts(store: &Store) -> Vec<AccountRecord> {
 
 /// Reads each Account signed in inside Headroom with its keychain token, and puts it in the
 /// Snapshot in place of a Detected Account with the same id (the in-app sign-in wins, spec).
-fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &DirectTransport) {
+/// Each read goes through the same refresh lifecycle as Detected Accounts (one read in flight,
+/// backoff, login broken); a skipped Account keeps its latest reading.
+fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &DirectTransport, trigger: Trigger) {
+    let engine = &ctx().engine;
     for account in accounts {
+        let id = account.id.as_str();
         let status = match account.provider {
-            ProviderId::Copilot => match keychain_record(&account.id) {
-                Ok(record) => {
-                    let login = DetectedAccount {
-                        provider: ProviderId::Copilot,
-                        label: account.label.clone(),
-                        provider_account_id: record.provider_account_id.clone(),
-                        source: format!("keychain:{BUNDLE_ID}/{}", account.id).into(),
-                        access_token: record.access_token,
-                        expires_at: record.expires_at,
-                    };
-                    match copilot::read_usage(&login, http, now()) {
-                        Ok(report) => AccountStatus::Ok(report),
-                        Err(e) => AccountStatus::Failed(e),
+            ProviderId::Copilot | ProviderId::Ollama | ProviderId::OpenRouter | ProviderId::Zai => {
+                match keychain_record(&account.id) {
+                    Ok(record) => {
+                        let login = DetectedAccount {
+                            provider: account.provider,
+                            label: account.label.clone(),
+                            provider_account_id: record.provider_account_id.clone(),
+                            source: format!("keychain:{BUNDLE_ID}/{}", account.id).into(),
+                            access_token: record.access_token,
+                            expires_at: record.expires_at,
+                        };
+                        let due = refresh::Event::Due {
+                            trigger,
+                            now: now(),
+                            login: refresh::LoginFingerprint::of(&login),
+                        };
+                        if !lock(engine).apply(id, due) {
+                            match lock(engine).latest(id) {
+                                Some(a) => a.status.clone(),
+                                None => continue,
+                            }
+                        } else {
+                            let result = match account.provider {
+                                ProviderId::Copilot => copilot::read_usage(&login, http, now()),
+                                other => {
+                                    let provider: Box<dyn ApiKeyProvider> = match other {
+                                        ProviderId::Ollama => Box::new(OllamaProvider::new()),
+                                        ProviderId::OpenRouter => Box::new(OpenRouterProvider::with_env_key(None)),
+                                        _ => Box::new(ZaiProvider::new()),
+                                    };
+                                    provider
+                                        .read_with_key(&login.access_token, http, now())
+                                        .map(|r| r.report)
+                                }
+                            };
+                            let outcome = refresh::Outcome::of(&result);
+                            lock(engine).apply(id, refresh::Event::Finished { outcome, now: now() });
+                            match result {
+                                Ok(report) => AccountStatus::Ok(report),
+                                Err(e) => AccountStatus::Failed(e),
+                            }
+                        }
                     }
+                    Err(reason) => AccountStatus::Failed(headroom_core::ProviderError::LoginBroken {
+                        provider: account.provider,
+                        reason,
+                    }),
                 }
-                Err(reason) => AccountStatus::Failed(headroom_core::ProviderError::LoginBroken {
-                    provider: account.provider,
-                    reason,
-                }),
-            },
-            ProviderId::Ollama | ProviderId::OpenRouter | ProviderId::Zai => match keychain_record(&account.id) {
-                Ok(record) => {
-                    let provider: Box<dyn ApiKeyProvider> = match account.provider {
-                        ProviderId::Ollama => Box::new(OllamaProvider::new()),
-                        ProviderId::OpenRouter => Box::new(OpenRouterProvider::with_env_key(None)),
-                        _ => Box::new(ZaiProvider::new()),
-                    };
-                    match provider.read_with_key(&record.access_token, http, now()) {
-                        Ok(read) => AccountStatus::Ok(read.report),
-                        Err(e) => AccountStatus::Failed(e),
-                    }
-                }
-                Err(reason) => AccountStatus::Failed(headroom_core::ProviderError::LoginBroken {
-                    provider: account.provider,
-                    reason,
-                }),
-            },
+            }
             // Read by headroom::signed_in::read_claude_accounts (token refresh included).
             ProviderId::Claude => continue,
             other => {
@@ -379,14 +512,16 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
                 continue;
             }
         };
-        snapshot.accounts.retain(|a| a.id != account.id.as_str());
-        snapshot.accounts.push(AccountSnapshot {
-            id: account.id.as_str().to_owned(),
+        let a = AccountSnapshot {
+            id: id.to_owned(),
             provider: account.provider,
             source: AccountSource::SignedIn,
             label: account.label.clone(),
             status,
-        });
+        };
+        lock(engine).record(a.clone());
+        snapshot.accounts.retain(|x| x.id != id);
+        snapshot.accounts.push(a);
     }
 }
 
@@ -402,13 +537,11 @@ fn keychain_record(id: &AccountId) -> Result<TokenRecord, String> {
 /// Tray menu → Add account → GitHub Copilot: a device-code sign-in on github.com. The code shows
 /// in the popup and beside the tray icon, the browser opens the link, and once approved the token
 /// goes to the keychain and the Account to the state store. An expired code adds nothing.
-fn sign_in_copilot(app: AppHandle<Popup>, store: SharedStore, tray: Arc<Mutex<Option<Tray>>>) {
-    let set_tray_title = {
-        let tray = tray.clone();
-        move |title: &str| {
-            if let Some(t) = tray.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                t.set_title(title);
-            }
+fn sign_in_copilot() {
+    let app = ctx().app.clone();
+    let set_tray_title = |title: &str| {
+        if let Some((_, t)) = lock(&ctx().trays).first() {
+            t.set_title(title);
         }
     };
     app.update(|s, _| s.sign_in = Some("GitHub Copilot: starting sign-in…".into()));
@@ -417,7 +550,7 @@ fn sign_in_copilot(app: AppHandle<Popup>, store: SharedStore, tray: Arc<Mutex<Op
         let host = GitHubHost::GitHub;
         let http = DirectTransport::new();
         let shown = app.clone();
-        let title = set_tray_title.clone();
+        let title = set_tray_title;
         let result = CopilotProvider::from_env().sign_in(&host, &http, &SystemClock, &mut |code| {
             let line = format!("GitHub Copilot: enter {} at {}", code.user_code, code.verification_uri);
             let link = code.link().to_owned();
@@ -434,7 +567,7 @@ fn sign_in_copilot(app: AppHandle<Popup>, store: SharedStore, tray: Arc<Mutex<Op
         set_tray_title("");
         let line = match result {
             Err(e) => format!("{e}. No Account was added."),
-            Ok(signed) => match save_signed_in(&store, &signed) {
+            Ok(signed) => match save_signed_in(&signed) {
                 Ok(id) => {
                     eprintln!("headroom: signed in {id}");
                     format!("GitHub Copilot: added {}", signed.label)
@@ -445,12 +578,12 @@ fn sign_in_copilot(app: AppHandle<Popup>, store: SharedStore, tray: Arc<Mutex<Op
         eprintln!("headroom: {line}");
         app.update(move |s, _| s.sign_in = Some(line));
         app.open();
-        refresh(app, store);
+        start_round(Trigger::RefreshNow);
     });
 }
 
 /// Writes the token record to the keychain, then the Account to the state store.
-fn save_signed_in(store: &SharedStore, signed: &copilot::SignedIn) -> Result<AccountId, String> {
+fn save_signed_in(signed: &copilot::SignedIn) -> Result<AccountId, String> {
     let account_id = signed
         .record
         .provider_account_id
@@ -461,7 +594,7 @@ fn save_signed_in(store: &SharedStore, signed: &copilot::SignedIn) -> Result<Acc
     system_store()
         .write(&key, &signed.record.encode())
         .map_err(|e| e.to_string())?;
-    let guard = store.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock(&ctx().store);
     let store = guard.as_ref().ok_or("no state store")?;
     store
         .save_account(&AccountRecord {
@@ -477,15 +610,21 @@ fn save_signed_in(store: &SharedStore, signed: &copilot::SignedIn) -> Result<Acc
 
 fn status_word(status: &headroom_core::AccountStatus) -> String {
     match status {
-        headroom_core::AccountStatus::Ok(r) => {
-            format!("ok, {} Usage Windows, {} balances", r.windows.len(), r.balances.len())
-        }
+        headroom_core::AccountStatus::Ok(r) => format!(
+            "ok, {} Usage Windows ({})",
+            r.windows.len(),
+            r.windows
+                .iter()
+                .map(|w| format!("{} {}%", w.id, w.percent_used.value()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         headroom_core::AccountStatus::Failed(e) => format!("{e}"),
         headroom_core::AccountStatus::Unreadable(e) => format!("{e}"),
     }
 }
 
-fn open_popup(app: &AppHandle<Popup>, store: &SharedStore, rect: Option<[i32; 4]>, scale: f32) {
+fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
     match rect {
         Some(rect) => {
             let icon = place::Rect::from_xywh(rect);
@@ -542,7 +681,7 @@ fn open_popup(app: &AppHandle<Popup>, store: &SharedStore, rect: Option<[i32; 4]
     }
     eprintln!("headroom: popup opened, tray rect {rect:?}");
     app.open();
-    refresh(app.clone(), store.clone());
+    start_round(Trigger::PopupOpen);
 }
 
 /// Placeholder art: a 44×44 ring, a macOS template image.
@@ -569,23 +708,34 @@ fn main() {
         return;
     }
     let store = open_store();
-    let at_launch = match &store {
-        Some(s) => {
-            let last = s.last_snapshot().unwrap_or_else(|e| {
-                eprintln!("headroom: {e}");
-                None
-            });
-            if let Some(snap) = &last {
-                eprintln!("headroom: loaded last Snapshot taken at {}", snap.taken_at.0);
-            }
-            (last, hidden_ids(s))
-        }
-        None => (None, Vec::new()),
+    let settings = match &store {
+        Some(s) => s.settings().unwrap_or_else(|e| {
+            eprintln!("headroom: {e}; using default settings");
+            headroom_core::Settings::default()
+        }),
+        None => headroom_core::Settings::default(),
     };
+    let last = store.as_ref().and_then(|s| {
+        s.last_snapshot().unwrap_or_else(|e| {
+            eprintln!("headroom: {e}");
+            None
+        })
+    });
+    if let Some(snap) = &last {
+        eprintln!("headroom: loaded last Snapshot taken at {}", snap.taken_at.0);
+    }
+    let hidden = store.as_ref().map(hidden_ids).unwrap_or_default();
+    let targets = tray_targets(&settings, store.as_ref());
+    let interval = Duration::from_secs(u64::from(settings.refresh_interval.secs()));
+    eprintln!(
+        "headroom: refresh every {}s, tray mode {:?}, items {targets:?}",
+        interval.as_secs(),
+        settings.tray_mode
+    );
+    let engine = Engine::new(last.as_ref());
     AT_LAUNCH
-        .set(at_launch)
+        .set((last, hidden, interval))
         .unwrap_or_else(|_| unreachable!("AT_LAUNCH is set once, in main"));
-    let store: SharedStore = Arc::new(Mutex::new(store));
     let scale = rune::primary_display_scale().unwrap_or(1.0);
     let options = if cfg!(target_os = "macos") {
         WindowOptions::launcher_panel()
@@ -605,6 +755,7 @@ fn main() {
                 accounts: Vec::new(),
             })
         })],
+        poll: Some(poll),
         ..AppSpec::new("Headroom", (POPUP_WIDTH, 200.0), init, view)
     };
     let app = App::new(spec)
@@ -619,48 +770,92 @@ fn main() {
                 tx.close_window();
             }
         });
-    let handle = app.handle();
-    let slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
-    let tray_slot = slot.clone();
-    let tray_store = store.clone();
-    let sign_in_tray = slot.clone();
-    let spec = TraySpec::new(BUNDLE_ID, "Headroom", tray_icon())
-        .tooltip("Headroom")
-        .menu(vec![
-            TrayItem::action("open", "Open Headroom"),
-            TrayItem::Separator,
-            TrayItem::action("add-claude", "Add account: Claude"),
-            TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
-            TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
-            TrayItem::Separator,
-            TrayItem::action("quit", "Quit"),
-        ]);
-    let tray = Tray::new(spec, move |event| match event {
-        TrayEvent::Menu(id) if id == "quit" => handle.quit(),
-        TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
-        TrayEvent::Menu(id) if id == "add:copilot" => {
-            sign_in_copilot(handle.clone(), tray_store.clone(), sign_in_tray.clone());
-        }
-        TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(handle.clone(), tray_store.clone()),
-        TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
-            let rect = tray_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .and_then(Tray::rect);
-            open_popup(&handle, &tray_store, rect, scale);
-        }
-        _ => {}
-    });
-    match tray {
-        Ok(tray) => {
-            eprintln!("headroom: tray icon shown, rect {:?}", tray.rect());
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray);
-        }
-        Err(e) => eprintln!("headroom: tray unavailable: {e}"),
+    if CTX
+        .set(Ctx {
+            app: app.handle(),
+            store: Mutex::new(store),
+            engine: Mutex::new(engine),
+            trays: Mutex::new(Vec::new()),
+            published: Mutex::new(0),
+        })
+        .is_err()
+    {
+        unreachable!("CTX is set once, in main");
     }
-    // One read at launch, so the Usage Feed exists while the app runs before the popup first opens.
-    refresh(app.handle(), store.clone());
+    for (i, target) in targets.into_iter().enumerate() {
+        let id = match target {
+            TrayTarget::Provider(p) => format!("{BUNDLE_ID}.{}", p.key()),
+            TrayTarget::Tightest => format!("{BUNDLE_ID}.tightest"),
+        };
+        let spec = TraySpec::new(id, "Headroom", tray_icon())
+            .tooltip(match target {
+                TrayTarget::Provider(p) => format!("Headroom · {}", p.name()),
+                TrayTarget::Tightest => "Headroom · tightest limit".into(),
+            })
+            .menu(vec![
+                TrayItem::action("open", "Open Headroom"),
+                TrayItem::action("refresh", "Refresh now"),
+                TrayItem::Separator,
+                TrayItem::action("add-claude", "Add account: Claude"),
+                TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
+                TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
+                TrayItem::Separator,
+                TrayItem::action("quit", "Quit"),
+            ]);
+        let tray = Tray::new(spec, move |event| {
+            let c = ctx();
+            match event {
+                TrayEvent::Menu(id) if id == "quit" => c.app.quit(),
+                TrayEvent::Menu(id) if id == "refresh" => start_round(Trigger::RefreshNow),
+                TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
+                TrayEvent::Menu(id) if id == "add:copilot" => sign_in_copilot(),
+                TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(),
+                TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
+                    let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
+                    open_popup(&c.app, rect, scale);
+                }
+                _ => {}
+            }
+        });
+        match tray {
+            Ok(tray) => {
+                eprintln!("headroom: tray item {target:?} shown, rect {:?}", tray.rect());
+                // Until the first read: no fresh reading (docs/design.md, First fetch).
+                tray.set_title("–");
+                lock(&ctx().trays).push((target, tray));
+            }
+            Err(e) => eprintln!("headroom: tray unavailable: {e}"),
+        }
+    }
+    // The first poll reads at launch, so the Usage Feed exists before the popup first opens.
+    app.handle().wake();
     app.run();
-    drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
+    lock(&ctx().trays).clear();
+}
+
+/// The tray items for the settings: one per pinned Provider (the first 2 Providers added unless
+/// chosen), or one Tightest limit item.
+fn tray_targets(settings: &headroom_core::Settings, store: Option<&Store>) -> Vec<TrayTarget> {
+    match settings.tray_mode {
+        TrayMode::TightestLimit => vec![TrayTarget::Tightest],
+        TrayMode::PinnedProviders => {
+            let pinned: Vec<ProviderId> = match &settings.pinned {
+                Pinned::Chosen(p) => p.providers().to_vec(),
+                Pinned::FirstAdded => {
+                    let added = store
+                        .map(|s| {
+                            s.providers_in_added_order().unwrap_or_else(|e| {
+                                eprintln!("headroom: {e}");
+                                Vec::new()
+                            })
+                        })
+                        .unwrap_or_default();
+                    // Before any Account is stored, every Provider module stands in, in order.
+                    let source = if added.is_empty() { PROVIDERS.to_vec() } else { added };
+                    source.into_iter().take(2).collect()
+                }
+            };
+            pinned.into_iter().map(TrayTarget::Provider).collect()
+        }
+    }
 }

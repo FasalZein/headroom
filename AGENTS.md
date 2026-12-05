@@ -63,6 +63,20 @@ ubuntu-latest for every push and pull request.
   --example live_api_key -- <ollama|openrouter|zai>`; prints the report, never the key, label redacted.
 - `scripts/e2e-openrouter-macos.sh <out-dir>`: OpenRouter Detected Account from OPENROUTER_API_KEY against a fake
   server (`HEADROOM_OPENROUTER_BASE_URL`, test-endpoints build); screenshots set and unset, checks the feed.
+- `crates/core/src/refresh.rs`: the refresh scheduler. `Lifecycle` (idle, reading, backing off until, login broken,
+  unexpected response) is the one state type and `step` the one transition function; `Engine::apply` is the only write
+  path. `round` detects and reads each Account the lifecycle allows, outside the engine lock, so overlapping rounds
+  (launch, popup open, Refresh now) join a read in flight instead of sending a second one; `Built.generation` lets the
+  app drop a slower round's older Snapshot. `tightest` is the tray's Usage Window selection.
+- App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
+  `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
+  read). Tray items come from settings at launch (`tray_mode`, `pinned`); changing them needs a restart until the
+  Settings window lands.
+- `scripts/fake-codex-server.py <port> <dir>`: fake Codex usage endpoint driven by `<dir>/control.json` (status, used,
+  retry_after, shape) that logs every request to `<dir>/requests.log`.
+- `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute
+  interval, Tightest limit / Pinned providers titles, 429 + Retry-After 600, 401 + Refresh now, popup opened 5 times,
+  500 then a changed shape). Sets settings by writing the `settings` row with `sqlite3` after a first run.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
@@ -168,5 +182,15 @@ ubuntu-latest for every push and pull request.
   "success":false}` for a bad key, and `success:false` with "coding plan" in `msg` for a key without a plan (read as
   no Usage Windows). Z.ai reports no account identity: its Accounts are labelled `Z.ai key …<last 4>`.
 - A Detected Account from an environment variable has `source` = `$NAME` (DetectedAccount.source is a PathBuf).
+- Settings schema 3 adds `tray_mode` (`pinned_providers` | `tightest_limit`) and `pinned_providers` (NULL: the first 2
+  Providers added, from `Store::providers_in_added_order`, i.e. accounts rowid order; else a JSON list of Provider keys).
+- Backoff is `min(max(Retry-After, 5 min × 2^(n−1)), 60 min)`: a Retry-After over 60 minutes is cut to 60 (spec's cap).
+  Refresh now retries a broken login but not an Account backing off.
+- Rune at the pinned rev, several live `Tray`s: each `Tray::new` creates its own `NSStatusItem` (tray/macos.rs,
+  `statusItemWithLength`) or SNI item; give each a distinct `TraySpec` id. Read from the code; the running app has
+  shown one item per Provider with Codex and Cursor pinned by default.
+- Rune tray light/dark before any window: on macOS the icon is a template image and `set_title` sets the
+  `NSStatusBarButton` title, which AppKit recolours itself, so the tray needs no appearance event. Windows numbered
+  icons (state colours) will need one; `Cx::system_dark()` exists only inside a window's view.
 - Rune: there is no `App::tray` (README is wrong); use `rune::Tray::new`. `Tray::rect()` is None on Linux and
   stale until the status item is laid out; read it at click time.

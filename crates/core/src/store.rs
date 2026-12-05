@@ -58,6 +58,9 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX usage_history_at ON usage_history (at);
     ALTER TABLE settings ADD COLUMN history_retention_days INTEGER NOT NULL DEFAULT 90;",
+    // 3: tray mode and pinned Providers (NULL: the first 2 Providers added).
+    "ALTER TABLE settings ADD COLUMN tray_mode TEXT NOT NULL DEFAULT 'pinned_providers';
+    ALTER TABLE settings ADD COLUMN pinned_providers TEXT;",
 ];
 
 /// The schema version this build writes.
@@ -151,6 +154,56 @@ impl PopupCorner {
     }
 }
 
+/// What the tray shows (docs/design.md, Tray).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayMode {
+    /// One tray item per pinned Provider with the tightest percent across its Accounts (default).
+    PinnedProviders,
+    /// One tray item with the tightest percent across every shown Account.
+    TightestLimit,
+}
+
+impl TrayMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            TrayMode::PinnedProviders => "pinned_providers",
+            TrayMode::TightestLimit => "tightest_limit",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [TrayMode::PinnedProviders, TrayMode::TightestLimit]
+            .into_iter()
+            .find(|m| m.key() == key)
+    }
+}
+
+/// The Providers pinned to the tray: 1 to 3, no repeats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedProviders(Vec<ProviderId>);
+
+impl PinnedProviders {
+    pub const MAX: usize = 3;
+
+    /// None for an empty list, more than 3 Providers or a repeat.
+    pub fn new(providers: Vec<ProviderId>) -> Option<Self> {
+        let distinct = providers.iter().enumerate().all(|(i, p)| !providers[..i].contains(p));
+        (!providers.is_empty() && providers.len() <= Self::MAX && distinct).then_some(Self(providers))
+    }
+
+    pub fn providers(&self) -> &[ProviderId] {
+        &self.0
+    }
+}
+
+/// Which Providers the tray pins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pinned {
+    /// Not chosen yet: the first 2 Providers added (default).
+    FirstAdded,
+    Chosen(PinnedProviders),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub refresh_interval: RefreshInterval,
@@ -162,6 +215,8 @@ pub struct Settings {
     pub linux_popup_corner: PopupCorner,
     /// Days usage history samples are kept (default 90).
     pub history_retention_days: u16,
+    pub tray_mode: TrayMode,
+    pub pinned: Pinned,
 }
 
 impl Default for Settings {
@@ -174,6 +229,8 @@ impl Default for Settings {
             launch_at_login: false,
             linux_popup_corner: PopupCorner::TopRight,
             history_retention_days: 90,
+            tray_mode: TrayMode::PinnedProviders,
+            pinned: Pinned::FirstAdded,
         }
     }
 }
@@ -323,6 +380,23 @@ impl Store {
         tx.commit().map_err(sql("commit remove account"))
     }
 
+    /// The Providers of the stored Accounts, each once, in the order their first Account was added
+    /// (the default pinned Providers are the first 2).
+    pub fn providers_in_added_order(&self) -> Result<Vec<ProviderId>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT provider FROM accounts GROUP BY provider ORDER BY MIN(rowid)")
+            .map_err(sql("list providers"))?;
+        let keys = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(sql("list providers"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql("list providers"))?;
+        keys.iter()
+            .map(|k| ProviderId::from_key(k).ok_or_else(|| bad("accounts.provider", k)))
+            .collect()
+    }
+
     /// Every stored Account, ordered by id.
     pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
         let mut stmt = self
@@ -411,7 +485,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                        linux_popup_corner, history_retention_days FROM settings WHERE id = 1",
+                        linux_popup_corner, history_retention_days, tray_mode, pinned_providers
+                 FROM settings WHERE id = 1",
                 [],
                 |r| {
                     Ok((
@@ -421,12 +496,14 @@ impl Store {
                         r.get::<_, bool>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, u16>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(sql("read settings"))?;
-        let Some((interval, thresholds, lead, login, corner, retention)) = row else {
+        let Some((interval, thresholds, lead, login, corner, retention, mode, pinned)) = row else {
             return Ok(Settings::default());
         };
         Ok(Settings {
@@ -438,26 +515,49 @@ impl Store {
             linux_popup_corner: PopupCorner::from_key(&corner)
                 .ok_or_else(|| bad("settings.linux_popup_corner", &corner))?,
             history_retention_days: retention,
+            tray_mode: TrayMode::from_key(&mode).ok_or_else(|| bad("settings.tray_mode", &mode))?,
+            pinned: match pinned {
+                None => Pinned::FirstAdded,
+                Some(keys) => {
+                    let list: Vec<String> =
+                        serde_json::from_str(&keys).map_err(|_| bad("settings.pinned_providers", &keys))?;
+                    let ids = list
+                        .iter()
+                        .map(|k| ProviderId::from_key(k))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| bad("settings.pinned_providers", &keys))?;
+                    Pinned::Chosen(PinnedProviders::new(ids).ok_or_else(|| bad("settings.pinned_providers", &keys))?)
+                }
+            },
         })
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<(), StoreError> {
         let thresholds = serde_json::to_string(&s.thresholds).map_err(|e| bad("settings.thresholds", e))?;
+        let pinned = match &s.pinned {
+            Pinned::FirstAdded => None,
+            Pinned::Chosen(p) => Some(
+                serde_json::to_string(&p.providers().iter().map(|id| id.key()).collect::<Vec<_>>())
+                    .map_err(|e| bad("settings.pinned_providers", e))?,
+            ),
+        };
         self.conn
             .execute(
                 "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                                       linux_popup_corner, history_retention_days)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                                       linux_popup_corner, history_retention_days, tray_mode, pinned_providers)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
                    renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
-                   history_retention_days = ?6",
+                   history_retention_days = ?6, tray_mode = ?7, pinned_providers = ?8",
                 params![
                     s.refresh_interval.secs(),
                     thresholds,
                     s.renewal_lead_days,
                     s.launch_at_login,
                     s.linux_popup_corner.key(),
-                    s.history_retention_days
+                    s.history_retention_days,
+                    s.tray_mode.key(),
+                    pinned
                 ],
             )
             .map_err(sql("save settings"))?;

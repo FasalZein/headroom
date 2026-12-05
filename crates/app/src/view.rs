@@ -30,8 +30,9 @@ pub fn without_hidden(snapshot: &Snapshot, hidden: &[AccountId]) -> Snapshot {
     }
 }
 
-/// The popup's lines, top to bottom, for a Snapshot read at `now`.
-pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime) -> Vec<String> {
+/// The popup's lines, top to bottom, for a Snapshot read at `now`. `retry_at` gives a backing-off
+/// Account's next read time.
+pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime, retry_at: &dyn Fn(&str) -> Option<UnixTime>) -> Vec<String> {
     let Some(snapshot) = snapshot else {
         return vec!["Reading usage…".into()];
     };
@@ -65,12 +66,10 @@ pub fn lines(snapshot: Option<&Snapshot>, now: UnixTime) -> Vec<String> {
             AccountStatus::Failed(ProviderError::LoginBroken { provider, .. }) => {
                 out.push(format!("  Login broken: sign in again in {}", provider.local_tool()));
             }
-            AccountStatus::Failed(ProviderError::BackingOff { retry_after_secs, .. }) => {
-                out.push(match retry_after_secs {
-                    Some(s) => format!("  Rate limited: backing off for {s}s"),
-                    None => "  Rate limited: backing off".into(),
-                })
-            }
+            AccountStatus::Failed(ProviderError::BackingOff { .. }) => out.push(match retry_at(&account.id) {
+                Some(t) => format!("  Rate limited: trying again {}", reset_time(t, now)),
+                None => "  Rate limited: backing off".into(),
+            }),
             AccountStatus::Failed(e) => out.push(format!("  {e}")),
             AccountStatus::Unreadable(e) => out.push(format!("  {e}")),
         }
@@ -165,7 +164,7 @@ mod tests {
                 status: AccountStatus::Ok(report),
             }],
         };
-        let out = lines(Some(&snapshot), UnixTime(now));
+        let out = lines(Some(&snapshot), UnixTime(now), &|_| None);
         assert_eq!(out.len(), 1 + windows.len(), "{out:?}");
         for ((pct, reset), line) in windows.iter().zip(&out[1..]) {
             let passed = reset.is_some_and(|r| r <= now);

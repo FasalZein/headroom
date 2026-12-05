@@ -6,6 +6,7 @@
 pub mod account;
 pub mod http;
 pub mod provider;
+pub mod refresh;
 pub mod renewal;
 pub mod secret;
 pub mod secret_store;
@@ -29,6 +30,9 @@ pub use secret_store::{
 };
 pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key};
 pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
-pub use store::{HistorySample, PopupCorner, RefreshInterval, RenewalDate, Settings, Store, StoreError};
+pub use store::{
+    HistorySample, Pinned, PinnedProviders, PopupCorner, RefreshInterval, RenewalDate, Settings, Store, StoreError,
+    TrayMode,
+};
 pub use token_record::{RecordError, TokenRecord};
 pub use usage::{Allowance, Balance, Percent, PercentError, Reading, Span, UnixTime, UsageReport, UsageWindow};

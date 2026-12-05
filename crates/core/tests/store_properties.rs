@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Datelike, Months, NaiveDate};
 use headroom_core::{
-    AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, CivilDate, HistorySample, Percent,
-    PopupCorner, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings,
-    Snapshot, Store, UnixTime, UsageReport, UsageWindow,
+    AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, CivilDate, HistorySample, Percent, Pinned,
+    PinnedProviders, PopupCorner, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule,
+    Settings, Snapshot, Store, TrayMode, UnixTime, UsageReport, UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -107,6 +107,15 @@ fn accounts_settings_and_renewals_survive_reopen(tc: TestCase) {
         launch_at_login: tc.draw(gs::booleans()),
         linux_popup_corner: tc.draw(gs::sampled_from(PopupCorner::ALL.to_vec())),
         history_retention_days: tc.draw(gs::integers::<u16>()),
+        tray_mode: tc.draw(gs::sampled_from(vec![
+            TrayMode::PinnedProviders,
+            TrayMode::TightestLimit,
+        ])),
+        pinned: if tc.draw(gs::booleans()) {
+            Pinned::FirstAdded
+        } else {
+            Pinned::Chosen(PinnedProviders::new(vec![ProviderId::Codex]).expect("one Provider"))
+        },
     };
     let renewals: Vec<RenewalDate> = accounts
         .iter()
