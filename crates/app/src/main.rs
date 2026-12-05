@@ -4,6 +4,9 @@
 //! the icon (Linux, where `Tray::rect()` is None: the top-right screen corner) that reads the
 //! Codex Detected Account's usage and lists it.
 
+// Windows release builds are GUI-subsystem: no console window opens behind the tray app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod place;
 mod view;
 

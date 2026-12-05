@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="windows-1252"?>
+<!--
+  Headroom .msi, built by cargo-wix (WiX Toolset 3): scripts/package-windows.sh.
+  cargo-wix passes Version (major.minor.patch of the package version) and CargoTargetBinDir.
+
+  Per-user by default (single-package authoring, ALLUSERS=2 + MSIINSTALLPERUSER=1, no elevation):
+  ProgramFiles64Folder resolves to %LOCALAPPDATA%\Programs, so the app lands in
+  %LOCALAPPDATA%\Programs\Headroom and the Start menu entry in the user's Start menu. An admin can
+  install for all users with "msiexec /i <msi> ALLUSERS=1" (C:\Program Files\Headroom).
+  Launch at login is the app's own setting (rune::login_item), not the installer's.
+
+  UpgradeCode is fixed for the life of the product: a newer .msi replaces an older one.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Headroom" UpgradeCode="3E178155-67B5-4C89-B425-D5E30E808C22" Manufacturer="FasalZein" Language="1033"
+           Codepage="1252" Version="$(var.Version)">
+    <Package Id="*" Description="Headroom tray app" Manufacturer="FasalZein" InstallerVersion="500"
+             Languages="1033" Compressed="yes" SummaryCodepage="1252" InstallPrivileges="limited" Platform="x64" />
+    <Property Id="ALLUSERS" Value="2" />
+    <Property Id="MSIINSTALLPERUSER" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/FasalZein/headroom" />
+
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Headroom is already installed." />
+    <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="APPLICATIONFOLDER" Name="Headroom" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <DirectoryRef Id="APPLICATIONFOLDER">
+      <Component Id="App" Guid="*" Win64="yes">
+        <File Id="HeadroomExe" Name="headroom.exe" DiskId="1" Source="$(var.CargoTargetBinDir)\headroom.exe"
+              KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Headroom"
+                    Description="Usage of your AI subscriptions" WorkingDirectory="APPLICATIONFOLDER"
+                    Advertise="yes" />
+        </File>
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="Headroom" Level="1" Absent="disallow">
+      <ComponentRef Id="App" />
+    </Feature>
+  </Product>
+</Wix>
