@@ -4,11 +4,24 @@
 //!
 //! herdr rounds percent used to a whole number and floors the Window Reset time; the comparison
 //! rounds Headroom's unrounded percent the same way (JavaScript Math.round: half up).
+//!
+//! Deliberate differences (DIFFERS_FROM_HERDR): herdr shows no windows for a body without the
+//! rate_limit key or for a window object without used_percent. Headroom reports both as an
+//! "unexpected response" naming the missing field (spec, Provider trait: a response that no longer
+//! matches marks the Account "unexpected response"). For those fixtures the test checks that herdr
+//! still gives no windows and that Headroom gives that error.
 
 use std::path::Path;
 
+use headroom_core::ProviderError;
 use headroom_providers::codex::map_usage;
 use serde_json::Value;
+
+/// Fixture, and the missing field Headroom's error names where herdr shows no windows.
+const DIFFERS_FROM_HERDR: &[(&str, &str)] = &[
+    ("missing-rate-limit.json", "rate_limit"),
+    ("window-without-used-percent.json", "used_percent"),
+];
 
 #[test]
 fn codex_mapper_agrees_with_herdr_on_every_recorded_response() {
@@ -28,6 +41,21 @@ fn codex_mapper_agrees_with_herdr_on_every_recorded_response() {
         let herdr: Value =
             serde_json::from_slice(&std::fs::read(path.with_extension("herdr.json")).expect("herdr reference exists"))
                 .unwrap();
+        if let Some((_, field)) = DIFFERS_FROM_HERDR.iter().find(|(n, _)| *n == name) {
+            assert_eq!(
+                herdr["windows"],
+                serde_json::json!([]),
+                "{name}: herdr shows no windows"
+            );
+            match map_usage(&body, "fixture") {
+                Err(ProviderError::UnexpectedResponse { reason, .. }) => {
+                    assert!(reason.contains(field), "{name}: reason {reason:?} names {field}")
+                }
+                other => panic!("{name}: expected an unexpected response, got {other:?}"),
+            }
+            compared += 1;
+            continue;
+        }
         let report = map_usage(&body, "fixture").unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             report.subscription.as_deref(),
@@ -50,7 +78,7 @@ fn codex_mapper_agrees_with_herdr_on_every_recorded_response() {
         compared += 1;
     }
     assert!(
-        compared >= 6,
+        compared >= 8,
         "expected at least 6 recorded responses, compared {compared}"
     );
 }

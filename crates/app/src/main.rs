@@ -14,12 +14,14 @@ use headroom_core::{Provider, Snapshot, UnixTime};
 use headroom_providers::{CodexProvider, DirectTransport};
 use rune::tok::{self, space, type_};
 use rune::{
-    Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ScreenEdge, Tray, TrayEvent, TrayIcon,
-    TrayItem, TraySpec, WindowOptions, col, text,
+    Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
+    TrayIcon, TrayItem, TraySpec, WindowOptions, col, text,
 };
 
 const BUNDLE_ID: &str = "io.github.fasalzein.headroom";
 const POPUP_WIDTH: f32 = 360.0;
+/// The popup's height in points before its content is laid out (the AppSpec size).
+const POPUP_HEIGHT: f32 = 200.0;
 
 struct Popup {
     snapshot: Option<Snapshot>,
@@ -106,7 +108,49 @@ fn status_word(status: &headroom_core::AccountStatus) -> String {
 
 fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
     match rect {
-        Some(rect) => app.set_position(place::under_icon(rect, POPUP_WIDTH, scale)),
+        Some(rect) => {
+            let icon = place::Rect::from_xywh(rect);
+            let displays: Vec<(place::Rect, f32)> = rune::displays()
+                .iter()
+                .map(|d| {
+                    let r = place::Rect {
+                        x: d.position.0,
+                        y: d.position.1,
+                        w: i32::try_from(d.size.0).unwrap_or(i32::MAX),
+                        h: i32::try_from(d.size.1).unwrap_or(i32::MAX),
+                    };
+                    (r, d.scale as f32)
+                })
+                .collect();
+            let bounds: Vec<place::Rect> = displays.iter().map(|(r, _)| *r).collect();
+            let px = |points: f32, scale: f32| (points * scale).round() as i32;
+            match place::display_of(icon, &bounds) {
+                Some(display) => {
+                    let scale = displays.iter().find(|(r, _)| *r == display).map_or(scale, |(_, s)| *s);
+                    let p = place::near_icon(
+                        icon,
+                        display,
+                        (px(POPUP_WIDTH, scale), px(POPUP_HEIGHT, scale)),
+                        px(4.0, scale),
+                    );
+                    // Content-fit resizes keep the edge next to the icon fixed.
+                    let anchor = match p.side {
+                        place::Side::Below => ResizeAnchor::Top,
+                        place::Side::Above => ResizeAnchor::Bottom,
+                    };
+                    app.update(move |_, tx| tx.set_resize_anchor(anchor));
+                    eprintln!("headroom: popup {:?} of the tray icon on display {display:?}", p.side);
+                    app.set_position(p.origin);
+                }
+                None => {
+                    eprintln!(
+                        "headroom: no display holds the tray icon ({} displays known)",
+                        bounds.len()
+                    );
+                    app.set_position(place::below_icon(icon, px(POPUP_WIDTH, scale), px(4.0, scale)));
+                }
+            }
+        }
         None => app.place(
             DisplayTarget::Primary,
             OverlayPlacement::Edge {

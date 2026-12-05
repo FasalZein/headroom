@@ -70,3 +70,71 @@ pub fn reset_time(reset: UnixTime, now: UnixTime) -> String {
         None => format!("at {} (in {rel})", reset.0),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::lines;
+    use headroom_core::{
+        AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderId, Snapshot, UnixTime, UsageReport,
+        UsageWindow,
+    };
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    // Requirement (#2, story 11): the popup shows no percent for a window whose Window Reset time
+    // has passed (reset <= now); a window whose reset is ahead, or that reports none, shows its
+    // rounded percent used.
+    #[hegel::test(test_cases = 1000)]
+    fn popup_shows_percent_only_for_windows_whose_reset_is_ahead(tc: TestCase) {
+        let now = tc.draw(gs::integers::<i64>().min_value(-(1 << 40)).max_value(1 << 40));
+        let windows: Vec<(f64, Option<i64>)> = tc.draw(
+            gs::vecs(gs::tuples2(
+                gs::floats::<f64>().min_value(0.0).max_value(100.0),
+                gs::optional(
+                    gs::integers::<i64>()
+                        .min_value(now - 1_000_000)
+                        .max_value(now + 1_000_000),
+                ),
+            ))
+            .min_size(1),
+        );
+        let report = UsageReport {
+            subscription: None,
+            windows: windows
+                .iter()
+                .enumerate()
+                .map(|(i, (pct, reset))| UsageWindow {
+                    id: format!("w{i}"),
+                    label: format!("w{i}"),
+                    percent_used: Percent::clamped(*pct).expect("finite"),
+                    resets_at: reset.map(UnixTime),
+                    duration_secs: None,
+                })
+                .collect(),
+        };
+        let snapshot = Snapshot {
+            taken_at: UnixTime(now),
+            accounts: vec![AccountSnapshot {
+                id: "codex:a".into(),
+                provider: ProviderId::Codex,
+                source: AccountSource::Detected,
+                label: "a@example.com".into(),
+                status: AccountStatus::Ok(report),
+            }],
+        };
+        let out = lines(Some(&snapshot), UnixTime(now));
+        assert_eq!(out.len(), 1 + windows.len(), "{out:?}");
+        for ((pct, reset), line) in windows.iter().zip(&out[1..]) {
+            let passed = reset.is_some_and(|r| r <= now);
+            if passed {
+                assert!(
+                    !line.contains('%'),
+                    "passed reset {reset:?} <= {now} shown as current: {line}"
+                );
+            } else {
+                let want = format!("{}% used", pct.round());
+                assert!(line.contains(&want), "reset {reset:?} > {now}: {line} lacks {want}");
+            }
+        }
+    }
+}

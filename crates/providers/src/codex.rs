@@ -118,7 +118,12 @@ pub fn map_usage(body: &[u8], url: &str) -> Result<UsageReport, ProviderError> {
     }
     let subscription = doc.get("plan_type").and_then(Value::as_str).map(str::to_owned);
     let mut windows = Vec::new();
-    if let Some(rl) = doc.get("rate_limit").filter(|v| !v.is_null()) {
+    // rate_limit: null means the plan has no Usage Windows; a body without the key no longer
+    // matches the endpoint (herdr treats both as "no windows").
+    let rl = doc
+        .get("rate_limit")
+        .ok_or_else(|| bad("rate_limit is missing".into()))?;
+    if !rl.is_null() {
         if !rl.is_object() {
             return Err(bad(format!("rate_limit is not an object: {rl}")));
         }
@@ -127,9 +132,16 @@ pub fn map_usage(body: &[u8], url: &str) -> Result<UsageReport, ProviderError> {
             let Some(w) = rl.get(&key).filter(|v| !v.is_null()) else {
                 continue;
             };
-            let Some(used) = w.get("used_percent").filter(|v| !v.is_null()) else {
+            if !w.is_object() {
+                return Err(bad(format!("rate_limit.{key} is not an object: {w}")));
+            }
+            // used_percent: null reports no reading for this window; a missing key is a changed shape.
+            let used = w
+                .get("used_percent")
+                .ok_or_else(|| bad(format!("rate_limit.{key}.used_percent is missing")))?;
+            if used.is_null() {
                 continue;
-            };
+            }
             let used = used
                 .as_f64()
                 .ok_or_else(|| bad(format!("rate_limit.{key}.used_percent is not a number: {used}")))?;

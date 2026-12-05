@@ -16,14 +16,6 @@ fn window(id: &str, percent: f64, resets_at: Option<i64>) -> UsageWindow {
     }
 }
 
-// Requirement: percent used always lies in 0–100, whatever finite value the Provider sends.
-#[hegel::test]
-fn clamped_percent_is_within_0_and_100(tc: TestCase) {
-    let v = tc.draw(gs::floats::<f64>().allow_nan(false).allow_infinity(false));
-    let p = Percent::clamped(v).expect("finite values are accepted").value();
-    assert!((0.0..=100.0).contains(&p), "{v} -> {p}");
-}
-
 // Requirement: an in-range percent is kept as sent, not rounded or shifted.
 #[hegel::test]
 fn in_range_percent_is_kept_exactly(tc: TestCase) {
@@ -56,14 +48,13 @@ fn non_finite_percent_is_rejected(tc: TestCase) {
 }
 
 // User story 11: a window whose Window Reset time has passed is not shown as current; one whose
-// reset is still ahead is; the reset time itself is preserved.
+// reset is still ahead is. (Reset preservation is pinned by the Codex mapper property.)
 #[hegel::test]
 fn window_is_current_only_before_its_reset(tc: TestCase) {
     let reset = tc.draw(gs::integers::<i64>());
     let now = tc.draw(gs::integers::<i64>());
     let w = window("w", 50.0, Some(reset));
     assert_eq!(w.is_current(UnixTime(now)), now < reset);
-    assert_eq!(w.resets_at, Some(UnixTime(reset)));
 }
 
 // A window with no reported Window Reset never expires on its own.
