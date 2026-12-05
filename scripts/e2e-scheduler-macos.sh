@@ -31,7 +31,8 @@ b64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '='; }
 jwt() { printf '%s.%s.sig' "$(b64 '{"alg":"none"}')" "$(b64 "$1")"; }
 log() { echo "$(date +%T) $*" | tee -a "$out/e2e.log"; }
 
-# setup <name> <port> <interval secs> <tray mode key>: fake server, fake login, stored settings.
+# setup <name> <port> <interval secs> <tray mode key> [pinned JSON]: fake server, fake login, stored
+# settings. Scenarios other than "pinned" pin Codex alone, so menu bar item 1 is the Codex item.
 setup() {
   local d=$tmp/$1 now
   now=$(date +%s)
@@ -52,7 +53,8 @@ EOF
   wait "$p" 2>/dev/null || true
   sqlite3 "$d/root/data/io.github.fasalzein.headroom/state.sqlite3" \
     "INSERT OR REPLACE INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-       linux_popup_corner, tray_mode) VALUES (1, $3, '[80.0,95.0]', 3, 0, 'top_right', '$4');"
+       linux_popup_corner, tray_mode, pinned_providers)
+     VALUES (1, $3, '[80.0,95.0]', 3, 0, 'top_right', '$4', ${5:-NULL});"
 }
 
 # launch <name> <port>: starts the app; its pid goes to $tmp/<name>/pid.
@@ -71,9 +73,9 @@ proc() { echo "first process whose unix id is $(cat "$tmp/$1/pid")"; }
 # One System Events action at a time across scenarios.
 ui_lock() { until mkdir "$tmp/ui.lock" 2>/dev/null; do sleep 0.2; done; }
 ui_unlock() { rmdir "$tmp/ui.lock"; }
-title() {
+title() { # every tray item's title, comma-separated
   ui_lock
-  osascript -e "tell application \"System Events\" to tell ($(proc "$1")) to get title of menu bar item 1 of menu bar 1" 2>&1 || true
+  osascript -e "tell application \"System Events\" to tell ($(proc "$1")) to get title of every menu bar item of menu bar 1" 2>&1 || true
   ui_unlock
 }
 # shot <name> <png>: clicks the tray item, screenshots the popup under it, closes it with Escape.
@@ -199,10 +201,10 @@ for s in "${scenarios[@]}"; do
   case $s in
     follow) setup follow 8781 60 tightest_limit ;;
     pinned) setup pinned 8782 60 pinned_providers ;;
-    backoff) setup backoff 8783 60 pinned_providers ;;
-    login) setup login 8784 60 pinned_providers ;;
-    popup5) setup popup5 8785 300 pinned_providers ;;
-    fail) setup fail 8786 60 pinned_providers ;;
+    backoff) setup backoff 8783 60 pinned_providers "'[\"codex\"]'" ;;
+    login) setup login 8784 60 pinned_providers "'[\"codex\"]'" ;;
+    popup5) setup popup5 8785 300 pinned_providers "'[\"codex\"]'" ;;
+    fail) setup fail 8786 60 pinned_providers "'[\"codex\"]'" ;;
     *) echo "unknown scenario $s" >&2; exit 2 ;;
   esac
 done
