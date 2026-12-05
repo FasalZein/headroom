@@ -4,7 +4,7 @@
 # parallel; the script reads tray titles and opens popups through System Events and keeps each
 # server's request log.
 #
-#   scripts/e2e-scheduler-macos.sh <out-dir>
+#   scripts/e2e-scheduler-macos.sh <out-dir> [scenario...]   (default: all six)
 #
 # Scenarios: follow (1-minute interval, Tightest limit mode, the server's percent changes each
 # minute), pinned (default Pinned providers mode), backoff (429 with Retry-After: 600), login (401,
@@ -20,7 +20,11 @@ cargo build -q -p headroom --features test-endpoints
 bin=$PWD/target/debug/headroom
 tmp=$(mktemp -d)
 pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$tmp"; }
+# Apps start inside scenario subshells, so their pids are collected from the pid files.
+cleanup() {
+  for p in "${pids[@]}" $(cat "$tmp"/*/pid 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  rm -rf "$tmp"
+}
 trap cleanup EXIT
 
 b64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '='; }
@@ -61,7 +65,8 @@ launch() {
 }
 
 control() { echo "$2" >"$tmp/$1/control.json"; log "$1: server now answers $2"; }
-requests() { wc -l <"$tmp/$1/requests.log" | tr -d ' '; }
+# Usage reads only: other local tools sometimes probe the port with GET /.
+requests() { grep -c ' /backend-api/wham/usage ' "$tmp/$1/requests.log" || true; }
 proc() { echo "first process whose unix id is $(cat "$tmp/$1/pid")"; }
 # One System Events action at a time across scenarios.
 ui_lock() { until mkdir "$tmp/ui.lock" 2>/dev/null; do sleep 0.2; done; }
@@ -92,11 +97,20 @@ click_only() {
   osascript -e 'tell application "System Events" to key code 53' >/dev/null
   ui_unlock
 }
+# Rune opens the tray menu on a secondary click and System Events offers only AXPress, so a
+# Control-click is posted (scripts/ctrl-click.swift); then Down, Down, Return picks "Refresh now"
+# (menu: Open Headroom, Refresh now, separator, Quit). The tray item must be visible on screen.
 refresh_now() {
   ui_lock
-  osascript -e "tell application \"System Events\" to tell ($(proc "$1")) to perform action \"AXShowMenu\" of menu bar item 1 of menu bar 1" >/dev/null
-  sleep 0.5
-  osascript -e "tell application \"System Events\" to tell ($(proc "$1")) to click menu item \"Refresh now\" of menu 1 of menu bar item 1 of menu bar 1" >/dev/null
+  local pos x
+  pos=$(osascript -e "tell application \"System Events\" to tell ($(proc "$1")) to get position of menu bar item 1 of menu bar 1" || true)
+  x=${pos%%,*}
+  swift scripts/ctrl-click.swift "$((x + 10))" 12 || true
+  sleep 1
+  screencapture -x -R "$((x - 20)),0,300,140" "$out/$1-tray-menu.png" || true
+  osascript -e 'tell application "System Events" to key code 125' -e 'delay 0.2' \
+    -e 'tell application "System Events" to key code 125' -e 'delay 0.2' \
+    -e 'tell application "System Events" to key code 36' >/dev/null || true
   ui_unlock
   log "$1: chose Refresh now"
 }
@@ -144,12 +158,12 @@ login() {
   control login '{"status":401}'
   launch login 8784
   sleep 190
-  log "login: $(requests login) request(s) after 190 s with a 1-minute interval"
+  log "login: $(requests login) usage read(s) after 190 s with a 1-minute interval (want 1)"
   shot login login-broken.png
   control login '{"status":200,"used":33}'
   refresh_now login
   sleep 5
-  log "login: $(requests login) request(s) after Refresh now; title $(title login)"
+  log "login: $(requests login) usage read(s) after Refresh now (want 2); title $(title login)"
   shot login login-after-refresh-now.png
   finish login
 }
@@ -164,7 +178,7 @@ popup5() {
     sleep 1.5
   done
   sleep 3
-  log "popup5: requests before the 5 opens $before, after $(requests popup5)"
+  log "popup5: usage reads before the 5 opens $before, after $(requests popup5) (want at most 1 more)"
   finish popup5
 }
 fail() {
@@ -176,24 +190,25 @@ fail() {
   finish fail
 }
 
+shift
+scenarios=("$@")
+[ ${#scenarios[@]} -gt 0 ] || scenarios=(follow pinned backoff login popup5 fail)
 : >"$out/e2e.log"
-setup follow 8781 60 tightest_limit
-setup pinned 8782 60 pinned_providers
-setup backoff 8783 60 pinned_providers
-setup login 8784 60 pinned_providers
-setup popup5 8785 300 pinned_providers
-setup fail 8786 60 pinned_providers
-follow &
-f1=$!
-pinned &
-f2=$!
-backoff &
-f3=$!
-login &
-f4=$!
-popup5 &
-f5=$!
-fail &
-f6=$!
-wait $f1 $f2 $f3 $f4 $f5 $f6
+jobs_=()
+for s in "${scenarios[@]}"; do
+  case $s in
+    follow) setup follow 8781 60 tightest_limit ;;
+    pinned) setup pinned 8782 60 pinned_providers ;;
+    backoff) setup backoff 8783 60 pinned_providers ;;
+    login) setup login 8784 60 pinned_providers ;;
+    popup5) setup popup5 8785 300 pinned_providers ;;
+    fail) setup fail 8786 60 pinned_providers ;;
+    *) echo "unknown scenario $s" >&2; exit 2 ;;
+  esac
+done
+for s in "${scenarios[@]}"; do
+  "$s" &
+  jobs_+=($!)
+done
+wait "${jobs_[@]}"
 log "e2e: done, evidence in $out"
