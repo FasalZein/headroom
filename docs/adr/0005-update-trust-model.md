@@ -13,7 +13,9 @@ The download is trusted only through a key compiled into the app, never through 
 1. The release workflow signs the combined SHA256SUMS with an ed25519 key in minisign format and publishes
    `SHA256SUMS.minisig` next to it. The secret key lives only in the GitHub secret
    `HEADROOM_UPDATE_SIGNING_KEY` (the full minisign secret-key file, unencrypted: `minisign -G -W`). The step is
-   skipped when the secret is absent; then a release has no signature and no install can verify it.
+   skipped when the secret is absent; then a release has no signature and no install can verify it. The key is
+   written only to a new 0600 file (`mktemp`) that a trap removes on every exit, leaves the step's environment once
+   written, and is never printed; minisign is installed in an earlier step that never sees the key.
 2. The app holds the matching public key in `headroom_core::update::RELEASE_PUBLIC_KEY`. It downloads SHA256SUMS,
    SHA256SUMS.minisig and the asset for its install (macOS the universal .zip, Windows the x64 .msi, Linux the
    AppImage of its arch), verifies the signature over SHA256SUMS, then the asset's SHA-256 against its line. Any
@@ -33,6 +35,15 @@ assets come from reviewed source. The publish job reads the secret on every tagg
 push a tag or change the workflow or the build can get modified assets signed. Uploading assets to a release by
 hand, or editing them afterwards, cannot produce a valid signature. A protected GitHub environment with a required
 approver would narrow this; the owner chose not to add one for now.
+
+## Where requests go
+
+A production build requests only GitHub's hosts over HTTPS: `api.github.com` (the release list), `github.com`
+(release pages and asset links) and `objects.githubusercontent.com` / `release-assets.githubusercontent.com`
+(where asset links redirect). The transports follow no redirects; `update::get` follows up to five itself and
+checks each target's host before requesting it. A release asset on another host counts as missing (no Install), a
+release page elsewhere opens the releases page instead, and SHA256SUMS and its signature are read only up to
+64 KiB. A test build pointed at a fake release server (`HEADROOM_TEST_RELEASES_URL`) allows that server.
 
 ## One updater per user
 
@@ -54,8 +65,10 @@ to a helper (`headroom --update-helper …`) whose stdin is a pipe only the app 
 of file (the app has exited); data on the pipe or a read error installs nothing. It appends every step to
 `update.log` (macOS `~/Library/Logs/Headroom`, Windows `%LOCALAPPDATA%\Headroom`).
 
-- macOS: unpack the .zip with ditto into the private stage next to Headroom.app and require a real bundle with
-  `Contents/MacOS/Headroom`. The helper takes the app and the stage, accepts only a staging folder beside the app
+- macOS: before anything is written, `update::check_zip` reads the .zip's central directory: every entry must lie
+  under `Headroom.app/` (or ditto's `__MACOSX/`), with no absolute path, `..` component, backslash or symlink, and
+  ZIP64 archives are refused. Then unpack it with ditto into the private stage next to Headroom.app and require a
+  real bundle with `Contents/MacOS/Headroom`. The helper takes the app and the stage, accepts only a staging folder beside the app
   and derives the new bundle (`<stage>/unpacked/Headroom.app`) itself. It swaps only while the installed bundle is
   still the one the download was staged for (device and inode recorded by the app), in one atomic exchange
   (`renameatx_np` RENAME_SWAP, so the path always holds an app), launches it with `open -n`, and only then deletes
@@ -68,9 +81,13 @@ of file (the app has exited); data on the pipe or a read error installs nothing.
   `msiexec /i <msi> /qn /norestart /l*v <log>` (per-user, no elevation), and starts the installed headroom.exe
   only when msiexec exits 0, 3010 or 1641. On failure Headroom is not relaunched and the log says why. The stage's
   ACL is the profile's (not checked); the next launch removes old stages (a helper cannot delete its running copy).
-- Linux AppImage (`APPIMAGE` set): write the new file to a new private sibling (an existing file is never touched),
-  make it 0755, and rename it over the AppImage only while that path is still the file Headroom started from;
-  start it, exit. A failure removes the sibling.
+- Linux AppImage: an install is an AppImage when `APPIMAGE` names a file with the AppImage magic (`AI\x02` at
+  offset 8) and this executable lies inside `APPDIR` (both set by the AppImage runtime); an `APPIMAGE` inherited by
+  a tarball install does not count. Write the new file to a new private sibling (an existing file is never
+  touched), make it 0755, and rename it over the AppImage only while that path is still the file Headroom started
+  from. A helper copied out of the AppImage into a private stage beside it (the AppImage's mount or extraction goes
+  away with the app) waits for the app to exit, removes its stage and starts the new AppImage, so two Headroom
+  processes never overlap. A failure removes the sibling and the stage.
 - Linux .tar.gz installs: notify only, with a manual-update note.
 
 ## Release identity
