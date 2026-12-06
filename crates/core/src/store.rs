@@ -436,26 +436,33 @@ impl Store {
     /// migration test starts from. The app always uses [`Store::open`].
     #[doc(hidden)]
     pub fn open_at(path: &Path, version: u32) -> Result<Self, StoreError> {
+        Self::open_with(path, version, "")
+    }
+
+    /// Opens the database, applies `pragmas` (empty: none) and only then migrates.
+    fn open_with(path: &Path, version: u32, pragmas: &str) -> Result<Self, StoreError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| bad("data directory", format!("{}: {e}", dir.display())))?;
         }
         let conn = Connection::open(path).map_err(sql("open database"))?;
+        if !pragmas.is_empty() {
+            conn.execute_batch(pragmas).map_err(sql("set pragmas"))?;
+        }
         let store = Self { conn };
         store.migrate(version)?;
         Ok(store)
     }
 
     /// Property tests only: [`Store::open`] with the journal in memory and no fsync (`journal_mode=MEMORY`,
-    /// `synchronous=OFF`). Same schema, queries and reopen behaviour; no crash durability. On the Windows runner the
-    /// journal file and fsync of every write made the store-backed properties take most of the CI job.
+    /// `synchronous=OFF`), set before the migrations run (each migration is its own committed transaction).
+    /// Same schema, queries and reopen behaviour; no crash durability.
     #[doc(hidden)]
     pub fn open_for_tests(path: &Path) -> Result<Self, StoreError> {
-        let store = Self::open(path)?;
-        store
-            .conn
-            .execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF;")
-            .map_err(sql("set test pragmas"))?;
-        Ok(store)
+        Self::open_with(
+            path,
+            SCHEMA_VERSION,
+            "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF;",
+        )
     }
 
     pub fn schema_version(&self) -> Result<u32, StoreError> {

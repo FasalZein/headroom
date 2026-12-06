@@ -22,15 +22,6 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev gnome-keyring libsecret-tools dbus
       # rustup reads rust-toolchain.toml and installs the pinned toolchain with clippy and rustfmt.
-      # Windows: Defender real-time scanning of every SQLite write made the store-backed property tests take ~54 of
-      # the job's ~55 minutes (run 47649175430). Exclude the workspace, the temp folder and the Rust homes.
-      - name: Exclude build and temp folders from Defender scanning
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $paths = @($env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
-          Add-MpPreference -ExclusionPath $paths
-          (Get-MpPreference).ExclusionPath
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Verify
