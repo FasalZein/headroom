@@ -239,9 +239,11 @@ pub(super) fn shortcut_row(s: &State, ink: &Ink) -> El {
             let result = change_shortcut(s, None);
             s.shortcut.finish_change(None, result);
         });
-    let sub = match r.error() {
-        Some(e) => rune_headless::shortcut_error_message(e, r.refused()),
-        None => "Opens and closes the popup from any app.".into(),
+    // A stored chord the OS refused at launch stays stored: say so until a change succeeds.
+    let sub = match (r.error(), crate::hotkey::startup_failure()) {
+        (Some(e), _) => rune_headless::shortcut_error_message(e, r.refused()),
+        (None, Some(refused)) => refused,
+        (None, None) => "Opens and closes the popup from any app.".into(),
     };
     setting_row(
         "shortcut",
