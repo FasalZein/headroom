@@ -98,6 +98,20 @@ pub fn unified_members(listed: &Snapshot, shown: &Snapshot, provider: ProviderId
         .collect()
 }
 
+/// The row index of Account `account`'s limit `window` in `model` (the Dashboard keeps its
+/// selection by window id, so hiding a row or a refresh never retargets the open drawer); None
+/// when that limit is no longer shown.
+pub fn limit_index(model: &Model, account: &str, window: &str) -> Option<usize> {
+    model
+        .sections
+        .iter()
+        .flat_map(|s| &s.accounts)
+        .find(|a| a.id == account)?
+        .limits
+        .iter()
+        .position(|l| l.window_id == window)
+}
+
 /// Replaces each Account's last successful reading with the one in `snapshot`, if it read.
 pub fn remember_ok(last: &mut Vec<LastOk>, snapshot: &Snapshot) {
     for a in &snapshot.accounts {

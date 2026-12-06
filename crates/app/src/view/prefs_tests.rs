@@ -1,6 +1,6 @@
 //! Pin, hide and section-setting semantics of the popup model (review chunk B/C P1s).
 
-use super::{Header, Input, model, unified_prefs, without_hidden_limits};
+use super::{Header, Input, limit_index, model, unified_prefs, without_hidden_limits};
 use headroom_core::display::DisplayPrefs;
 use headroom_core::{
     AccountId, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, LimitPref, Percent, ProviderId,
@@ -168,6 +168,32 @@ fn summary_skips_hidden_limits(tc: TestCase) {
             }
         }
         h => panic!("header {h:?}"),
+    }
+}
+
+// Requirement (review P1 dashboard/table.rs:243; design.md:154 focus returns to the row): a selection
+// kept by window id resolves, after other limits are hidden, to the same limit's new row, or to
+// nothing when that limit itself was hidden.
+#[hegel::test(test_cases = 200)]
+fn selection_follows_its_limit_after_hides(tc: TestCase) {
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
+    let k = tc.draw(gs::integers::<usize>().min_value(0).max_value(n - 1));
+    let hidden: Vec<bool> = (0..n).map(|_| tc.draw(gs::booleans())).collect();
+    let windows = (0..n).map(|j| window(&format!("w{j}"), 10.0, 3600, 18_000)).collect();
+    let snapshot = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: vec![account("claude:a", ProviderId::Claude, windows)],
+    };
+    let prefs: Vec<LimitPref> = (0..n)
+        .filter(|j| hidden[*j])
+        .map(|j| pref("claude:a", &format!("w{j}"), false, true))
+        .collect();
+    let m = model(&input(&snapshot, &[], &prefs, false));
+    let want = (!hidden[k]).then(|| (0..k).filter(|j| !hidden[*j]).count());
+    let got = limit_index(&m, "claude:a", &format!("w{k}"));
+    assert_eq!(got, want, "{hidden:?}");
+    if let Some(i) = got {
+        assert_eq!(m.sections[0].accounts[0].limits[i].window_id, format!("w{k}"));
     }
 }
 

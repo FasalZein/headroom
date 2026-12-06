@@ -101,8 +101,9 @@ struct Popup {
     tab: Option<headroom_core::display::DefaultTab>,
     /// Usage history samples of the last 31 days (state store), for the Dashboard charts.
     history: headroom::history::Index,
-    /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
-    dash_selected: Option<(String, usize)>,
+    /// The Dashboard limit row whose drawer is open: (Account id, window id), so a hide or a refresh that moves
+    /// rows never retargets the drawer.
+    dash_selected: Option<(String, String)>,
     /// The Dashboard's history range.
     dash_range: headroom::history::Range,
     /// JetBrains Mono registered (first poll).
@@ -458,6 +459,11 @@ fn main() {
         let c = ctx();
         c.app.update(move |s, _| s.focus = Some(id));
         open_popup(&c.app, tray_rect(), scale, None);
+        // The Account may not be on Priority at all: a notification opens All usage, with the
+        // Account first (spec: "opens the popup ... at the relevant Account"). After open_popup,
+        // which resets the tab to the Default Tab for ordinary opens.
+        c.app
+            .update(|s, _| s.tab = Some(headroom_core::display::DefaultTab::AllUsage));
     });
     // Test builds: open the Dashboard at launch (dark-mode e2e runs, where the opaque test popup
     // never fades in).

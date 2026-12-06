@@ -129,7 +129,10 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         today: view::today(),
         h24: headroom::clock::uses_24h(),
         history: &s.history,
-        selected: s.dash_selected.as_ref().map(|(a, i)| (a.as_str(), *i)),
+        selected: s
+            .dash_selected
+            .as_ref()
+            .and_then(|(a, w)| view::limit_index(&model, a, w).map(|i| (a.as_str(), i))),
         range: s.dash_range,
         prefs,
         pinned: &pinned,
@@ -139,7 +142,11 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),
         sign_in,
-        select: |sel| ctx().app.update(move |s, _| s.dash_selected = sel),
+        select: |sel| {
+            ctx().app.update(move |s, _| {
+                s.dash_selected = sel.and_then(|(a, i)| dashboard_window(s, &a, i).map(|w| (a, w)));
+            });
+        },
         set_range: |r| ctx().app.update(move |s, _| s.dash_range = r),
         add_account: open_add_account,
         credit: CREDIT,
@@ -150,6 +157,22 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         limit: limit_action,
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
+}
+
+/// The window id of row `i` of Account `account` in the Dashboard's model.
+fn dashboard_window(s: &Popup, account: &str, i: usize) -> Option<String> {
+    let snap = s.snapshot.as_ref()?;
+    let listed = in_user_order(view::without_hidden(snap, &s.hidden));
+    let p = presented(s, &listed, &lock(&PREFS));
+    let model = model_of(s, Some(&p.shown), &p.pinned, &p.limit_prefs);
+    model
+        .sections
+        .iter()
+        .flat_map(|sec| &sec.accounts)
+        .find(|a| a.id == account)?
+        .limits
+        .get(i)
+        .map(|l| l.window_id.clone())
 }
 
 /// Test builds: renders the Dashboard offscreen (Rune `--snap`, no window, no tray) with the
@@ -183,7 +206,7 @@ pub(super) fn snap_dashboard(state: &str) {
         s.broken_since = vec![("zai:work".to_owned(), UnixTime(now().0 - 3 * 3_600))];
         s.snapshot = Some(snapshot);
         s.history = history;
-        s.dash_selected = detail.then(|| ("codex:personal".to_owned(), 1));
+        s.dash_selected = detail.then(|| ("codex:personal".to_owned(), "codex:secondary".to_owned()));
         s
     })
     .run();
