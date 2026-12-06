@@ -217,7 +217,9 @@ pub(super) fn limit_el<S: 'static>(
         ));
     let r = if l.stale { r.opacity(hairline::STALE) } else { r };
     let r = if selected { r.fill(ink.sel) } else { r };
-    let (f, id) = (actions.select, account.to_owned());
+    // The press carries the row's window id, not its index: a read landing between the click and
+    // the queued update can reorder rows (review P1 windows.rs:168).
+    let (f, id, wid) = (actions.select, account.to_owned(), l.window_id.clone());
     let provider = input
         .shown
         .and_then(|s| s.accounts.iter().find(|a| a.id == account))
@@ -230,7 +232,13 @@ pub(super) fn limit_el<S: 'static>(
     r.role("button")
         .focusable(true)
         .label(l.a11y_label())
-        .on_press_tx(move |_: &mut S, _: &mut Tx| f(if selected { None } else { Some((id.clone(), i)) }))
+        .on_press_tx(move |_: &mut S, _: &mut Tx| {
+            f(if selected {
+                None
+            } else {
+                Some((id.clone(), wid.clone()))
+            })
+        })
 }
 
 pub(super) fn account_el<S: 'static>(
@@ -490,6 +498,19 @@ mod stale_tests {
     }
 
     const NOW: i64 = 1_800_000_000;
+    static SELECTED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+    // Requirement (review P1 windows.rs:168, stale selection): pressing a row hands the app its
+    // Account and window id, so the queued update selects that limit whatever reads land first.
+    #[test]
+    fn pressing_a_row_selects_it_by_window_id() {
+        let st = stale_state(false);
+        let want = st.model.sections[0].accounts[0].limits[0].window_id.clone();
+        let mut rt = rune::Runtime::new(st, view, (1180.0, 760.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.click("dash-acct-codex:a-w0");
+        assert_eq!(*SELECTED.lock().expect("select"), Some(("codex:a".to_owned(), want)));
+    }
 
     fn view(s: &S, _: &mut rune::Cx<S>) -> El {
         let input = Input {
@@ -509,7 +530,7 @@ mod stale_tests {
         let actions = Actions {
             refresh: || {},
             sign_in: |_| {},
-            select: |_| {},
+            select: |sel| *SELECTED.lock().expect("select") = sel,
             set_range: |_| {},
             add_account: || {},
             credit: crate::windows::CREDIT,

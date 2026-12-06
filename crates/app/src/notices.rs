@@ -71,9 +71,16 @@ pub fn after_read(notifier: &Mutex<Notifier>, store: &Store, shown: &Snapshot) {
 /// window label can hold one) are hidden while Privacy Mode is on. The Account id rides along
 /// only as the click's routing info, never as shown text.
 pub(crate) fn banner(a: &Alert, privacy: bool) -> (String, String) {
+    if !privacy {
+        return (a.title(), a.body());
+    }
+    // The body is built from a masked identity (a name of any length, review P1 privacy.rs:58);
+    // provider-supplied text (window labels) is then sanitized separately.
     let names: Vec<&str> = vec![a.label.as_str(), a.account_id.as_str()];
-    let hide = |t: String| headroom::privacy::redact_text(&t, &names, privacy);
-    (hide(a.title()), hide(a.body()))
+    let mut masked = a.clone();
+    masked.label = headroom::privacy::MASK.into();
+    let hide = |t: String| headroom::privacy::redact_text(&t, &names, true);
+    (hide(masked.title()), hide(masked.body()))
 }
 
 fn post(a: &Alert, privacy: bool) {
@@ -164,5 +171,44 @@ mod tests {
         } else {
             assert!(body.contains(&label), "{body}");
         }
+    }
+
+    // Requirement (Privacy Mode hides names in banners; review P1 privacy.rs:58): an Account renamed
+    // to a one- or two-character, non-e-mail name ("Li") never appears in any banner body while
+    // Privacy Mode is on; the body starts with the mask instead of the name, for every alert kind.
+    #[hegel::test(test_cases = 300)]
+    fn banners_hide_short_plain_names(tc: TestCase) {
+        let label = tc.draw(gs::text().alphabet("ABCLiQZ").min_size(1).max_size(2));
+        let pct = Percent::clamped(80.0).expect("finite");
+        let window = "Weekly".to_owned();
+        let kind = tc.draw(gs::sampled_from(vec![
+            AlertKind::Threshold {
+                window: window.clone(),
+                threshold: pct,
+                percent_used: pct,
+            },
+            AlertKind::WindowReset { window: window.clone() },
+            AlertKind::LoginBroken,
+            AlertKind::BurningFast { window: window.clone() },
+            AlertKind::UseItOrLoseIt {
+                window: window.clone(),
+                percent_left: pct,
+            },
+        ]));
+        let a = Alert {
+            key: LedgerKey::Exact("k".into()),
+            account_id: "openrouter:k1".into(),
+            provider: ProviderId::Claude,
+            label: label.clone(),
+            kind,
+        };
+        let (_, body) = banner(&a, true);
+        assert!(
+            body.starts_with(&format!("{}:", headroom::privacy::MASK)),
+            "{label:?} -> {body}"
+        );
+        assert!(!body.starts_with(&format!("{label}:")), "{label:?} -> {body}");
+        let (_, off) = banner(&a, false);
+        assert!(off.starts_with(&format!("{label}:")), "{off}");
     }
 }

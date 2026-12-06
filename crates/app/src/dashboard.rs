@@ -106,7 +106,8 @@ pub struct Actions {
     pub refresh: fn(),
     pub sign_in: fn(ProviderId),
     /// Opens the drawer for (Account id, Usage Window index), or closes it.
-    pub select: fn(Option<(String, usize)>),
+    /// Opens (Account id, window id) in the drawer, or closes it.
+    pub select: fn(Option<(String, String)>),
     pub set_range: fn(Range),
     /// Opens Settings with the Add account sheet (the no-accounts state).
     pub add_account: fn(),
