@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, SecondsFormat};
-use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, ProviderError, Snapshot, UnixTime};
+use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, CivilDate, ProviderError, Snapshot, UnixTime};
 use serde::{Deserialize, Serialize};
 
 /// The schema version every feed file carries. Bump it on any breaking change.
@@ -40,7 +40,7 @@ pub struct FeedAccount {
     pub source: FeedSource,
     /// Subscription name where the Provider reports it.
     pub subscription: Option<String>,
-    /// Renewal Date (RFC 3339 UTC) when the user set one.
+    /// The next Renewal Date (RFC 3339 full-date, such as `2026-12-19`) when the user set one.
     pub renewal_date: Option<String>,
     pub status: FeedStatus,
     /// Last successful read, RFC 3339 UTC; null when this Account has no successful read.
@@ -49,6 +49,28 @@ pub struct FeedAccount {
     pub windows: Vec<FeedWindow>,
     /// Available Reset Credits; null when the Provider reports none or they are not read.
     pub reset_credits: Option<u32>,
+    /// Balances with no span of time (US dollars) of the last read; empty when there is none.
+    pub balances: Vec<FeedBalance>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeedBalance {
+    /// Stable balance id within the Provider, such as `openrouter:credits`.
+    pub id: String,
+    pub label: String,
+    /// What is left, in US dollars, never negative.
+    pub remaining_usd: f64,
+    /// The allowance the remainder is out of, where there is one.
+    pub limit_usd: Option<f64>,
+}
+
+/// What the local state store adds to a Snapshot, keyed by Account id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stored {
+    /// Each Account's next Renewal Date on or after today.
+    pub renewals: Vec<(String, CivilDate)>,
+    /// Each Account's last successful read, kept across failed reads.
+    pub last_reads: Vec<(String, UnixTime)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,13 +133,19 @@ impl Feed {
     /// The feed for `snapshot`, generated at `now`. Fails only when `now` or the Snapshot's time
     /// has no RFC 3339 form; a Window Reset time without one becomes null.
     pub fn from_snapshot(snapshot: &Snapshot, now: UnixTime) -> Result<Self, TimeOutOfRange> {
+        Self::with_store(snapshot, &Stored::default(), now)
+    }
+
+    /// The feed for `snapshot` with each Account's next Renewal Date and its last successful read
+    /// from the state store (`stored`), generated at `now`.
+    pub fn with_store(snapshot: &Snapshot, stored: &Stored, now: UnixTime) -> Result<Self, TimeOutOfRange> {
         Ok(Self {
             schema_version: SCHEMA_VERSION,
             generated_at: rfc3339(now)?,
             accounts: snapshot
                 .accounts
                 .iter()
-                .map(|a| account(a, snapshot.taken_at))
+                .map(|a| account(a, snapshot.taken_at, stored))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -127,7 +155,7 @@ impl Feed {
     }
 }
 
-fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeOutOfRange> {
+fn account(a: &AccountSnapshot, taken_at: UnixTime, stored: &Stored) -> Result<FeedAccount, TimeOutOfRange> {
     let (status, report) = match &a.status {
         AccountStatus::Ok(report) => (FeedStatus::Ok, Some(report)),
         AccountStatus::Failed(e) => (
@@ -159,6 +187,15 @@ fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeO
             .collect(),
         None => Vec::new(),
     };
+    // The latest of this read (when it succeeded) and the stored last successful read, so a failed
+    // read keeps the earlier time and the time never moves backwards.
+    let stored_read = stored
+        .last_reads
+        .iter()
+        .filter(|(id, _)| *id == a.id)
+        .map(|(_, t)| *t)
+        .max();
+    let last_read = report.map(|_| taken_at).into_iter().chain(stored_read).max();
     Ok(FeedAccount {
         id: a.id.clone(),
         provider: a.provider.key().to_owned(),
@@ -169,12 +206,28 @@ fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeO
             AccountSource::ProxyHub => FeedSource::ProxyHub,
         },
         subscription: report.and_then(|r| r.subscription.clone()),
-        // Renewal Dates arrive with the local state store and Settings; none can be set yet.
-        renewal_date: None,
+        renewal_date: stored
+            .renewals
+            .iter()
+            .find(|(id, _)| *id == a.id)
+            .map(|(_, d)| d.to_string()),
         status,
-        last_read_at: report.map(|_| rfc3339(taken_at)).transpose()?,
+        last_read_at: last_read.map(rfc3339).transpose()?,
         windows,
         reset_credits: report.and_then(|r| r.reset_credits),
+        balances: report
+            .map(|r| {
+                r.balances
+                    .iter()
+                    .map(|b| FeedBalance {
+                        id: b.id.clone(),
+                        label: b.label.clone(),
+                        remaining_usd: b.remaining_usd,
+                        limit_usd: b.limit_usd,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

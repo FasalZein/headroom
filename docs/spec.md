@@ -240,7 +240,7 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 ### Usage Feed
 
 - Its own crate (ADR 0004). After every refresh it writes one JSON file in the OS app data directory, atomically (write a temporary file in the same directory, then rename), readable only by the current user.
-- Contents: schema version, generation time, and per Account: id, Provider, label, Account Source, Subscription name, Renewal Date if set, status (ok, stale, backing off, login broken, unexpected response), last successful read time, Usage Windows (id, label, percent used, Window Reset time, duration), and Reset Credit count. Times as RFC 3339 UTC. Never tokens, keys or hub secrets.
+- Contents: schema version, generation time, and per Account: id, Provider, label, Account Source, Subscription name, Renewal Date if set, status (ok, stale, backing off, login broken, unexpected response), last successful read time, Usage Windows (id, label, percent used, Window Reset time, duration), Reset Credit count, and money balances. Times as RFC 3339 UTC; the Renewal Date as an RFC 3339 full-date. Never tokens, keys or hub secrets.
 - The format is a contract with outside tools: a breaking change bumps the schema version. The file path and schema are documented in the repository.
 
 ### UI

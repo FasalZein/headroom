@@ -82,6 +82,9 @@ const MIGRATIONS: &[&str] = &[
     // ones, by id).
     "ALTER TABLE settings ADD COLUMN appearance TEXT NOT NULL DEFAULT 'system';
     ALTER TABLE accounts ADD COLUMN position INTEGER;",
+    // 7: each Account's last successful read (ticket #28), so a failed read keeps it for the
+    // Usage Feed's last_read_at. NULL: never read successfully.
+    "ALTER TABLE accounts ADD COLUMN last_read_at INTEGER;",
 ];
 
 /// The schema version this build writes.
@@ -781,6 +784,23 @@ impl Store {
             .transpose()
     }
 
+    /// Each Account's last successful read time, by Account id; Accounts never read successfully
+    /// are left out.
+    pub fn last_reads(&self) -> Result<Vec<(AccountId, UnixTime)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, last_read_at FROM accounts WHERE last_read_at IS NOT NULL ORDER BY id")
+            .map_err(sql("list last reads"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(sql("list last reads"))?;
+        rows.map(|row| {
+            let (id, at) = row.map_err(sql("list last reads"))?;
+            Ok((AccountId::new(id), UnixTime(at)))
+        })
+        .collect()
+    }
+
     /// Stores a finished read: the Snapshot, each newly seen Account, one history sample per
     /// Usage Window of each Account read successfully, and prunes samples older than the
     /// retention setting (counted back from the Snapshot's time). One transaction.
@@ -801,6 +821,12 @@ impl Store {
             )
             .map_err(sql("add account"))?;
             if let AccountStatus::Ok(report) = &a.status {
+                // Never moves backwards: a read stamped earlier (a clock change) leaves it.
+                tx.execute(
+                    "UPDATE accounts SET last_read_at = MAX(COALESCE(last_read_at, ?2), ?2) WHERE id = ?1",
+                    params![a.id, snapshot.taken_at.0],
+                )
+                .map_err(sql("save last read time"))?;
                 for w in &report.windows {
                     tx.execute(
                         "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at)

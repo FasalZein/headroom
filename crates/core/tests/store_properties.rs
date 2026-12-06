@@ -276,6 +276,73 @@ fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
     assert_eq!(store.last_snapshot().expect("last snapshot"), last);
 }
 
+// Requirement (ticket #28): an Account's last read time is the latest time of its successful
+// reads; it never moves backwards (a read stamped earlier, such as after a clock change, leaves it)
+// and a failed, unreadable or disabled read never sets it. It survives a reopen.
+#[hegel::test]
+fn last_read_time_never_moves_back_and_failed_reads_never_set_it(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let mut want: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    let reads = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+    for _ in 0..reads {
+        let at = tc.draw(gs::integers::<i64>().min_value(1_700_000_000).max_value(1_700_010_000));
+        let n_accounts = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
+        let mut accounts = Vec::new();
+        for a in 0..n_accounts {
+            let id = format!("codex:{a}");
+            let status = match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 => {
+                    let best = want.entry(id.clone()).or_insert(at);
+                    *best = (*best).max(at);
+                    AccountStatus::Ok(UsageReport {
+                        reset_credits: None,
+                        subscription: None,
+                        balances: Vec::new(),
+                        windows: Vec::new(),
+                    })
+                }
+                1 => AccountStatus::Failed(ProviderError::Network {
+                    provider: ProviderId::Codex,
+                    url: "https://example.com".into(),
+                    reason: "offline".into(),
+                }),
+                _ => AccountStatus::Disabled { reason: "off".into() },
+            };
+            accounts.push(AccountSnapshot {
+                id,
+                provider: ProviderId::Codex,
+                source: AccountSource::Detected,
+                label: format!("a{a}@example.com"),
+                status,
+            });
+        }
+        store
+            .record_read(&Snapshot {
+                taken_at: UnixTime(at),
+                accounts,
+            })
+            .expect("record read");
+        let got: Vec<(String, i64)> = store
+            .last_reads()
+            .expect("last reads")
+            .into_iter()
+            .map(|(id, t)| (id.as_str().to_owned(), t.0))
+            .collect();
+        let expected: Vec<(String, i64)> = want.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        assert_eq!(got, expected);
+    }
+    drop(store);
+    let reopened = Store::open(&db.path()).expect("reopen");
+    let got: Vec<(String, i64)> = reopened
+        .last_reads()
+        .expect("last reads")
+        .into_iter()
+        .map(|(id, t)| (id.as_str().to_owned(), t.0))
+        .collect();
+    assert_eq!(got, want.into_iter().collect::<Vec<_>>());
+}
+
 /// The reference: the first of anchor + k·step months (chrono clamps each to the month's end)
 /// that is on or after today.
 fn oracle(anchor: CivilDate, rec: Recurrence, today: CivilDate) -> Option<NaiveDate> {

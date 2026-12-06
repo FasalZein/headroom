@@ -731,13 +731,14 @@ fn feed_path() -> Option<std::path::PathBuf> {
     rune::dirs::AppDirs::new(BUNDLE_ID).map(|d| headroom_feed::path_in(d.data()))
 }
 
-/// Writes the Usage Feed for `snapshot`; a failure is logged and the popup keeps working.
-fn write_feed(snapshot: &Snapshot) {
+/// Writes the Usage Feed for `snapshot` with the state store's Renewal Dates and last successful
+/// reads (`stored`); a failure is logged and the popup keeps working.
+fn write_feed(snapshot: &Snapshot, stored: &headroom_feed::Stored) {
     let Some(path) = feed_path() else {
         eprintln!("headroom: usage feed not written: no home folder to put the app data directory in");
         return;
     };
-    let result = headroom_feed::Feed::from_snapshot(snapshot, now())
+    let result = headroom_feed::Feed::with_store(snapshot, stored, now())
         .map_err(|e| e.to_string())
         .and_then(|feed| headroom_feed::write(&path, &feed).map_err(|e| e.to_string()));
     match result {
@@ -829,19 +830,31 @@ fn publish(built: Built) {
     let mut renewals = Vec::new();
     let mut schedules = Vec::new();
     let mut history = Vec::new();
+    let mut stored = headroom_feed::Stored::default();
     if let Some(store) = lock(&c.store).as_ref() {
-        hidden = hidden_ids(store);
-    }
-    // Hidden Accounts stay out of the Usage Feed as out of the popup and the tray.
-    write_feed(&view::without_hidden(&snapshot, &hidden));
-    if let Some(store) = lock(&c.store).as_ref() {
+        // The read is stored first, so the feed's last successful read times include this one.
         match store.record_read(&snapshot) {
             Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
             Err(e) => eprintln!("headroom: {e}"),
         }
+        stored.renewals = view::next_renewals(store, view::today());
+        stored.last_reads = match store.last_reads() {
+            Ok(reads) => reads.into_iter().map(|(id, at)| (id.as_str().to_owned(), at)).collect(),
+            Err(e) => {
+                eprintln!("headroom: {e}");
+                Vec::new()
+            }
+        };
+    }
+    if let Some(store) = lock(&c.store).as_ref() {
+        hidden = hidden_ids(store);
+    }
+    // Hidden Accounts stay out of the Usage Feed as out of the popup and the tray.
+    write_feed(&view::without_hidden(&snapshot, &hidden), &stored);
+    if let Some(store) = lock(&c.store).as_ref() {
         hidden = hidden_ids(store);
         notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
-        renewals = view::next_renewals(store, view::today());
+        renewals = stored.renewals.clone();
         schedules = store
             .renewals()
             .map(|rs| {

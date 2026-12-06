@@ -1,14 +1,16 @@
 //! Property tests (Hegel) for the Usage Feed (ticket #5): Snapshot -> feed JSON -> parsed feed
-//! preserves every field, and the schema version is always present.
+//! preserves every field, and the schema version is always present. Ticket #28: the stored Renewal
+//! Date and last successful read reach the feed; last_read_at never moves backwards and a failed
+//! read never sets it.
 
 use std::path::PathBuf;
 
 use chrono::DateTime;
 use headroom_core::{
-    AccountSnapshot, AccountSource, AccountStatus, Balance, DetectionError, Percent, ProviderError, ProviderId,
-    Snapshot, UnixTime, UsageReport, UsageWindow,
+    AccountSnapshot, AccountSource, AccountStatus, Balance, CivilDate, DetectionError, Percent, ProviderError,
+    ProviderId, Snapshot, UnixTime, UsageReport, UsageWindow,
 };
-use headroom_feed::{Feed, FeedSource, FeedStatus, SCHEMA_VERSION};
+use headroom_feed::{Feed, FeedSource, FeedStatus, SCHEMA_VERSION, Stored};
 use hegel::TestCase;
 use hegel::generators as gs;
 
@@ -114,10 +116,11 @@ fn snapshot(tc: &TestCase) -> Snapshot {
     Snapshot {
         taken_at: time(tc),
         accounts: (0..tc.draw(gs::integers::<usize>().max_value(4)))
-            .map(|_| {
+            .map(|i| {
                 let provider = provider(tc);
                 AccountSnapshot {
-                    id: tc.draw(gs::text()),
+                    // Distinct ids, so each Account's stored values are its own.
+                    id: format!("{i}:{}", tc.draw(gs::text())),
                     provider,
                     source: tc.draw(gs::sampled_from(vec![
                         AccountSource::SignedIn,
@@ -137,12 +140,39 @@ fn parse_time(s: &str) -> UnixTime {
     UnixTime(DateTime::parse_from_rfc3339(s).expect("RFC 3339").timestamp())
 }
 
-// Requirement: Snapshot -> feed JSON -> parsed feed preserves every field of every Account.
+/// Per Account, maybe a stored next Renewal Date and maybe a stored last successful read.
+fn stored(tc: &TestCase, snap: &Snapshot) -> Stored {
+    let mut s = Stored::default();
+    for a in &snap.accounts {
+        if tc.draw(gs::booleans()) {
+            let date = CivilDate::new(
+                tc.draw(
+                    gs::integers::<i32>()
+                        .min_value(CivilDate::MIN_YEAR)
+                        .max_value(CivilDate::MAX_YEAR),
+                ),
+                tc.draw(gs::integers::<u8>().min_value(1).max_value(12)),
+                tc.draw(gs::integers::<u8>().min_value(1).max_value(28)),
+            )
+            .expect("valid date");
+            s.renewals.push((a.id.clone(), date));
+        }
+        if tc.draw(gs::booleans()) {
+            s.last_reads.push((a.id.clone(), time(tc)));
+        }
+    }
+    s
+}
+
+// Requirement: Snapshot (with stored Renewal Dates and last reads) -> feed JSON -> parsed feed
+// preserves every field of every Account. Ticket #28: last_read_at is the stored last read or this
+// read's time, whichever is later (it never moves backwards), and a failed read never sets it.
 #[hegel::test]
 fn feed_round_trip_preserves_every_field(tc: TestCase) {
     let snap = snapshot(&tc);
+    let store = stored(&tc, &snap);
     let now = time(&tc);
-    let feed = Feed::from_snapshot(&snap, now).expect("times in range");
+    let feed = Feed::with_store(&snap, &store, now).expect("times in range");
     let parsed: Feed = serde_json::from_str(&feed.to_json()).expect("valid feed JSON");
     assert_eq!(parsed, feed);
 
@@ -164,7 +194,22 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
             AccountSource::ProxyHub => FeedSource::ProxyHub,
         };
         assert_eq!(f.source, source);
-        // renewal_date is left unconstrained here: the feed does not carry Renewal Dates yet (#28).
+        let renewal = store.renewals.iter().find(|(id, _)| *id == a.id).map(|(_, d)| *d);
+        // The full-date form, YYYY-MM-DD, checked through chrono rather than CivilDate's Display.
+        let parsed_renewal = f.renewal_date.as_deref().map(|s| {
+            let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("full-date");
+            (
+                chrono::Datelike::year(&d),
+                chrono::Datelike::month(&d),
+                chrono::Datelike::day(&d),
+            )
+        });
+        assert_eq!(
+            parsed_renewal,
+            renewal.map(|d| (d.year(), u32::from(d.month()), u32::from(d.day())))
+        );
+        let stored_read = store.last_reads.iter().find(|(id, _)| *id == a.id).map(|(_, t)| *t);
+        let last_read = f.last_read_at.as_deref().map(parse_time);
         let credits = match &a.status {
             AccountStatus::Ok(r) => r.reset_credits,
             _ => None,
@@ -184,7 +229,17 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
         match &a.status {
             AccountStatus::Ok(report) => {
                 assert_eq!(f.subscription, report.subscription);
-                assert_eq!(f.last_read_at.as_deref().map(parse_time), Some(snap.taken_at));
+                assert_eq!(
+                    last_read,
+                    Some(stored_read.map_or(snap.taken_at, |s| s.max(snap.taken_at)))
+                );
+                assert_eq!(f.balances.len(), report.balances.len());
+                for (fb, b) in f.balances.iter().zip(&report.balances) {
+                    assert_eq!(fb.id, b.id);
+                    assert_eq!(fb.label, b.label);
+                    assert_eq!(fb.remaining_usd.to_bits(), b.remaining_usd.to_bits());
+                    assert_eq!(fb.limit_usd.map(f64::to_bits), b.limit_usd.map(f64::to_bits));
+                }
                 assert_eq!(f.windows.len(), report.windows.len());
                 for (fw, w) in f.windows.iter().zip(&report.windows) {
                     assert_eq!(fw.id, w.id);
@@ -196,8 +251,9 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
             }
             _ => {
                 assert_eq!(f.subscription, None);
-                assert_eq!(f.last_read_at, None);
+                assert_eq!(last_read, stored_read, "a failed read never sets last_read_at");
                 assert!(f.windows.is_empty());
+                assert!(f.balances.is_empty());
             }
         }
     }
