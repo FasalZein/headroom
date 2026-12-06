@@ -43,9 +43,37 @@ isolated() {
     return 2
   fi
   mkdir -p "$home"
+  e2e_wait_servers "$@"
   exec env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u OPENROUTER_API_KEY \
     -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u GH_CONFIG_DIR -u GH_TOKEN -u GITHUB_TOKEN -u APPDATA -u USERPROFILE \
     -u HEADROOM_LIVE_KEY -u HEADROOM_HUB_KEY_FILE \
     HOME="$home" CLAUDE_CONFIG_DIR="$home/.claude" CODEX_HOME="$home/.codex" GROK_HOME="$home/.grok" \
     RUNE_CREDENTIALS=memory RUNE_LOGIN_ITEM=memory "$@"
 }
+
+# Waits (at most 15 s in total) until every local fake server named in the arguments
+# (http://127.0.0.1:<port>, port 1024 and up; :9 and other low ports stand for "closed") answers an
+# HTTP request. On a cold CI runner a Python fake server can take seconds to start, and the app's
+# first read then fails with "timeout: connect" (CI run 47629060169: feed-stored, devin, tray-items).
+# The probe path /__e2e_ready matches no fake endpoint.
+e2e_wait_servers() {
+  local arg port ports=() deadline=$((SECONDS + 15))
+  for arg in "$@"; do
+    while [[ $arg =~ 127\.0\.0\.1:([0-9]+)(.*) ]]; do
+      port=${BASH_REMATCH[1]} arg=${BASH_REMATCH[2]}
+      [ "$port" -ge 1024 ] && ports+=("$port")
+    done
+  done
+  for port in "${ports[@]}"; do
+    until curl -s -o /dev/null -m 2 "http://127.0.0.1:$port/__e2e_ready"; do
+      [ "$SECONDS" -lt "$deadline" ] || { echo "e2e: fake server on port $port did not answer in 15 s" >&2; break; }
+      sleep 0.3
+    done
+  done
+}
+
+# Screen points to screenshot pixels (2 on a Retina display, 1 on the CI runner's 1024x768 one).
+if [ -z "${E2E_SCALE:-}" ] && [ "$(uname)" = Darwin ]; then
+  E2E_SCALE=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor' 2>/dev/null || echo 2)
+  export E2E_SCALE=${E2E_SCALE%%.*}
+fi

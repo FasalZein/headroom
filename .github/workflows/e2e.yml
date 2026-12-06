@@ -42,8 +42,13 @@ env:
   E2E_GLOB: ${{ inputs.scripts || 'e2e-*' }}
 
 jobs:
+  # Four runners, each running its share of the scripts one at a time (script i goes to shard i % 4).
   e2e-macos:
-    name: E2E macOS
+    name: E2E macOS (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: macos-latest
     timeout-minutes: 150
     steps:
@@ -54,9 +59,11 @@ jobs:
         name: Select scripts
         run: |
           shopt -s nullglob
-          list=()
+          list=() i=0
           for f in scripts/$E2E_GLOB; do
-            case $f in scripts/e2e-env.sh | *-linux.sh | *-windows.sh) continue ;; scripts/e2e-*macos.sh) list+=("$f") ;; esac
+            case $f in scripts/e2e-env.sh | *-linux.sh | *-windows.sh) continue ;; scripts/e2e-*macos.sh) ;; *) continue ;; esac
+            [ $((i % 4)) -eq ${{ matrix.shard }} ] && list+=("$f")
+            i=$((i + 1))
           done
           echo "selected: ${list[*]:-none}"
           echo "list=${list[*]}" >>"$GITHUB_OUTPUT"
@@ -65,6 +72,17 @@ jobs:
         run: |
           sw_vers
           mkdir -p "$RUNNER_TEMP/e2e/_runner"
+          # The image's display is 1024x768 at scale 1; the Dashboard is 1180 points wide. Try a larger mode.
+          if brew install -q jakehilborn/jakehilborn/displayplacer >/dev/null 2>&1; then
+            displayplacer list | grep -E "^Persistent|^Resolution|mode [0-9]+:" | head -40
+            id=$(displayplacer list | sed -n 's/^Persistent screen id: //p' | head -1)
+            for res in 1920x1080 1680x1050 1600x1200 1440x900 1280x1024; do
+              displayplacer "id:$id res:$res origin:(0,0) degree:0" && { echo "display: $res"; break; }
+            done
+            displayplacer list | grep -E "^Resolution:" || true
+          else
+            echo "::warning::displayplacer not installed; display stays at the image default"
+          fi
           echo "console user: $(stat -f %Su /dev/console)"
           # TCC grants for Accessibility and Screen Recording (read only; printed for the record).
           for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
@@ -112,7 +130,7 @@ jobs:
             pkill -f 'scripts/fake-' || true
             pkill -f 'http.server' || true
             echo "::endgroup::"
-            if [ "$code" -eq 0 ]; then r=pass; else r="FAIL (exit $code)"; failed+=("$name"); fi
+            if [ "$code" -eq 0 ]; then r=pass; elif [ "$code" -eq 77 ]; then r="skip ($(grep -m1 SKIP "$out/run.log"))"; else r="FAIL (exit $code)"; failed+=("$name"); fi
             echo "$name: $r in ${secs}s"
             echo "| $name | $r | $secs |" >>"$GITHUB_STEP_SUMMARY"
             printf '%s %s %s\n' "$name" "$code" "$secs" >>"$root/results.txt"
@@ -124,7 +142,7 @@ jobs:
       - if: ${{ !cancelled() && steps.select.outputs.list != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-macos
+          name: e2e-macos-${{ matrix.shard }}
           path: ${{ runner.temp }}/e2e
           if-no-files-found: error
 
