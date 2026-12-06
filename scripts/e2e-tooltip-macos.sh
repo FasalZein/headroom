@@ -43,5 +43,6 @@ screencapture -x -o -t bmp -l "$id" "$tmp/after.bmp"
 sips -s format png "$tmp/before.bmp" --out "$out/tooltip-before.png" >/dev/null
 sips -s format png "$tmp/after.bmp" --out "$out/tooltip-open.png" >/dev/null
 echo "pointer at $tx,$ty; shots $out/tooltip-before.png $out/tooltip-open.png"
-# A bubble of about 120 × 22 pt is thousands of pixels; text alone adds none (it is in both shots).
-python3 scripts/tooltip-pixels.py "$tmp/before.bmp" "$tmp/after.bmp" 1500
+# The "Sign in to Codex" bubble at 1x measured 1715 new ink pixels on the CI runner (run 47643046678);
+# text alone adds none (it is in both shots).
+python3 scripts/tooltip-pixels.py "$tmp/before.bmp" "$tmp/after.bmp" 800
