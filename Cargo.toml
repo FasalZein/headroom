@@ -18,6 +18,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 # SHA-256 of a stored secret in the keychain header (HR1), so a mixed read is Corrupt.
 sha2 = "0.10"
+# Release signature check for in-app updates (ADR 0005): minisign ed25519, no dependencies.
+minisign-verify = "=0.2.5"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 # Property tests: exact pin (build rules).
 hegeltest = "=0.54.3"

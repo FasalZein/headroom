@@ -19,6 +19,7 @@ pub mod spend;
 pub mod store;
 pub mod token_record;
 pub mod token_refresh;
+pub mod update;
 pub mod usage;
 
 pub use account::{AccountId, AccountRecord};
