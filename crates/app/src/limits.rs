@@ -238,7 +238,10 @@ mod tests {
         let now = 1_800_000_000_i64;
         let week = 7 * 86_400_u64;
         let resets_at = now + week as i64 / 2;
-        assert_eq!(crate::history::project(50.0, now, resets_at, week), Some(crate::history::Projection::Lasts));
+        assert_eq!(
+            crate::history::project(50.0, now, resets_at, week),
+            Some(crate::history::Projection::Lasts)
+        );
         assert!(!pace_tip(50.0, 0.5).contains("runs out"), "{}", pace_tip(50.0, 0.5));
         assert!(pace_tip(50.0, 0.5).contains("about 100%"), "{}", pace_tip(50.0, 0.5));
         assert!(!pace_tip(5.0, 0.0).contains("Nothing used"), "{}", pace_tip(5.0, 0.0));

@@ -101,6 +101,8 @@ pub enum Summary {
     WaitingForUsage,
     NoReportedLimits,
     Unavailable,
+    /// Some Accounts were read, others could not be (their notices show; no global placeholder).
+    SomeUnread,
     AllClear,
     Listed,
 }
@@ -225,8 +227,17 @@ pub fn board(accounts: &[BoardAccount], now: UnixTime, t: AlertThresholds, use_i
         }
     }
     let awaiting = accounts.is_empty() || !waiting.is_empty();
+    let any_read = accounts.iter().any(|a| {
+        if a.members.is_empty() {
+            a.status == ReadStatus::Current
+        } else {
+            a.members.iter().any(|(_, s)| *s == ReadStatus::Current)
+        }
+    });
     let summary = if !items.is_empty() {
         Summary::Listed
+    } else if !notices.is_empty() && any_read {
+        Summary::SomeUnread
     } else if !notices.is_empty() {
         Summary::Unavailable
     } else if awaiting {

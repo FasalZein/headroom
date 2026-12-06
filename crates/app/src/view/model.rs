@@ -318,7 +318,7 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
         priority::Summary::WaitingForUsage => Some("Waiting for the first readings…"),
         priority::Summary::NoReportedLimits => Some("No account reports a limit."),
         priority::Summary::Unavailable => Some("No account could be read."),
-        priority::Summary::AllClear | priority::Summary::Listed => None,
+        priority::Summary::SomeUnread | priority::Summary::AllClear | priority::Summary::Listed => None,
     };
     Priority {
         sections,

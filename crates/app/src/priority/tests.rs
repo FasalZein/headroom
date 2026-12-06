@@ -247,8 +247,12 @@ fn sections_membership_and_order(tc: TestCase) {
     let has_current = accounts
         .iter()
         .any(|a| a.limits.iter().any(|w| w.is_current(UnixTime(NOW))));
+    // Review C popup.rs:494: "No account could be read" only when none was read.
+    let any_read = statuses.iter().any(|(_, s)| *s == ReadStatus::Current);
     let summary = if listed {
         Summary::Listed
+    } else if !notices.is_empty() && any_read {
+        Summary::SomeUnread
     } else if !notices.is_empty() {
         Summary::Unavailable
     } else if awaiting {
