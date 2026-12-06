@@ -128,11 +128,8 @@ mod tests {
         };
         let line = error_line(&error);
         assert_sentence(&line, &detail);
-        let has_step = match error {
-            LoginItemError::Denied(_) => true,
-            LoginItemError::Unsupported(_) => cfg!(target_os = "macos"),
-            _ => false,
-        };
+        let has_step = matches!(error, LoginItemError::Denied(_))
+            || (matches!(error, LoginItemError::Unsupported(_)) && cfg!(target_os = "macos"));
         if has_step {
             assert!(line.contains("Headroom"), "{line:?} names no next step");
         }
