@@ -33,6 +33,7 @@ pub(super) fn with_menu<S: 'static, A: Copy + 'static>(
     run: impl Fn(A) + Clone + 'static,
 ) -> El {
     e.on_secondary_press(move |_: &mut S, at, tx| {
+        eprintln!("headroom: dashboard menu open");
         let (entries, run) = (entries.clone(), run.clone());
         let menu = interact::popup_menu(&entries);
         tx.popup_menu(menu, at, move |_: &mut S, picked, _| {

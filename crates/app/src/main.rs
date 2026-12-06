@@ -406,7 +406,12 @@ fn main() {
         .configured_options(options)
         .tab_visits_controls(true)
         .on_popup_menu(|s: &mut Popup, req, tx| {
-            s.menu = Some((tx.window_key() == Some("dashboard"), req));
+            let dashboard = tx.window_key() == Some("dashboard");
+            eprintln!(
+                "headroom: in-window menu open (dashboard {dashboard}, {} entries)",
+                req.menu().entries().len()
+            );
+            s.menu = Some((dashboard, req));
         })
         .on_reopen(|_, _, _| {
             // A second launch of the app: show the popup of this one.
@@ -481,6 +486,11 @@ fn main() {
     #[cfg(feature = "test-endpoints")]
     if std::env::var("HEADROOM_OPEN_DASHBOARD").as_deref() == Ok("1") {
         open_dashboard();
+    }
+    // Test builds: open the popup at launch (Linux e2e runs without a tray host to click).
+    #[cfg(feature = "test-endpoints")]
+    if std::env::var("HEADROOM_OPEN_POPUP").as_deref() == Ok("1") {
+        open_popup(&ctx().app, tray_rect(), SCALE.get().copied().unwrap_or(1.0), None);
     }
     updates::start();
     // The first poll reads at launch, so the Usage Feed exists before the popup first opens.

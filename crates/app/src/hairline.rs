@@ -410,6 +410,7 @@ pub fn fallback_menu<S: 'static>(req: &rune::PopupMenuRequest, ink: &Ink, close:
             return e.opacity(crate::kit::DISABLED).disabled(true);
         }
         e.focusable(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            eprintln!("headroom: in-window menu pick {id}");
             close(s);
             tx.resolve_popup_menu(Some(&id));
         })
@@ -417,6 +418,7 @@ pub fn fallback_menu<S: 'static>(req: &rune::PopupMenuRequest, ink: &Ink, close:
     .absolute(x, y)
     .min_w(req.min_width().max(160.0))
     .modal_tx(true, move |s: &mut S, tx: &mut Tx| {
+        eprintln!("headroom: in-window menu dismissed");
         close(s);
         tx.resolve_popup_menu(None);
     })

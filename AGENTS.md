@@ -251,6 +251,11 @@ ubuntu-latest for every push and pull request.
   `tab_visits_controls(true)`), the Add account sheet is a modal (Escape = Done). Linux has no native pop-up menus:
   every `Tx::popup_menu` goes to `App::on_popup_menu` and draws `hairline::fallback_menu` in the window (Settings
   `State::menu`, popup/Dashboard `Popup::menu`).
+- `scripts/e2e-tab-macos.sh <out-dir>` (CI): Shift+Tab ×4 + Space in Settings > General turns Privacy Mode on
+  (display_prefs), Shift+Tab ×3 + Return in the popup opens the Dashboard. `scripts/key.swift <pid> <code> [shift]`.
+  `scripts/e2e-menus-linux.sh <out-dir>` (Linux job, packaged test-endpoints AppImage): the Menu key / Shift+F10
+  open the popup Provider menu and a Dashboard limit menu in the window, Escape dismisses, Tab + Return picks; app log
+  lines `in-window menu open|pick|dismissed`. Test builds: `HEADROOM_OPEN_POPUP=1` opens the popup at launch.
 - `scripts/e2e-keyboard-macos.sh <out-dir>`: hover fill on a sheet tile, grip focus + Down/Up reorder (stored) and
   the focus ring. Rune at the pinned rev supports all of it: `Cx::focus_ring` (every focusable control; set by
   `hairline::focus_ring` in the popup, Dashboard and Settings views), `El::hover_fill`, `hover_group_pointer` +
