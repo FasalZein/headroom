@@ -57,9 +57,8 @@ export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-python${PYT
 
 # Waits (at most 15 s in total) until every local fake server named in the arguments
 # (http://127.0.0.1:<port>, port 1024 and up; :9 and other low ports stand for "closed") answers an
-# HTTP request. On a cold CI runner a Python fake server can take seconds to start, and the app's
+# TCP connection. On a cold CI runner a Python fake server can take seconds to start, and the app's
 # first read then fails with "timeout: connect" (CI run 47629060169: feed-stored, devin, tray-items).
-# The probe path /__e2e_ready matches no fake endpoint.
 e2e_wait_servers() {
   local arg port ports=() deadline=$((SECONDS + 15))
   for arg in "$@"; do
@@ -69,7 +68,8 @@ e2e_wait_servers() {
     done
   done
   for port in "${ports[@]}"; do
-    until curl -s -o /dev/null -m 2 "http://127.0.0.1:$port/__e2e_ready"; do
+    # A listening port is enough: some fake servers delay every answer on purpose (e2e-restart).
+    until nc -z 127.0.0.1 "$port" 2>/dev/null; do
       [ "$SECONDS" -lt "$deadline" ] || { echo "e2e: fake server on port $port did not answer in 15 s" >&2; break; }
       sleep 0.3
     done
