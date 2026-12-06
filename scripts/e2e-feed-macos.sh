@@ -40,7 +40,7 @@ feed="$tmp/root/data/io.github.fasalzein.headroom/usage-feed.json"
 # The reader: parses the feed as fast as it can until told to stop; any invalid read is a failure.
 cat > "$tmp/reader.py" <<'EOF'
 import json, os, sys, time
-path, stop = sys.argv[1], sys.argv[2]
+path, stop, version = sys.argv[1], sys.argv[2], int(sys.argv[3])
 reads = bad = 0
 mtimes = set()
 while not os.path.exists(stop):
@@ -51,7 +51,7 @@ while not os.path.exists(stop):
         continue
     try:
         doc = json.loads(text)
-        assert doc["schema_version"] == 1
+        assert doc["schema_version"] == version, doc["schema_version"]
         reads += 1
         mtimes.add(doc["generated_at"])
     except Exception as e:
@@ -60,7 +60,10 @@ while not os.path.exists(stop):
 print(f"reader: {reads} valid reads, {bad} invalid, {len(mtimes)} distinct generated_at values")
 sys.exit(1 if bad or reads == 0 else 0)
 EOF
-python3 "$tmp/reader.py" "$feed" "$tmp/stop" >"$out/reader.txt" 2>&1 &
+# The schema version the app writes (headroom-feed SCHEMA_VERSION; docs/usage-feed.md).
+schema=$(sed -n 's/^pub const SCHEMA_VERSION: u32 = \([0-9]*\);/\1/p' crates/feed/src/lib.rs)
+[ -n "$schema" ] || { echo "e2e: FAIL no SCHEMA_VERSION in crates/feed/src/lib.rs"; exit 1; }
+python3 "$tmp/reader.py" "$feed" "$tmp/stop" "$schema" >"$out/reader.txt" 2>&1 &
 reader=$!
 
 isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8765 RUNE_PERF_WARN=0 \

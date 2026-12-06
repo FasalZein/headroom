@@ -63,13 +63,19 @@ type_text() { osascript -e "tell application \"System Events\" to keystroke \"$1
 order() { q "select group_concat(id, ' ') from (select id from accounts order by position is null, position, id)"; }
 # 3 first, while the sheet is open: the pointer away from, then over, the OpenRouter tile.
 move 360 30; shot 01-tile-rest
-move 580 344; shot 02-tile-hover
-changed=$(python3 scripts/region.py diff "$out/01-tile-rest.png" "$out/02-tile-hover.png" 530 330 560 358)
+# The OpenRouter tile (row 2, column 3 of the Add account sheet's tiles): 440-580 x 231-265 points.
+move 509 248; shot 02-tile-hover
+changed=$(python3 scripts/region.py diff "$out/01-tile-rest.png" "$out/02-tile-hover.png" 550 236 576 260)
 if [ "$changed" -gt 200 ]; then ok "hover: the tile's fill changes under the pointer ($changed pixels)"; else miss "hover did not change the tile fill ($changed pixels)"; fi
-# Two Accounts: add an OpenRouter key (sheet coordinates as e2e-uifix-macos.sh), then Done.
-click 580 344; click 275 461; type_text "sk-or-v1-e2e-not-a-real-key"; click 425 461; sleep 5
-click 660 154; sleep 1
+# Two Accounts: add an OpenRouter key (the field and Add found in a screenshot, as e2e-uifix-macos.sh), then Done.
+click 509 248; shot 02a-key-row
+read -r fx fy < <(python3 scripts/find-button.py "$out/02a-key-row.png" keyfield) || fail "no API-key row after the OpenRouter tile"
+read -r ax ay < <(python3 scripts/find-button.py "$out/02a-key-row.png" primary)
+click "$fx" "$fy"; type_text "sk-or-v1-e2e-not-a-real-key"; click "$ax" "$ay"; sleep 5
+click 553 440; sleep 1   # Done, bottom right of the sheet once the key row is gone
+shot 02b-two-accounts
 before=$(order); echo "e2e: order $before"
+[ "$(echo "$before" | wc -w)" -eq 2 ] || fail "want two Accounts after adding the OpenRouter key: $before"
 [ "$(echo "$before" | cut -d' ' -f1)" = codex:acct-e2e ] || fail "Codex is not first: $before"
 # 1. Focus row 1's grip with a click, then Down.
 click 49 133; shot 03-grip-focused

@@ -5,6 +5,7 @@ tree to System Events at the pinned rev). Prints its centre in window points: "<
     scripts/find-button.py <png> <kind> [column-x] [min-y]
 
 primary: the tallest run of the pri colour (Reset now, Try again). cancel: left of primary.
+keyfield: the API-key field left of the Add account sheet's Add button.
 use / useN / ok: the first (Nth) flat fill 18-28 pt tall in the column 20 pt from the right edge
 (or at column-x points), below min-y points, that is not the column's most common colour (Use, OK;
 in the popup the last one is Settings). uses: prints how many there are.
@@ -141,9 +142,10 @@ if what.startswith("chip"):
     if len(runs) < n + 1:
         sys.exit(f"no chip {n} (runs {runs})")
     print(runs[n - 1] // S, cy // S)
-elif what in ("primary", "cancel"):
+elif what in ("primary", "cancel", "keyfield"):
     x0, x1, cy = primary()
-    x = (x0 + x1) // 2 if what == "primary" else x0 - (8 + 29) * S
+    # keyfield: the 200 pt API-key field 8 pt left of the Add sheet's Add button (add_sheet.rs).
+    x = (x0 + x1) // 2 if what == "primary" else x0 - (8 + 29) * S if what == "cancel" else x0 - (8 + 100) * S
     print(x // S, cy // S)
 elif what == "toggle":
     toggle()

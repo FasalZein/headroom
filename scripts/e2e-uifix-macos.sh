@@ -85,6 +85,16 @@ click() {
 type_text() { osascript -e "tell application \"System Events\" to keystroke \"$1\""; sleep 0.5; }
 select_all() { osascript -e 'tell application "System Events" to keystroke "a" using command down'; sleep 0.3; }
 S=720; D=1180
+# add_openrouter_key <shot-prefix>: in the Add account sheet (docs/design.md: 480 wide, tiles in rows of
+# three), press the OpenRouter tile, then type a key into the field that appears under the tiles and
+# press Add. The field and Add are found in a screenshot (the row's place follows the tile grid).
+add_openrouter_key() {
+  click $S 509 248; shot $S "$1-key-row"
+  local fx fy ax ay
+  read -r fx fy < <(python3 scripts/find-button.py "$out/$1-key-row.png" keyfield) || fail "no API-key row after the OpenRouter tile"
+  read -r ax ay < <(python3 scripts/find-button.py "$out/$1-key-row.png" primary)
+  click $S "$fx" "$fy"; type_text "sk-or-v1-e2e-not-a-real-key"; click $S "$ax" "$ay"; sleep 5
+}
 
 for step in $steps; do case $step in
 rename)
@@ -115,11 +125,11 @@ remove)
   # 3. Remove an API-key Account while its read is held back.
   start "$tmp/codex" HEADROOM_TEST_SETTINGS=add
   # Sheet: OpenRouter tile (row 2, column 3), then its key field and Add.
-  click $S 580 344; click $S 275 461; type_text "sk-or-v1-e2e-not-a-real-key"; click $S 425 461; sleep 5
+  add_openrouter_key 06a
   shot $S 06-api-key-added
   [ "$(q "select source from accounts where id like 'openrouter:%'")" = signed_in ] || fail "OpenRouter Account not stored"
   # The key lives in the in-memory keychain: no restart from here on.
-  click $S 660 154; sleep 1   # Done
+  click $S 553 440; sleep 1   # Done (bottom right of the sheet once the key row is gone)
   shot $S 07-two-accounts
   # Hold OpenRouter's answers back 15 s, start a round (an Alerts save refreshes), and Remove
   # OpenRouter (row 2) while its read waits.
