@@ -24,6 +24,10 @@ pub(super) fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink,
     };
     let refresh = if matches!(m.header, Header::Offline { .. }) {
         hairline::button_sm("refresh", "Retry now", ink)
+    } else if m.refreshing {
+        // docs/design.md, Refreshing: the refresh glyph spins (one turn a second; held still under
+        // Reduce Motion, Rune's loop rule) while a read runs.
+        refreshing_button(ink)
     } else {
         hairline::icon_button("refresh", headroom::kit::UiIcon::Refresh, "Refresh now", ink)
     };
@@ -395,6 +399,22 @@ pub fn popup<S: 'static>(
     )
 }
 
+/// The refresh button while a read runs: the same 26 pt button with its glyph turning.
+fn refreshing_button(ink: &Ink) -> El {
+    row()
+        .key("refresh")
+        .size(26.0, 26.0)
+        .radius(space::RADIUS_CONTROL)
+        .center()
+        .role("button")
+        .label("Refreshing")
+        .child(
+            headroom::kit::glyph(headroom::kit::UiIcon::Refresh, 15.0, ink.muted)
+                .key("refresh-spin")
+                .looping(rune::LoopSpec::rotation(1.0)),
+        )
+}
+
 /// The footer's More menu: the manual Privacy Mode switch (checked while on); in-window on Linux.
 fn footer_menu<S: 'static>(privacy: bool, ink: &Ink, flip: fn(headroom::interact::Toggle)) -> El {
     use headroom::interact::Toggle;
@@ -527,4 +547,48 @@ fn limit_menu_el<S: 'static>(
             },
         );
     })
+}
+
+/// docs/design.md, Refreshing: "the refresh glyph spins" while a read runs (review chunk C,
+/// popup.rs:25); at rest the button shows the still glyph.
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    struct S(bool);
+
+    fn view(s: &S, _: &mut rune::Cx<S>) -> El {
+        let refreshing = s.0;
+        {
+            let mut m = crate::view::model(&crate::view::Input {
+                snapshot: None,
+                last_ok: &[],
+                retry_at: &|_| None,
+                reading: refreshing,
+                interval_secs: 300,
+                order: &[],
+                now: headroom_core::UnixTime(1_800_000_000),
+                broken_since: &|_| None,
+                h24: true,
+                sign_in: &[],
+                thresholds: headroom_core::AlertThresholds::DEFAULT,
+                prefs: headroom_core::display::DisplayPrefs::default(),
+                pinned: &[],
+                limit_prefs: &[],
+                use_it_or_lose_it: false,
+            });
+            m.refreshing = refreshing;
+            popup::<S>(&m, None, &Ink::of(false), false, 600.0, &crate::share::NOOP, None)
+        }
+    }
+
+    #[test]
+    fn the_refresh_glyph_spins_only_while_reading() {
+        for refreshing in [false, true] {
+            let mut rt = rune::Runtime::new(S(refreshing), view, (360.0, 400.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert_eq!(rt.find("refresh-spin").is_some(), refreshing, "reading {refreshing}");
+            assert!(rt.find("refresh").is_some());
+        }
+    }
 }
