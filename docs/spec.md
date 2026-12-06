@@ -260,6 +260,15 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 - Dashboard and Settings are ordinary Rune windows.
 - Visual design (layout, colours, icon, chart style, reset-time format) comes from the Design direction ticket, produced by a separate design agent with the owner. Every ticket that builds designed UI is blocked by it. The walking skeleton's popup is an unstyled plain list and is replaced by the designed popup.
 
+### OpenUsage parity: view-model logic (no drawing yet)
+
+Pure logic the UI rebuild wires up; rules from OpenUsage 98d8243 (docs/dashboard.md and its Models).
+
+- **Display preferences** (`headroom_core::display::DisplayPrefs`, store table `display_prefs`, migration 13; `Store::display_prefs` / `save_display_prefs`): Reset Display (Countdown, default | Exact Time), Amount Display (Used | Left, default, as OpenUsage), Default Tab (Priority, default | All usage), Privacy Mode (off), Unify Accounts per Provider (Claude, Codex only; off). `toggled()` flips each display. `headroom::display::row_text` gives a limit row its amount and reset in the chosen format and the other format as the tooltip; countdowns use OpenUsage's two-unit format ("4h 12m", "3mo 17d"), exact times today / weekday / date; a passed reset reads "soon".
+- **Priority** (`headroom::priority::board`): sections Pinned, Running Out, Use It or Lose It, All Clear, Needs Attention, Used Up. Pins are Pinned Accounts (all their current limits). Running Out = percent used at or past the warn threshold, ranked by runway (linear projection), then least left; Used Up by soonest reset; Use It or Lose It = over 50% left of a window longer than a day resetting within 24 h, off unless its setting is on. Ties keep the user's order. Burning Fast and zero balances are not modelled yet.
+- **Unify Accounts** (`headroom::unify::cards`): a Provider's Accounts as one card; each limit once at the average percent used of the Accounts reporting it (used up only when all are), soonest reset, no pace; Reset Credits add up and `credit_owners` keeps each Account's count so Use spends the named Account's credit.
+- **Privacy Mode** (`headroom::privacy`): `applies(mode, &dyn ScreenShare)`; `redact` masks the whole name while it applies and strips every e-mail for shared cards. `SystemScreenShare` answers false on every OS for now (open question 9).
+
 ### Packaging and CI
 
 - CI: GitHub Actions builds and runs the verify command on macOS, Windows and Linux for every push and pull request.
@@ -327,6 +336,8 @@ An example-based test is written only where none of the three kinds reaches the 
 
 4. **Balance-only Providers.** OpenRouter, Amp, Ollama and similar report a balance with no span of time. The glossary has no term for it. Proposed: show it as an Account detail; the owner may add a glossary term.
 5. **Remote Proxy Hubs.** v1 accepts loopback URLs only (as herdr does). Allow HTTPS remote hubs later?
+9. **Screen-share detection.** OpenUsage reads macOS's private SkyLight flag `SLSIsScreenWatcherPresent` through `dlsym`, which needs `unsafe` (forbidden workspace-wide) or a Rune API. Windows and Linux have no general signal. Until decided, Privacy Mode never applies by itself.
+10. **Share card as PNG.** OpenUsage copies a card or the Priority tab as a picture (e-mails left out). Rune at the pinned rev (a4221e7) has no headless render-to-PNG and no clipboard-image API, so it is not built. The UI step needs one of them from Rune, or a separate rasteriser; `privacy::redact(.., hide_emails = true)` is ready for the card text.
 8. **Walking skeleton vs Design direction.** The walking skeleton's popup is an unstyled list and is not blocked by Design direction; the designed popup is.
 
 ### Sources

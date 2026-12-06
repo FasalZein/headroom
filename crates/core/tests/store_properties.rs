@@ -676,3 +676,41 @@ fn remove_deletes_its_ledger_entries_and_keeps_its_pending_spend(tc: TestCase) {
     assert_eq!(spends.len(), 1, "the pending spend was deleted");
     assert_eq!(spends[0].0.as_str(), gone);
 }
+
+// Requirement (docs/spec.md, Display preferences): a fresh store gives OpenUsage's defaults
+// (countdown, amount left, Priority tab, Privacy Mode off, nothing unified), and any saved
+// display preferences read back unchanged after a reopen.
+#[hegel::test(test_cases = 50)]
+fn display_prefs_default_then_survive_reopen(tc: TestCase) {
+    use headroom_core::display::{AmountDisplay, DefaultTab, DisplayPrefs, ResetDisplay, Unify};
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let defaults = store.display_prefs().expect("read defaults");
+    assert_eq!(defaults.reset, ResetDisplay::Countdown);
+    assert_eq!(defaults.amount, AmountDisplay::Left);
+    assert_eq!(defaults.default_tab, DefaultTab::Priority);
+    assert!(!defaults.privacy_mode);
+    assert_eq!(
+        defaults.unify,
+        Unify {
+            claude: false,
+            codex: false
+        }
+    );
+    let prefs = DisplayPrefs {
+        reset: tc.draw(gs::sampled_from(vec![ResetDisplay::Countdown, ResetDisplay::ExactTime])),
+        amount: tc.draw(gs::sampled_from(vec![AmountDisplay::Used, AmountDisplay::Left])),
+        default_tab: tc.draw(gs::sampled_from(vec![DefaultTab::Priority, DefaultTab::AllUsage])),
+        privacy_mode: tc.draw(gs::booleans()),
+        unify: Unify {
+            claude: tc.draw(gs::booleans()),
+            codex: tc.draw(gs::booleans()),
+        },
+    };
+    store.save_display_prefs(&prefs).expect("save");
+    drop(store);
+    let store = Store::open(&db.path()).expect("reopen");
+    assert_eq!(store.display_prefs().expect("read"), prefs);
+    assert_eq!(prefs.reset.toggled().toggled(), prefs.reset);
+    assert_ne!(prefs.amount.toggled(), prefs.amount);
+}

@@ -32,6 +32,18 @@ _Avoid_: Favourite, starred account, pinned provider
 A credit that a **Provider** gives an **Account**, banked or paid for, which can be spent to force an early **Window Reset**.
 _Avoid_: Boost, top-up, refill
 
+**Priority**:
+The popup tab that lists only the **Usage Windows** that need the user, in sections: Pinned, Running Out, Use It or Lose It, All Clear, Needs Attention, Used Up.
+_Avoid_: Urgent view, alerts tab
+
+**Unified Account**:
+Several **Accounts** of one **Provider** (Claude or Codex) shown as one card, when the user turns Unify Accounts on for that **Provider**. Spending a **Reset Credit** still targets one named **Account**.
+_Avoid_: Merged account, combined account
+
+**Privacy Mode**:
+A setting that hides **Account** names and e-mails while the screen is shared or recorded.
+_Avoid_: Streamer mode, incognito
+
 **Account Source**:
 Where an **Account**'s login comes from: signed in inside Headroom, detected from this machine, or read through a **Proxy Hub**.
 _Avoid_: Auth method, connector

@@ -5,6 +5,7 @@
 
 pub mod account;
 pub mod alerts;
+pub mod display;
 pub mod http;
 pub mod notify;
 pub mod provider;

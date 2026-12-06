@@ -107,6 +107,17 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE settings ADD COLUMN notify_burning_fast INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE settings ADD COLUMN notify_use_it_or_lose_it INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE settings ADD COLUMN time_format TEXT NOT NULL DEFAULT 'auto';",
+    // 13: display preferences (OpenUsage parity): reset and amount display, Default Tab, Privacy
+    // Mode, Unify Accounts per Provider. No row: the defaults.
+    "CREATE TABLE display_prefs (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        reset_display TEXT NOT NULL,
+        amount_display TEXT NOT NULL,
+        default_tab TEXT NOT NULL,
+        privacy_mode INTEGER NOT NULL,
+        unify_claude INTEGER NOT NULL,
+        unify_codex INTEGER NOT NULL
+    );",
 ];
 
 /// The schema version this build writes.
@@ -824,6 +835,61 @@ impl Store {
                 ],
             )
             .map_err(sql("save settings"))?;
+        Ok(())
+    }
+
+    /// The saved display preferences, or the defaults when none were saved.
+    pub fn display_prefs(&self) -> Result<crate::display::DisplayPrefs, StoreError> {
+        use crate::display::{AmountDisplay, DefaultTab, DisplayPrefs, ResetDisplay, Unify};
+        let row = self
+            .conn
+            .query_row(
+                "SELECT reset_display, amount_display, default_tab, privacy_mode, unify_claude, unify_codex
+                 FROM display_prefs WHERE id = 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, bool>(4)?,
+                        r.get::<_, bool>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql("read display prefs"))?;
+        let Some((reset, amount, tab, privacy_mode, claude, codex)) = row else {
+            return Ok(DisplayPrefs::default());
+        };
+        Ok(DisplayPrefs {
+            reset: ResetDisplay::from_key(&reset).ok_or_else(|| bad("display_prefs.reset_display", &reset))?,
+            amount: AmountDisplay::from_key(&amount).ok_or_else(|| bad("display_prefs.amount_display", &amount))?,
+            default_tab: DefaultTab::from_key(&tab).ok_or_else(|| bad("display_prefs.default_tab", &tab))?,
+            privacy_mode,
+            unify: Unify { claude, codex },
+        })
+    }
+
+    pub fn save_display_prefs(&self, p: &crate::display::DisplayPrefs) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO display_prefs (id, reset_display, amount_display, default_tab, privacy_mode,
+                                            unify_claude, unify_codex)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET reset_display = ?1, amount_display = ?2, default_tab = ?3,
+                   privacy_mode = ?4, unify_claude = ?5, unify_codex = ?6",
+                params![
+                    p.reset.key(),
+                    p.amount.key(),
+                    p.default_tab.key(),
+                    p.privacy_mode,
+                    p.unify.claude,
+                    p.unify.codex
+                ],
+            )
+            .map_err(sql("save display prefs"))?;
         Ok(())
     }
 
