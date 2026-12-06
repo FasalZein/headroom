@@ -3,8 +3,8 @@
 # (Cx::web_focus, tab_visits_controls) even with Full Keyboard Access off, and Space / Return press
 # the focused one. 1. Settings > General: Shift+Tab x4 from nothing focused reaches the Privacy Mode
 # switch (the order ends privacy, channel x2, Check for updates); Space turns it on (display_prefs).
-# 2. The popup (HEADROOM_OPEN_POPUP=1): Shift+Tab x3 reaches the footer's Dashboard button (the
-# order ends dashboard, settings, more); Return opens the Dashboard.
+# 2. The popup (HEADROOM_OPEN_POPUP=1): Tab reaches the Refresh button first; Return refreshes
+# (log: refresh (RefreshNow)).
 # Test-endpoints build, fake Codex server, empty HOME, temp RUNE_DIRS_ROOT. Screenshots in <out-dir>.
 #   scripts/e2e-tab-macos.sh <out-dir>
 set -euo pipefail
@@ -71,10 +71,11 @@ kill "$HR_PID"; sleep 1
 # 2. The popup.
 launch popup HEADROOM_OPEN_POPUP=1
 front; shot 4-popup
-for _ in 1 2 3; do key 48 shift; done
-shot 5-popup-dashboard-focused
+grep -q 'refresh (RefreshNow)' "$log" && fail "a manual refresh before any key"
+key 48   # Tab
+shot 5-popup-refresh-focused
 key 36   # Return
-for _ in $(seq 20); do grep -q 'Dashboard opened' "$log" && break; sleep 0.25; done
-grep -q 'Dashboard opened' "$log" || fail "Shift+Tab x3 + Return did not open the Dashboard"
-ok "popup: Tab reaches the footer's Dashboard button, Return presses it"
+for _ in $(seq 20); do grep -q 'refresh (RefreshNow)' "$log" && break; sleep 0.25; done
+grep -q 'refresh (RefreshNow)' "$log" || fail "Tab + Return did not press Refresh"
+ok "popup: Tab reaches the Refresh button, Return presses it"
 echo "e2e: tab-macos passed"
