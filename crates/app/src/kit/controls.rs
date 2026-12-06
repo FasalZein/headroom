@@ -79,37 +79,25 @@ pub enum ButtonSize {
 /// A text button: radius 6, label 12/500. Primary `pri`/`pri-ink`, default `btn` → `btn-h`,
 /// ghost transparent → `btn`.
 pub fn button(key: &str, label: &str, kind: ButtonKind, size: ButtonSize, look: Look, ink: &Ink) -> El {
-    let (h, px) = match size {
-        ButtonSize::Regular => (28.0, 12.0),
-        ButtonSize::Small => (24.0, 10.0),
-    };
-    let (rest, hover, press, fg) = match kind {
-        ButtonKind::Primary => (
-            ink.pri,
-            ink.pri.mix(ink.ink, 0.12),
-            ink.pri.mix(ink.ink, 0.24),
-            ink.pri_ink,
-        ),
-        ButtonKind::Default => (ink.btn, ink.btn_h, ink.btn_h.mix(ink.ink, 0.08), ink.ink),
-        ButtonKind::Ghost => (Color::TRANSPARENT, ink.btn, ink.btn_h, ink.ink),
-    };
-    let e = row()
-        .key(key.to_owned())
-        .h(h)
-        .px(px)
-        .radius(space::RADIUS_CONTROL)
-        .items_center()
-        .justify_center()
-        .role("button")
-        .label(label.to_owned())
-        .child(text(label.to_owned()).font(ty::BUTTON).color(fg).single_line());
-    state(e, look, rest, hover, press, ink)
+    text_button(key, None, label, kind, size, look, ink)
 }
 
 /// A text button with a leading 13 pt icon (Refresh in the Dashboard header).
 pub fn icon_text_button(
     key: &str,
     i: UiIcon,
+    label: &str,
+    kind: ButtonKind,
+    size: ButtonSize,
+    look: Look,
+    ink: &Ink,
+) -> El {
+    text_button(key, Some(i), label, kind, size, look, ink)
+}
+
+fn text_button(
+    key: &str,
+    lead: Option<UiIcon>,
     label: &str,
     kind: ButtonKind,
     size: ButtonSize,
@@ -140,7 +128,7 @@ pub fn icon_text_button(
         .justify_center()
         .role("button")
         .label(label.to_owned())
-        .child(glyph(i, 13.0, fg))
+        .children(lead.map(|i| glyph(i, 13.0, fg)))
         .child(text(label.to_owned()).font(ty::BUTTON).color(fg).single_line());
     state(e, look, rest, hover, press, ink)
 }
