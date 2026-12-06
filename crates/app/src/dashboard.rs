@@ -13,7 +13,7 @@ use headroom::kit::{self, ButtonKind, ButtonSize, Look, UiIcon};
 use headroom::limits::{self, Level};
 use headroom::metrics::{self, StatusCounts};
 use headroom_core::display::DisplayPrefs;
-use headroom_core::{AccountSource, AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
+use headroom_core::{AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
 use rune::{Align, El, ScrollSpec, Tx, col, row};
 
 use crate::view::{self, AccountView, Header, Model, Notice, SpendView, press};
@@ -76,8 +76,6 @@ pub struct Input<'a> {
     pub prefs: DisplayPrefs,
     /// Pinned Account ids (the menus' Pin / Unpin).
     pub pinned: &'a [String],
-    /// Providers with an in-app sign-in (the Account menu's Sign in again).
-    pub sign_in: &'a [ProviderId],
     /// Merged Accounts' credit owners: (merged id, each owner as its own AccountView, decorated
     /// with its spend state). The drawer shows one Reset Credit panel per owner.
     pub credit_owners: &'a [(String, Vec<AccountView>)],

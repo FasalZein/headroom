@@ -69,20 +69,16 @@ pub(super) fn attach_menu<S: 'static>(
             f(provider, a)
         });
     }
-    let source = input
-        .shown
-        .and_then(|s| s.accounts.iter().find(|a| a.id == id))
-        .map(|a| a.source);
-    let menu = interact::AccountMenu {
-        pinned,
-        relogin: match source {
-            Some(AccountSource::SignedIn) if input.sign_in.contains(&provider) => interact::Relogin::SignIn,
-            Some(AccountSource::SignedIn) => interact::Relogin::ReplaceKey,
-            _ => interact::Relogin::None,
-        },
-        removable: source == Some(AccountSource::SignedIn),
-        can_share: true,
-        merged: false,
+    // The popup's Account menu, from the same view model (one capability rule for both windows).
+    let Some(menu) = input
+        .model
+        .sections
+        .iter()
+        .flat_map(|s| &s.accounts)
+        .find(|a| a.id == id)
+        .map(|a| interact::AccountMenu { pinned, ..a.menu })
+    else {
+        return e;
     };
     with_menu::<S, _>(e, interact::account_menu(menu), move |a| f(&id_s, a))
 }
@@ -244,8 +240,21 @@ pub(super) fn account_el<S: 'static>(
         .h(34.0)
         .items_center()
         .gap(space::ITEM)
-        .child(headroom::kit::provider_badge(provider, 14.0, ink.ink))
-        .child(label(provider.name(), ty::PROVIDER, ink.ink).single_line())
+        .child({
+            // The Provider's logo and name: the Provider menu (Refresh, Manage accounts…, Unify),
+            // as on the popup's section header; the rest of the header is the Account's.
+            let f = actions.provider;
+            with_menu::<S, _>(
+                row()
+                    .key(format!("dash-acct-{k}-provider"))
+                    .gap(space::ITEM)
+                    .items_center()
+                    .child(headroom::kit::provider_badge(provider, 14.0, ink.ink))
+                    .child(label(provider.name(), ty::PROVIDER, ink.ink).single_line()),
+                interact::provider_menu(provider, &input.prefs),
+                move |a| f(provider, a),
+            )
+        })
         .child(
             label(a.label.clone(), ty::NAME, ink.ink)
                 .single_line()
@@ -487,7 +496,6 @@ mod stale_tests {
             range: Range::default(),
             prefs: DisplayPrefs::default(),
             pinned: &[],
-            sign_in: &[],
             credit_owners: &[],
             width: s.width,
         };

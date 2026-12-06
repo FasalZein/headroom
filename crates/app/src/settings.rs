@@ -172,6 +172,49 @@ pub fn open(tx: &mut Tx, tab: Tab) {
     open_with(tx, tab, false)
 }
 
+/// What an Account menu pick (popup, Dashboard) opens in Settings > Accounts on that Account's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountEdit {
+    Rename,
+    Remove,
+    ReplaceKey,
+}
+
+/// Opens Settings > Accounts at Account `id` with `edit` open: the Rename field (empty under
+/// Privacy Mode), the remove confirmation, or the Add account sheet's key field for its Provider.
+pub fn open_account(tx: &mut Tx, id: String, edit: AccountEdit) {
+    open_with(tx, Tab::Accounts, false);
+    if let Some(h) = lock(&WINDOW).as_ref() {
+        h.update(move |s, _| {
+            reload(s);
+            apply_edit(s, &id, edit);
+        });
+    }
+}
+
+/// Opens `edit` on Account `id`'s row; an unknown Account says so.
+fn apply_edit(s: &mut State, id: &str, edit: AccountEdit) {
+    let Some(r) = s.rows.iter().find(|r| r.record.id.as_str() == id) else {
+        s.message = Some("That account is no longer listed.".into());
+        return;
+    };
+    match edit {
+        AccountEdit::Rename => {
+            let label = if privacy_on() {
+                String::new()
+            } else {
+                r.record.label.clone()
+            };
+            s.editing = Some(Editing::Rename(id.to_owned(), Box::new(TextEdit::new(label))));
+        }
+        AccountEdit::Remove => s.editing = Some(Editing::Remove(id.to_owned())),
+        AccountEdit::ReplaceKey => {
+            s.sheet = true;
+            s.api_key = Some((r.record.provider, TextEdit::new("")));
+        }
+    }
+}
+
 /// The Settings window once opened: later opens show it again instead of creating another.
 static WINDOW: std::sync::Mutex<Option<rune::AppHandle<State>>> = std::sync::Mutex::new(None);
 
@@ -526,3 +569,86 @@ fn field(edit: &TextEdit, key: &str, w: f32, ink: &Ink) -> El {
 }
 
 // ---------------------------------------------------------------- Accounts
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    fn state(rows: Vec<Row>) -> State {
+        State {
+            tab: Tab::Accounts,
+            rows,
+            pinned: Vec::new(),
+            settings: Settings::default(),
+            sheet: false,
+            editing: None,
+            api_key: None,
+            hub_url: TextEdit::new(""),
+            hub_key: TextEdit::new(""),
+            hub_status: None,
+            message: None,
+            login_item: rune::LoginItemStatus::Disabled,
+            sign_in: None,
+            drag: None,
+            menu: None,
+            shortcut: rune_headless::ShortcutRecorderState::new(None),
+        }
+    }
+
+    // Requirement (review P1 dashboard/table.rs:67; upstream "An account: ... Rename, Edit Account…"):
+    // an Account menu pick opens that Account's own editor in Settings (Rename prefilled with its
+    // name, the remove confirmation, or the key field for its Provider), never another Account's,
+    // and an Account no longer listed opens nothing.
+    #[hegel::test(test_cases = 200)]
+    fn an_account_pick_opens_that_accounts_editor(tc: TestCase) {
+        let providers = [
+            headroom_core::ProviderId::OpenRouter,
+            headroom_core::ProviderId::Zai,
+            headroom_core::ProviderId::Claude,
+        ];
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        let rows: Vec<Row> = (0..n)
+            .map(|i| Row {
+                record: AccountRecord {
+                    id: AccountId::new(format!("p:{i}")),
+                    provider: providers[i % 3],
+                    source: AccountSource::SignedIn,
+                    label: format!("name{i}"),
+                    hidden: false,
+                },
+                detail: None,
+                login_broken: false,
+            })
+            .collect();
+        let k = tc.draw(gs::integers::<usize>().min_value(0).max_value(n));
+        let edit = tc.draw(gs::sampled_from(vec![
+            AccountEdit::Rename,
+            AccountEdit::Remove,
+            AccountEdit::ReplaceKey,
+        ]));
+        let mut s = state(rows);
+        let id = format!("p:{k}");
+        apply_edit(&mut s, &id, edit);
+        if k == n {
+            assert!(s.editing.is_none() && s.api_key.is_none() && !s.sheet);
+            assert!(s.message.is_some());
+            return;
+        }
+        match edit {
+            AccountEdit::Rename => match &s.editing {
+                Some(Editing::Rename(e, field)) => {
+                    assert_eq!(e, &id);
+                    assert_eq!(field.text, format!("name{k}"));
+                }
+                _ => panic!("no rename editor"),
+            },
+            AccountEdit::Remove => assert!(matches!(&s.editing, Some(Editing::Remove(e)) if *e == id)),
+            AccountEdit::ReplaceKey => {
+                assert!(s.sheet);
+                assert_eq!(s.api_key.as_ref().map(|(p, _)| *p), Some(providers[k % 3]));
+            }
+        }
+    }
+}

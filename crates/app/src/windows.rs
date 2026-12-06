@@ -122,59 +122,27 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, _) = appearance(cx.system_dark());
     hairline::focus_ring(cx, &hairline::Ink::of(dark));
     let prefs = *lock(&PREFS);
-    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
-    // Privacy Mode and Unify Accounts apply before the model, so every part of the window agrees.
+    // The popup's model and presentation (Privacy Mode, hidden limits, Unify Accounts, decorated
+    // spend panels, each merged card's credit owners), so every part of the window agrees.
     let listed = s
         .snapshot
         .as_ref()
         .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
-    let shown = listed.as_ref().map(|snap| presented(s, snap, &prefs));
-    let (pinned, limit_prefs) = shown.as_ref().map_or_else(
-        || (pinned, lock(&LIMIT_PREFS).clone()),
-        |p| (p.pinned.clone(), p.limit_prefs.clone()),
+    let (model, presented) = presented_model(s, listed.as_ref());
+    let pinned = presented.as_ref().map_or_else(
+        || s.pinned.iter().map(|p| p.as_str().to_owned()).collect(),
+        |p| p.pinned.clone(),
     );
-    let listed = shown.as_ref().map(|p| p.visible.clone());
-    let shown = shown.map(|p| p.shown);
-    let mut model = model_of(s, shown.as_ref(), &pinned, &limit_prefs);
-    // The drawer shows the same Reset Credit panel as the popup (one stored spend per Account).
-    reset_spend::decorate(&mut model);
-    // A merged row's credits: one panel per owning Account, under that Account's id, so Use
-    // spends the owner's credit (unify credit_owners) with the popup's spend state and rules.
-    let owners = listed
-        .as_ref()
-        .map(|snap| dashboard::credit_owners(snap, &prefs, now()))
-        .unwrap_or_default();
-    let mut proxies: Vec<(String, Vec<view::AccountView>)> = Vec::new();
-    for (merged, list) in owners {
-        let Some((provider, base)) = model
-            .sections
-            .iter()
-            .flat_map(|sec| sec.accounts.iter().map(move |a| (sec.provider, a)))
-            .find(|(_, a)| a.id == merged)
-        else {
-            continue;
-        };
-        let accounts = list
-            .iter()
-            .map(|(id, n)| {
-                let label = listed
-                    .as_ref()
-                    .and_then(|snap| snap.accounts.iter().find(|a| &a.id == id))
-                    .map_or_else(String::new, |a| headroom::interact::shown_name(&a.label, &prefs));
-                view::AccountView {
-                    id: id.clone(),
-                    label,
-                    reset_credits: Some(*n),
-                    spend: None,
-                    ..base.clone()
-                }
-            })
-            .collect();
-        let mut part = model.clone();
-        part.sections = vec![view::Section { provider, accounts }];
-        reset_spend::decorate(&mut part);
-        proxies.push((merged, part.sections.remove(0).accounts));
-    }
+    let shown = presented.map(|p| p.shown);
+    // A merged row's drawer: one Reset Credit panel per owning Account, under its own id, so Use
+    // spends the owner's credit with the popup's spend state and rules.
+    let proxies: Vec<(String, Vec<view::AccountView>)> = model
+        .sections
+        .iter()
+        .flat_map(|sec| &sec.accounts)
+        .filter(|a| !a.owners.is_empty())
+        .map(|a| (a.id.clone(), a.owners.clone()))
+        .collect();
     let input = dashboard::Input {
         model: &model,
         shown: shown.as_ref(),
@@ -189,7 +157,6 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         range: s.dash_range,
         prefs,
         pinned: &pinned,
-        sign_in: &SIGN_IN,
         credit_owners: &proxies,
         width: cx.window_size().0,
     };
@@ -275,8 +242,14 @@ pub(super) static DASHBOARD: Mutex<Option<rune::WindowHandle>> = Mutex::new(None
 /// The popup's model: Unify Accounts merged (`dashboard::displayed`, as the Dashboard), each unified
 /// card's credits per owning Account, and every spend panel decorated (owners under their own ids).
 pub(super) fn popup_model(s: &Popup, listed: Option<&Snapshot>) -> view::Model {
+    presented_model(s, listed).0
+}
+
+/// The popup's model (the Dashboard draws the same one) and what it presents of `listed`.
+pub(super) fn presented_model(s: &Popup, listed: Option<&Snapshot>) -> (view::Model, Option<Presented>) {
     let prefs = *lock(&PREFS);
-    let mut model = match listed.map(|snap| presented(s, snap, &prefs)) {
+    let presented = listed.map(|snap| presented(s, snap, &prefs));
+    let mut model = match &presented {
         Some(p) => {
             let mut model = model_of(s, Some(&p.shown), &p.pinned, &p.limit_prefs);
             view::attach_owners(&mut model, &p.visible, &prefs, now());
@@ -295,7 +268,7 @@ pub(super) fn popup_model(s: &Popup, listed: Option<&Snapshot>) -> view::Model {
             a.owners = part.sections.remove(0).accounts;
         }
     }
-    model
+    (model, presented)
 }
 
 /// What the popup, the Dashboard and a share card present of the listed Snapshot (hidden Accounts
@@ -472,8 +445,9 @@ pub(crate) fn flip_display(t: headroom::interact::Toggle) {
     }
 }
 
-/// An account header menu pick (popup; the Dashboard can reuse it). Rename, Sign in again,
-/// Replace key and Remove (with its confirm) open Settings > Accounts, where those editors live.
+/// An account header menu pick (popup and Dashboard). Rename, Replace key and Remove (with its
+/// confirm) open Settings > Accounts on that Account's row with the editor open; Sign in again
+/// starts the Provider's sign-in at once.
 pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction) {
     use headroom::interact::AccountAction as A;
     // No Account id in the log: a legacy id can be derived from the login e-mail.
@@ -491,7 +465,13 @@ pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction
                 None => eprintln!("headroom: hide {id}: no state store"),
             }
         }
-        A::Rename | A::SignInAgain | A::ReplaceKey | A::Remove => open_settings(),
+        A::Rename => open_account_edit(id, settings::AccountEdit::Rename),
+        A::Remove => open_account_edit(id, settings::AccountEdit::Remove),
+        A::ReplaceKey => open_account_edit(id, settings::AccountEdit::ReplaceKey),
+        A::SignInAgain => match id.split_once(':').and_then(|(key, _)| ProviderId::from_key(key)) {
+            Some(p) => sign_in(p),
+            None => eprintln!("headroom: account menu: sign in again: no Provider in the Account id"),
+        },
         A::ShareScreenshot => share_account(id),
     }
 }
@@ -842,6 +822,12 @@ pub(super) fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: 
 /// Opens the Settings window (tray menu Settings…, the popup's Settings button).
 pub(super) fn open_settings() {
     ctx().app.update(|_, tx| settings::open(tx, settings::Tab::Accounts));
+}
+
+/// Opens Settings > Accounts at Account `id` with `edit` open (account menu).
+fn open_account_edit(id: &str, edit: settings::AccountEdit) {
+    let id = id.to_owned();
+    ctx().app.update(move |_, tx| settings::open_account(tx, id, edit));
 }
 
 /// Opens Settings with the Add account sheet (the no-accounts state's button).
