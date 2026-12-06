@@ -241,7 +241,8 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 ### Reset Credits
 
 - Claude and Codex only in v1. The popup shows available Reset Credits per Account; spending one always opens a confirm dialog naming the Account, the Usage Window or kind, and the Reset Credit (ADR 0003).
-- The spend lifecycle (armed, confirmed, spending, done, refused, failed) is one explicit state type. Each spend carries an idempotency key that is stored before the request and reused on retry (Claude request_id, Codex redeem_request_id), so a retry cannot spend twice. After a spend, the Account is read again.
+- Expanding an Account lists its Reset Credits one row each, soonest-ending first, at most 100 rows (a count the Provider reports above that still shows as the count); a listing read answers only the expansion that started it.
+- The spend lifecycle (listing, armed, confirmed, spending, settling, done, refused, failed) is one explicit state type. Each spend carries an idempotency key that is stored before the request and reused on retry (Claude request_id, Codex redeem_request_id), so a retry cannot spend twice. After a spend, the Account is read again.
 
 ### Usage Feed
 

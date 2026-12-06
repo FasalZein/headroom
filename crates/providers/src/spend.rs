@@ -169,7 +169,11 @@ pub mod claude {
         fits.first().map(|g| g.id.clone())
     }
 
-    /// One Offer per Reset Credit the Account can spend now: each reset left on a grant that is
+    /// At most this many credit rows are listed (docs/spec.md, Reset Credits): a malformed or
+    /// hostile `resets_left` cannot make the app materialize an unbounded list.
+    pub const MAX_CREDIT_ROWS: usize = 100;
+
+    /// One Offer per Reset Credit the Account can spend now, at most [`MAX_CREDIT_ROWS`]: each reset left on a grant that is
     /// usable now, not paused and not ended (a grant with 2 resets left gives 2 rows with its id;
     /// the spend request names the grant). Ordered by end, then herdr's kind order. `count` is the
     /// kind's count (resets left on all its live grants, herdr resetKinds).
@@ -201,9 +205,10 @@ pub mod claude {
                         count,
                         ends_at: Some(g.ends),
                     },
-                    rows,
+                    rows.min(MAX_CREDIT_ROWS),
                 )
             })
+            .take(MAX_CREDIT_ROWS)
             .collect()
     }
 

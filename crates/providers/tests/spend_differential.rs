@@ -235,3 +235,26 @@ fn codex_lists_one_row_per_credit() {
         ]
     );
 }
+
+// Requirement (review chunk B P1, providers/src/spend.rs:195): one grant's resets_left never turns
+// into an unbounded list. At most 100 credit rows are listed (docs/spec.md, Reset Credits), the
+// soonest-ending first; the count still reports what the Provider said.
+#[test]
+fn claude_credit_rows_are_bounded() {
+    let usage = |left: f64| {
+        serde_json::json!({ "cedar_ember": {
+            "eligible": true,
+            "grants": [
+                {"id": "gsess", "type": "session", "resets_left": left, "ends_at": 200, "usable_now": true},
+                {"id": "gweek", "type": "weekly", "resets_left": 1, "ends_at": 300, "usable_now": true}
+            ]
+        }})
+    };
+    let rows = spend::claude::credits(&usage(150.0), "org", UnixTime(100));
+    assert_eq!(rows.len(), 100);
+    assert!(rows.iter().all(|o| o.credit == "gsess" && o.count == 150));
+    // A malformed huge count lists the same 100 rows without materializing the rest.
+    let rows = spend::claude::credits(&usage(1e300), "org", UnixTime(100));
+    assert_eq!(rows.len(), 100);
+    assert!(rows.iter().all(|o| o.credit == "gsess" && o.count == u32::MAX));
+}
