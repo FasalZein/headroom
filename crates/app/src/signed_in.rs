@@ -141,7 +141,8 @@ impl HttpTransport for Watch<'_> {
 }
 
 /// Why a token refresh failed, as a read outcome: no answer or a 5xx is a network failure (read
-/// again on the next round), 429 backs off, anything else (400 invalid_grant, 401, 403, a 2xx the
+/// again on the next round), 429 backs off, a 2xx that is not a refusal is an unexpected response
+/// (the answer could not be parsed), anything else (400 invalid_grant, 401, 403, a 2xx the
 /// Provider refuses, no request at all) is a broken login.
 pub fn refresh_failure(
     provider: ProviderId,
@@ -163,11 +164,26 @@ pub fn refresh_failure(
             url: String::new(),
             reason: format!("token refresh: {reason}"),
         },
+        Some(Ok(r)) if (200..=299).contains(&r.status) && !refused(&r.body) => ProviderError::UnexpectedResponse {
+            provider,
+            url: String::new(),
+            reason: format!("token refresh: {reason}"),
+        },
         _ => ProviderError::LoginBroken {
             provider,
             reason: format!("{reason}; {}", relogin(provider)),
         },
     }
+}
+
+/// Whether a 2xx token answer refuses the refresh: Cursor's `shouldLogout: true` or an OAuth
+/// `error` field. Any other 2xx that failed is an answer Headroom could not parse.
+fn refused(body: &[u8]) -> bool {
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    doc.get("shouldLogout").and_then(serde_json::Value::as_bool) == Some(true)
+        || doc.get("error").is_some_and(|e| !e.is_null())
 }
 
 /// One read: the current token record (refreshed first when it expires), then the usage read.

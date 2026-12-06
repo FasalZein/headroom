@@ -5,6 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
+# Every end-to-end script launches the app through scripts/e2e-env.sh `isolated` (no owner logins).
+for f in scripts/e2e-*.sh; do
+  [ "$f" = scripts/e2e-env.sh ] && continue
+  if ! grep -q '^source "$(dirname "$0")/e2e-env.sh"$' "$f" || ! grep -q 'isolated "' "$f"; then
+    echo "verify: $f does not launch the app through scripts/e2e-env.sh isolated" >&2
+    exit 1
+  fi
+done
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 # ADR 0004: core must not depend on the Usage Feed crate (any edge kind).

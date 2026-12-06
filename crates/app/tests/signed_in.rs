@@ -345,3 +345,33 @@ fn signed_in_amp_account_refreshes_then_reads() {
     assert_eq!(stored.refresh_token, Some(Secret::new("rt-2")));
     assert_eq!(stored.expires_at, Some(UnixTime(NOW.0 + 300)));
 }
+
+// Requirement (#6 report): a 2xx token answer Headroom cannot parse is an unexpected response
+// (the endpoint changed; the login may be fine), while a 2xx that refuses the refresh (Cursor's
+// shouldLogout, an OAuth error body) and a 400 stay a broken login.
+#[test]
+fn unparsable_2xx_refresh_answer_is_unexpected_response_not_login_broken() {
+    use headroom::signed_in::refresh_failure;
+    let failure = |status: u16, body: &str| {
+        refresh_failure(
+            ProviderId::Claude,
+            Some(&Ok(HttpResponse::json(status, body))),
+            "POST token: parse failed".into(),
+        )
+    };
+    for body in ["<html>maintenance</html>", "{}", r#"{"access_token": 5}"#] {
+        assert!(
+            matches!(failure(200, body), ProviderError::UnexpectedResponse { .. }),
+            "{body}: {:?}",
+            failure(200, body)
+        );
+    }
+    for body in [r#"{"shouldLogout": true}"#, r#"{"error": "invalid_grant"}"#] {
+        assert!(
+            matches!(failure(200, body), ProviderError::LoginBroken { .. }),
+            "{body}: {:?}",
+            failure(200, body)
+        );
+    }
+    assert!(matches!(failure(400, "{}"), ProviderError::LoginBroken { .. }));
+}

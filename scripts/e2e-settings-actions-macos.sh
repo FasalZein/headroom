@@ -10,6 +10,8 @@
 # Needs Accessibility and Screen Recording for the terminal.
 #   scripts/e2e-settings-actions-macos.sh <out-dir>
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-settings-actions-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -39,8 +41,7 @@ q() { sqlite3 "$db" "$1"; }
 fail() { echo "e2e: FAIL $*"; tail -20 "$tmp/app.log"; exit 1; }
 ok() { echo "e2e: ok $*"; }
 start() {
-  env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-    HOME="$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$cport" \
+  isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$cport" \
     HEADROOM_OPENROUTER_BASE_URL="http://127.0.0.1:$oport" HEADROOM_TEST_SETTINGS=accounts \
     RUNE_CREDENTIALS=memory RUNE_LOGIN_ITEM=memory RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" \
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &

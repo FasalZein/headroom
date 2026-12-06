@@ -12,6 +12,8 @@
 # addressed by pid. HOME is an empty directory and RUNE_DIRS_ROOT a temp dir, so no real login or
 # app data is touched. The token in the fake login is not a real token.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-popup-macos.sh <out-dir> [state ...]}
 shift
 states=("$@")
@@ -44,7 +46,7 @@ pids+=($!)
 app=
 start() { # <mode> <codex-home> [server-url]
   local root="${ROOT:-$tmp/root-$RANDOM}"
-  HOME="$tmp/home" CODEX_HOME="$2" HEADROOM_CODEX_BASE_URL="${3:-http://127.0.0.1:$port}" HEADROOM_APPEARANCE="$1" \
+  isolated "$tmp/home" CODEX_HOME="$2" HEADROOM_CODEX_BASE_URL="${3:-http://127.0.0.1:$port}" HEADROOM_APPEARANCE="$1" \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")

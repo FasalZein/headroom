@@ -12,6 +12,8 @@
 # a changed response shape, then 200). Takes about 12 minutes. Needs Accessibility and Screen
 # Recording permission for the terminal. Tokens in the fake logins are not real tokens.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-scheduler-macos.sh <out-dir>}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -46,7 +48,7 @@ EOF
   python3 scripts/fake-codex-server.py "$2" "$d" &
   pids+=($!)
   # A first run without a login creates the state store; then the settings row is written.
-  CODEX_HOME=$d/none RUNE_PERF_WARN=0 RUNE_DIRS_ROOT=$d/root "$bin" >"$d/create.log" 2>&1 &
+  isolated "$d/home" CODEX_HOME="$d/none" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$d/root" "$bin" >"$d/create.log" 2>&1 &
   local p=$!
   sleep 3
   kill "$p"
@@ -60,7 +62,7 @@ EOF
 # launch <name> <port>: starts the app; its pid goes to $tmp/<name>/pid.
 launch() {
   local d=$tmp/$1
-  CODEX_HOME=$d/codex HEADROOM_CODEX_BASE_URL=http://127.0.0.1:$2 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT=$d/root \
+  isolated "$d/home" CODEX_HOME="$d/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$2" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$d/root" \
     "$bin" >"$d/app.log" 2>&1 &
   echo $! >"$d/pid"
   pids+=($!)

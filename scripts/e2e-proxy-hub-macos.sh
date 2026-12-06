@@ -10,6 +10,8 @@
 # States: proxy-hub-connected.png, proxy-hub-key-refused.png; copies the Usage Feed after each
 # state and the fake hub's request log. Needs Accessibility and Screen Recording permission.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-proxy-hub-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -28,8 +30,7 @@ sleep 1
 # An empty HOME and config dirs keep the owner's own logins out, so no Detected Account is read
 # (Cursor's endpoint points nowhere in case its Keychain item exists). The Claude, Codex and Grok
 # endpoints stay the real URLs: the hub relays them, and the fake hub answers by that URL.
-env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-  HOME="$tmp/empty" CODEX_HOME="$tmp/empty" GROK_HOME="$tmp/empty" CLAUDE_CONFIG_DIR="$tmp/empty" \
+isolated "$tmp/empty" CODEX_HOME="$tmp/empty" GROK_HOME="$tmp/empty" CLAUDE_CONFIG_DIR="$tmp/empty" \
   HEADROOM_CURSOR_BASE_URL=http://127.0.0.1:9 \
   HEADROOM_TEST_PROXY_HUB_URL=http://127.0.0.1:8327 HEADROOM_TEST_PROXY_HUB_KEY=e2e-management-key \
   RUNE_CREDENTIALS=memory RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >"$tmp/app.log" 2>&1 &

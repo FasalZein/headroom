@@ -5,6 +5,8 @@
 # real login, keychain item or login item is touched. The app is addressed by pid.
 # Usage: scripts/e2e-settings-macos.sh <out-dir> [page ...]   (pages: accounts alerts general add)
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?out dir}; shift
 pages=("${@:-accounts alerts general add}")
 [ $# -gt 0 ] || pages=(accounts alerts general add)
@@ -24,7 +26,7 @@ seed() {
     INSERT OR REPLACE INTO renewal_dates (account_id, date, recurrence) VALUES ('claude:work@example.com','2026-12-19','monthly');"
 }
 run() { # appearance page
-  HOME="$tmp/home" HEADROOM_APPEARANCE="$1" HEADROOM_TEST_SETTINGS="$2" RUNE_CREDENTIALS=memory RUNE_LOGIN_ITEM=memory \
+  isolated "$tmp/home" HEADROOM_APPEARANCE="$1" HEADROOM_TEST_SETTINGS="$2" \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   id=""
@@ -36,7 +38,7 @@ run() { # appearance page
   kill $app; wait $app 2>/dev/null || true
 }
 # First launch creates the store.
-HOME="$tmp/home" RUNE_CREDENTIALS=memory RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
+isolated "$tmp/home" RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
 first=$!; sleep 3; kill $first; wait $first 2>/dev/null || true
 seed
 for page in "${pages[@]}"; do

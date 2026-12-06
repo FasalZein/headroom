@@ -56,7 +56,8 @@ ubuntu-latest for every push and pull request.
   missing refresh_token keeps the old one), Amp `AmpProvider::refresh` (form POST to WorkOS
   authapi.ampcode.com/user_management/authenticate, grant_type refresh_token + the CLI client id; not run live).
   `signed_in::refresh_failure`: a refresh with no answer or a 5xx is `Network` (read again next round), 429 backs off,
-  anything else (400 invalid_grant, 401/403, a refused 2xx) is a broken login.
+  a 2xx that fails to parse is `UnexpectedResponse`, anything else (400 invalid_grant, 401/403, a refused 2xx:
+  `shouldLogout: true` or an `error` field) is a broken login.
 - Codex in-app sign-in (ticket #12, tray menu "Add account: Codex"): `providers/src/codex_sign_in.rs` + `app/src/codex_signed_in.rs`.
   Client `app_EMoamEEZ73f0CkXaXp7hrann`, redirect `http://localhost:1455/auth/callback` (fixed port: OpenAI accepts no
   other), token endpoint form-encoded. Port 1455 taken (a running Codex CLI login) → OpenAI's device flow, which is not
@@ -75,7 +76,8 @@ ubuntu-latest for every push and pull request.
   /v0/management/api-call; relays only bearer `$TOKEN$`, refuses a real token or a cookie), `round` (reads each
   enabled hub Account through `refresh::read_account`, the same lifecycle as Detected Accounts), `merge` (same id or
   same Provider + e-mail label: signed in > hub > detected), `connect` (the settings API: lists once, then key →
-  keychain entry `proxy_hub`, URL → table `proxy_hub` (migration 4), Accounts → `accounts`). Hub Account id
+  keychain entry `proxy_hub`, URL → table `proxy_hub` (migration 4), Accounts → `accounts`; `connect_then` + `save`
+  let the Settings window run the hub request and keychain write on a worker and take the store lock only to save). Hub Account id
   `<provider>:<chatgpt_account_id | email | proxy-hub/<auth_index>>`. A refused management key turns every known hub
   Account into login broken. `AccountStatus::Disabled` (feed status `disabled`) is a disabled auth file.
   App: `crates/app/src/hub.rs` `reads` is the round's last source (`round`'s `more`); its merge runs under the
@@ -113,7 +115,12 @@ ubuntu-latest for every push and pull request.
 - App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings (`tray_mode`, `pinned`); `settings_changed()` rebuilds them and applies the refresh
-  interval at once when the Settings window saves (no restart). With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
+  interval at once when the Settings window saves (no restart); `publish` runs `sync_trays` too (on the UI thread:
+  `Tray::new` needs it), so an Account added, removed or hidden changes the Pinned providers items without a
+  restart (Pinned::FirstAdded skips a Provider whose Accounts are all hidden). After each publish the tray titles
+  are redrawn again 1 s after the next Window Reset (`refresh::next_reset_after`, `Popup.title_due`, a poll wake),
+  as the tightest window changes then with no new read. `scripts/e2e-tray-items-macos.sh <out-dir>` checks both
+  (log lines `tray items …` / `tray <target> title …`; menu-bar screenshots can catch another run's item). With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
 - Notifications: core `notify` (one fn per rule; `Notifier::observe` → `Alert`s with a `LedgerKey`; `notify_each`
   marks each in the store's notification ledger and posts it before marking the next), app `notices.rs` (rune-notify
   post after every published read; a click opens the popup with that Account first). At launch the Notifier is rebuilt
@@ -342,6 +349,12 @@ ubuntu-latest for every push and pull request.
   POST api.devin.ai/auth/cli/token `{code, code_verifier}` → `{token}`, stored as `devin-session-token$<token>`
   with no expiry or refresh, Account `devin:<email>[/<teamId>]`. `oauth::Loopback` is the shared redirect listener.
   test-endpoints: `HEADROOM_DEVIN_BASE_URL` (usage server), `HEADROOM_DEVIN_TOKEN_URL`.
+- e2e scripts launch the app through `isolated <empty-home> [NAME=value…] <cmd>` from `scripts/e2e-env.sh` (sourced
+  by every `scripts/e2e-*.sh`; verify.sh fails a script that does not): empty HOME (which also drops the macOS login
+  keychain from `security`'s search list), CLAUDE_CONFIG_DIR/CODEX_HOME/GROK_HOME inside it, login variables unset,
+  RUNE_CREDENTIALS=memory, RUNE_LOGIN_ITEM=memory, RUNE_DIRS_ROOT required. It execs: use it with `&` or in a
+  subshell. The OpenCode live state runs only with HEADROOM_E2E_LIVE=1; the Copilot script no longer sees the
+  owner's gh login (its live state needs the sign-in wait).
 - e2e scripts: other workers' headroom e2e runs may be up at the same time; address the app through System Events by
   pid (`first process whose unix id is $app`), not by the name "headroom" (that clicked another run's tray item).
 - Provider facts (checked live 2026-12-05 for OpenRouter; Ollama and Z.ai from OpenUsage v0.8 98d8243 + their 401 answers):

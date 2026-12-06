@@ -12,6 +12,8 @@
 # Rune exposes no Accessibility tree to System Events at the pinned rev. HOME is
 # an empty directory and RUNE_DIRS_ROOT a temp dir; the token in the fake login is not a real token.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-reset-credit-macos.sh <out-dir>}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -45,7 +47,7 @@ pids+=($!)
 
 app=
 start() { # <mode>
-  HOME="$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
+  isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
     HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="${ROOT:-$tmp/root-$RANDOM}" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")
@@ -176,7 +178,7 @@ python3 scripts/fake-claude-server.py "$cport" "$tmp/csrv" &
 pids+=($!)
 for mode in light dark; do
   export ROOT="$tmp/root-claude-$mode"
-  HOME="$tmp/home" CODEX_HOME="$tmp/nocodex" CLAUDE_CONFIG_DIR="$tmp/claude" HEADROOM_CLAUDE_BASE_URL="http://127.0.0.1:$cport" \
+  isolated "$tmp/home" CODEX_HOME="$tmp/nocodex" CLAUDE_CONFIG_DIR="$tmp/claude" HEADROOM_CLAUDE_BASE_URL="http://127.0.0.1:$cport" \
     HEADROOM_APPEARANCE="$mode" HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$ROOT" \
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!; pids+=("$app"); sleep 3

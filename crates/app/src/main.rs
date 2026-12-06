@@ -71,6 +71,9 @@ struct Popup {
     next_due: Option<Instant>,
     /// The refresh interval from settings.
     interval: Duration,
+    /// The next Window Reset among the shown readings: the poll redraws the tray titles then, as the
+    /// tightest window can change without a new reading (core `refresh::next_reset_after`).
+    title_due: Option<Instant>,
     /// Each Account's last successful reading, shown dimmed while its reads fail.
     last_ok: Vec<view::LastOk>,
     /// The Account a clicked notification is about: listed first in its Provider.
@@ -146,6 +149,7 @@ fn init() -> Popup {
         retry_at: Vec::new(),
         next_due: None,
         interval,
+        title_due: None,
         focus: None,
         popup_focus: PopupFocus::Opened,
         broken_since: Vec::new(),
@@ -172,6 +176,13 @@ fn poll(s: &mut Popup, _: f64, tx: &mut Tx) -> bool {
         }
     }
     let now = Instant::now();
+    if s.title_due.is_some_and(|at| now >= at) {
+        let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
+        s.title_due = shown.as_ref().and_then(set_tray_titles);
+    }
+    if let Some(at) = s.title_due {
+        tx.wake_after(at.saturating_duration_since(now));
+    }
     let due = match s.next_due {
         None => true,
         Some(at) => now >= at,
@@ -889,12 +900,14 @@ fn publish(built: Built) {
         (at(&|id| engine.retry_at(id)), at(&|id| engine.login_broken_since(id)))
     };
     let shown = view::without_hidden(&snapshot, &hidden);
-    for (target, tray) in lock(&c.trays).iter() {
-        let title = tray_title(*target, &shown, now());
-        eprintln!("headroom: tray {target:?} title {title}");
-        tray.set_title(title);
-    }
-    c.app.update(move |s, _| {
+    c.app.update(move |s, tx| {
+        // An Account added, removed or hidden can change the Pinned providers items: rebuild
+        // them here (Tray::new needs the UI thread), then draw their titles.
+        sync_trays();
+        s.title_due = set_tray_titles(&shown);
+        if let Some(at) = s.title_due {
+            tx.wake_after(at.saturating_duration_since(Instant::now()));
+        }
         view::remember_ok(&mut s.last_ok, &snapshot);
         s.snapshot = Some(snapshot);
         s.reading = s.reading.saturating_sub(1);
@@ -906,6 +919,20 @@ fn publish(built: Built) {
         s.history = history;
     });
     settings::refresh(None);
+}
+
+/// Sets every tray item's title from `shown` (the Snapshot without hidden Accounts) and returns
+/// when to draw them again: one second after the next Window Reset, when the tightest window can
+/// change with no new reading.
+fn set_tray_titles(shown: &Snapshot) -> Option<Instant> {
+    let at = now();
+    for (target, tray) in lock(&ctx().trays).iter() {
+        let title = tray_title(*target, shown, at);
+        eprintln!("headroom: tray {target:?} title {title}");
+        tray.set_title(title);
+    }
+    refresh::next_reset_after(&shown.accounts, at)
+        .map(|reset| Instant::now() + Duration::from_secs(u64::try_from(reset.0 - at.0).unwrap_or(0) + 1))
 }
 
 /// The tray text for one item: the tightest Usage Window's percent used among the shown Accounts
@@ -1267,12 +1294,22 @@ fn tray_targets(settings: &headroom_core::Settings, store: Option<&Store>) -> Ve
             let pinned: Vec<ProviderId> = match &settings.pinned {
                 Pinned::Chosen(p) => p.providers().to_vec(),
                 Pinned::FirstAdded => {
+                    // A Provider whose Accounts are all hidden has nothing to show in the tray.
                     let added = store
                         .map(|s| {
-                            s.providers_in_added_order().unwrap_or_else(|e| {
+                            let shown: Vec<ProviderId> = s
+                                .accounts()
+                                .map(|a| a.into_iter().filter(|a| !a.hidden).map(|a| a.provider).collect())
+                                .unwrap_or_else(|e| {
+                                    eprintln!("headroom: {e}");
+                                    Vec::new()
+                                });
+                            let mut added = s.providers_in_added_order().unwrap_or_else(|e| {
                                 eprintln!("headroom: {e}");
                                 Vec::new()
-                            })
+                            });
+                            added.retain(|p| shown.contains(p));
+                            added
                         })
                         .unwrap_or_default();
                     // No Account yet: one meter item, empty (docs/design.md, Tray).
@@ -1377,13 +1414,29 @@ fn settings_changed() {
             tx.wake_after(interval);
         }
     });
-    let targets = tray_targets(&settings, lock(&c.store).as_ref());
+    // Tray::new needs the UI thread; settings changes can come from a worker (Proxy Hub connect).
+    c.app.update(|_, _| sync_trays());
+    start_round(Trigger::RefreshNow);
+}
+
+/// Rebuilds the tray items when the settings or the stored Accounts call for other ones (tray
+/// mode, pinned Providers, an Account added, removed or hidden). Runs on the UI thread.
+fn sync_trays() {
+    let c = ctx();
+    let targets = {
+        let store = lock(&c.store);
+        let settings = match store.as_ref().map(Store::settings) {
+            Some(Ok(s)) => s,
+            Some(Err(e)) => return eprintln!("headroom: {e}"),
+            None => return,
+        };
+        tray_targets(&settings, store.as_ref())
+    };
     let shown: Vec<TrayTarget> = lock(&c.trays).iter().map(|(t, _)| *t).collect();
     if shown != targets {
-        eprintln!("headroom: tray mode {:?}, items {targets:?}", settings.tray_mode);
+        eprintln!("headroom: tray items {targets:?}");
         build_trays(targets);
     }
-    start_round(Trigger::RefreshNow);
 }
 
 /// Settings → Add account → an API-key Provider: reads usage once with the key, then keeps it in
@@ -1469,5 +1522,51 @@ mod tests {
             tray_targets(&headroom_core::Settings::default(), None),
             vec![TrayTarget::Tightest]
         );
+    }
+
+    // Requirement (#6 report, docs/design.md Tray): in the default Pinned providers mode the items
+    // follow the stored Accounts: the first 2 Providers added, leaving out a Provider whose Accounts
+    // are all hidden (a hidden Account leaves the tray).
+    #[test]
+    fn first_added_tray_items_follow_added_and_hidden_accounts() {
+        let dir = std::env::temp_dir().join(format!("headroom-tray-targets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("state.sqlite3")).unwrap();
+        let settings = headroom_core::Settings::default();
+        let add = |id: &str, provider| {
+            store
+                .add_account_if_new(&AccountRecord {
+                    id: AccountId::new(id),
+                    provider,
+                    source: AccountSource::Detected,
+                    label: id.into(),
+                    hidden: false,
+                })
+                .unwrap()
+        };
+        add("claude:a", ProviderId::Claude);
+        assert_eq!(
+            tray_targets(&settings, Some(&store)),
+            vec![TrayTarget::Provider(ProviderId::Claude)]
+        );
+        add("codex:b", ProviderId::Codex);
+        add("grok:c", ProviderId::Grok);
+        assert_eq!(
+            tray_targets(&settings, Some(&store)),
+            vec![
+                TrayTarget::Provider(ProviderId::Claude),
+                TrayTarget::Provider(ProviderId::Codex)
+            ]
+        );
+        store.set_hidden(&AccountId::new("claude:a"), true).unwrap();
+        assert_eq!(
+            tray_targets(&settings, Some(&store)),
+            vec![
+                TrayTarget::Provider(ProviderId::Codex),
+                TrayTarget::Provider(ProviderId::Grok)
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -12,6 +12,8 @@
 # sign-in writes the token to the real keychain under io.github.fasalzein.headroom/copilot:<host>/<login>.
 # Needs Accessibility and Screen Recording permission for the terminal.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-copilot-macos.sh <out-dir> [sign-in-wait-seconds]}
 wait_sign_in=${2:-0}
 mkdir -p "$out"
@@ -23,7 +25,7 @@ cleanup() { [ -n "$app" ] && kill "$app" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 mkdir -p "$tmp/codex"
 
-CODEX_HOME="$tmp/codex" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >"$out/app.log" 2>&1 &
+isolated "$tmp/home" CODEX_HOME="$tmp/codex" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >"$out/app.log" 2>&1 &
 app=$!
 sleep 6
 # Address this run's process by pid: other Headroom builds may be running.

@@ -14,6 +14,8 @@
 #
 # Writes <out-dir>/feed-ok.json and <out-dir>/feed-failed.json. The fake token is not real.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-feed-stored-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -49,7 +51,7 @@ field() {
 }
 dead=http://127.0.0.1:9
 launch() {
-  HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:$port \
+  isolated "$tmp/home" CLAUDE_CONFIG_DIR="$tmp/claude" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:$port \
     HEADROOM_CLAUDE_BASE_URL=$dead HEADROOM_CURSOR_BASE_URL=$dead HEADROOM_OPENROUTER_BASE_URL=$dead \
     HEADROOM_GROK_BILLING_URL=$dead HEADROOM_OPENCODE_BASE_URL=$dead HEADROOM_DEVIN_BASE_URL=$dead RUNE_PERF_WARN=0 \
     RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &

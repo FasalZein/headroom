@@ -9,6 +9,8 @@
 # Writes <out-dir>/popup.png, <out-dir>/usage-feed.json and <out-dir>/reader.txt. Needs
 # Accessibility and Screen Recording permission for the terminal. The fake token is not real.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-feed-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -61,7 +63,7 @@ EOF
 python3 "$tmp/reader.py" "$feed" "$tmp/stop" >"$out/reader.txt" 2>&1 &
 reader=$!
 
-CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8765 RUNE_PERF_WARN=0 \
+isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8765 RUNE_PERF_WARN=0 \
   RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >"$tmp/app.log" 2>&1 &
 app=$!
 pids+=("$app")

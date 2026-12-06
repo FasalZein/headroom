@@ -466,6 +466,23 @@ pub fn tightest<'a>(
     best
 }
 
+/// The next time `tightest` over `accounts` can change without a new reading: the earliest Window
+/// Reset after `now` among the fresh readings' current windows (the tray title is redrawn then).
+/// None when no current window has a reset time.
+pub fn next_reset_after<'a>(
+    accounts: impl IntoIterator<Item = &'a AccountSnapshot>,
+    now: UnixTime,
+) -> Option<UnixTime> {
+    accounts
+        .into_iter()
+        .filter_map(|a| match &a.status {
+            AccountStatus::Ok(report) => Some(report),
+            _ => None,
+        })
+        .flat_map(|report| report.current_windows(now).filter_map(|w| w.resets_at))
+        .min()
+}
+
 fn reset_key(w: &UsageWindow) -> i64 {
     w.resets_at.map_or(i64::MAX, |t| t.0)
 }

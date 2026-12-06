@@ -542,15 +542,34 @@ pub fn connect(
     secrets: &dyn SecretStore,
     store: &Store,
 ) -> Result<Vec<HubAccount>, ConnectError> {
+    connect_then(url, key, http, secrets, |hub, listed| save(store, hub, listed))
+}
+
+/// `connect` with the state-store step left to `save` (usually `proxy_hub::save` under the
+/// caller's store lock): the hub request and the keychain write run before it, so a caller can
+/// hold its store lock only for the save, never across the network call.
+pub fn connect_then(
+    url: &str,
+    key: &Secret,
+    http: &dyn HttpTransport,
+    secrets: &dyn SecretStore,
+    save: impl FnOnce(&HubUrl, &[HubAccount]) -> Result<(), ConnectError>,
+) -> Result<Vec<HubAccount>, ConnectError> {
     let hub = HubUrl::parse(url).map_err(ConnectError::Url)?;
     let listed = list_accounts(&hub, key, http).map_err(ConnectError::Hub)?;
     secrets
         .write(&key_entry(), key)
         .map_err(|e| ConnectError::Keychain(e.to_string()))?;
+    save(&hub, &listed)?;
+    Ok(listed)
+}
+
+/// Saves a connected hub: its URL and each listed Account (source ProxyHub) in the state store.
+pub fn save(store: &Store, hub: &HubUrl, listed: &[HubAccount]) -> Result<(), ConnectError> {
     store
-        .set_proxy_hub(Some(&hub))
+        .set_proxy_hub(Some(hub))
         .map_err(|e| ConnectError::Store(e.to_string()))?;
-    for h in &listed {
+    for h in listed {
         store
             .add_account_if_new(&AccountRecord {
                 id: AccountId::new(h.id()),
@@ -561,7 +580,7 @@ pub fn connect(
             })
             .map_err(|e| ConnectError::Store(e.to_string()))?;
     }
-    Ok(listed)
+    Ok(())
 }
 
 /// The connected hub and its management key, if a hub is connected.

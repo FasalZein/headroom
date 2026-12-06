@@ -21,6 +21,8 @@
 # runs may be up). HOME is an empty directory and RUNE_DIRS_ROOT a temp dir. The token in the fake
 # login is not a real token.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-dashboard-macos.sh <out-dir> [state ...]}
 shift
 states=("$@")
@@ -57,7 +59,7 @@ start() { # <mode> <codex-home>
   # The Dashboard opens at launch (HEADROOM_OPEN_DASHBOARD) for the state screenshots: the opaque
   # dark test popup stays at window alpha 0 (seen 2026-12-06) and tray clicks are flaky while other
   # runs share the menu bar. The popup's Dashboard button is driven once, in "popup-button".
-  HEADROOM_OPEN_DASHBOARD=${OPEN_AT_LAUNCH:-1} HOME="$tmp/home" CODEX_HOME="$2" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
+  isolated "$tmp/home" HEADROOM_OPEN_DASHBOARD=${OPEN_AT_LAUNCH:-1} CODEX_HOME="$2" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")

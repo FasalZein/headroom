@@ -13,6 +13,8 @@
 # Notifications); posts are logged either way. Reads are triggered by clicking the tray item
 # (popup open, more than 30 s apart): needs Accessibility and Screen Recording permission.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-notify-macos.sh <out-dir>}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -57,7 +59,7 @@ pids+=($!)
 db="$tmp/root/data/io.github.fasalzein.headroom/state.sqlite3"
 
 start_app() {
-  HOME="$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" \
+  isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" \
     RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 "$app_dir/Contents/MacOS/Headroom" >>"$out/app.log" 2>&1 &
   app=$!
   pids+=("$app")

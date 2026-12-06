@@ -11,6 +11,8 @@
 # run to <out-dir>/usage-feed.json and the fake server's request log. Needs Accessibility and Screen
 # Recording permission for the terminal. The key is not a real key.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-devin-macos.sh <out-dir> [port]}
 port=${2:-8772}
 mkdir -p "$out"
@@ -48,7 +50,7 @@ sleep 1
 shoot() { # <png> <home>
   local png=$1 home=$2
   # An empty HOME keeps the owner's own logins out of the popup.
-  env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN HOME="$home" CODEX_HOME="$home" \
+  isolated "$home" CODEX_HOME="$home" \
     HEADROOM_DEVIN_BASE_URL=http://127.0.0.1:$port \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root-$(basename "$png" .png)" ./target/debug/headroom >"$tmp/app.log" 2>&1 &
   local app=$!

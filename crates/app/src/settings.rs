@@ -956,24 +956,31 @@ fn connect_hub(s: &mut State) {
     let url = s.hub_url.text.trim().to_owned();
     let key = headroom_core::Secret::new(s.hub_key.text.clone());
     s.hub_key = TextEdit::new("");
-    let result = match lock(&ctx().store).as_ref() {
-        Some(store) => headroom_core::proxy_hub::connect(
+    s.hub_status = Some(format!("Connecting to {url}…"));
+    // The hub request and the keychain write run on a worker, off the UI thread and without the
+    // store lock; only the save takes it.
+    std::thread::spawn(move || {
+        use headroom_core::proxy_hub::{self, ConnectError};
+        let result = proxy_hub::connect_then(
             &url,
             &key,
             &headroom_providers::DirectTransport::new(),
             &headroom::keychain::system_store(),
-            store,
-        )
-        .map(|listed| format!("Connected: {} Accounts", listed.len()))
-        .map_err(|e| e.to_string()),
-        None => Err("no state store".into()),
-    };
-    s.hub_status = Some(match result {
-        Ok(m) => {
-            crate::settings_changed();
-            m
+            |hub, listed| match lock(&ctx().store).as_ref() {
+                Some(store) => proxy_hub::save(store, hub, listed),
+                None => Err(ConnectError::Store("no state store".into())),
+            },
+        );
+        let status = match result {
+            Ok(listed) => {
+                crate::settings_changed();
+                format!("Connected: {} Accounts", listed.len())
+            }
+            Err(e) => format!("Couldn't connect: {e}"),
+        };
+        if let Some(h) = lock(&WINDOW).as_ref() {
+            h.update(move |s, _| s.hub_status = Some(status));
         }
-        Err(e) => format!("Couldn't connect: {e}"),
     });
 }
 

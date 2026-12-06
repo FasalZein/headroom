@@ -10,6 +10,8 @@
 # Snapshot while the delayed read runs), restart-after-read.png (run 2, new reading). Needs
 # Accessibility and Screen Recording permission. The token in the fake login is not a real token.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-restart-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -55,7 +57,7 @@ pids+=($!)
 db="$tmp/root/data/io.github.fasalzein.headroom/state.sqlite3"
 
 start_app() {
-  CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8766 RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 \
+  isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8766 RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 \
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")

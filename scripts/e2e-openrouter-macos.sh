@@ -11,6 +11,8 @@
 # Copies the Usage Feed of the first run to <out-dir>/usage-feed.json. Needs Accessibility and
 # Screen Recording permission for the terminal. The key is not a real key.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-openrouter-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -31,7 +33,7 @@ shoot() { # <png> [VAR=value...]
   local png=$1
   shift
   # An empty HOME keeps the owner's own logins (Copilot via gh, Cursor) out of the popup.
-  env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN "$@" HOME="$tmp/empty" CODEX_HOME="$tmp/empty" \
+  isolated "$tmp/empty" "$@" CODEX_HOME="$tmp/empty" \
     HEADROOM_OPENROUTER_BASE_URL=http://127.0.0.1:8766 \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root-$(basename "$png" .png)" ./target/debug/headroom >"$tmp/app.log" 2>&1 &
   local app=$!

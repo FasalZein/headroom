@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use headroom_core::refresh::{
     BACKOFF_CAP_SECS, Built, Engine, Event, Lifecycle, LoginFingerprint, Merge, Outcome, SignedInRead, Step, Trigger,
-    backoff_secs, round, step, tightest,
+    backoff_secs, next_reset_after, round, step, tightest,
 };
 use headroom_core::{
     AccountSnapshot, AccountSource, AccountStatus, DetectedAccount, DetectionError, HttpTransport, Percent, Provider,
@@ -237,6 +237,72 @@ fn tightest_picks_max_and_breaks_ties_by_sooner_reset(tc: TestCase) {
         }
         (g, w) => panic!("got {g:?}, want {w:?}"),
     }
+}
+
+// Requirement (#6, tray title follows a Window Reset between rounds): the tray's tightest window
+// stays the same at every moment before `next_reset_after`, and it is a Window Reset of a current
+// window of a fresh reading (so the app wakes then and redraws the title, never later).
+#[hegel::test(test_cases = 1000)]
+fn tightest_is_unchanged_until_the_next_reset(tc: TestCase) {
+    let now = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let n_accounts = tc.draw(gs::integers::<usize>().max_value(3));
+    let mut accounts = Vec::new();
+    let mut k = 0;
+    for a in 0..n_accounts {
+        let ok = tc.draw(gs::booleans());
+        let ws: Vec<(u8, Option<i64>)> = tc.draw(gs::vecs(gs::tuples2(
+            gs::integers::<u8>().max_value(4),
+            gs::optional(gs::integers::<i64>().min_value(now - 50).max_value(now + 50)),
+        )));
+        let windows = ws
+            .iter()
+            .map(|(p, r)| {
+                k += 1;
+                window(k, f64::from(*p) * 25.0, *r)
+            })
+            .collect();
+        let report = UsageReport {
+            subscription: None,
+            windows,
+            balances: Vec::new(),
+            reset_credits: None,
+        };
+        accounts.push(AccountSnapshot {
+            id: format!("codex:{a}"),
+            provider: ProviderId::Codex,
+            source: AccountSource::Detected,
+            label: format!("{a}"),
+            status: if ok {
+                AccountStatus::Ok(report)
+            } else {
+                AccountStatus::Failed(ProviderError::Network {
+                    provider: ProviderId::Codex,
+                    url: String::new(),
+                    reason: "down".into(),
+                })
+            },
+        });
+    }
+    let key = |t: i64| tightest(&accounts, UnixTime(t)).map(|(_, w)| (w.percent_used, w.resets_at));
+    let next = next_reset_after(&accounts, UnixTime(now));
+    let end = next.map_or(now + 60, |t| t.0);
+    assert!(end > now, "next {next:?} at now {now}");
+    for t in now..end {
+        assert_eq!(key(t), key(now), "title changed at {t} before {next:?}");
+    }
+    // The returned time is a reset of a current window of a fresh reading, and none is sooner.
+    let resets: Vec<i64> = accounts
+        .iter()
+        .filter_map(|a| match &a.status {
+            AccountStatus::Ok(r) => Some(
+                r.current_windows(UnixTime(now))
+                    .filter_map(|w| w.resets_at.map(|t| t.0)),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(next.map(|t| t.0), resets.iter().copied().min());
 }
 
 /// A fake Provider: one Detected Account per entry, each answering with a fixed result.

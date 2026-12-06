@@ -9,6 +9,8 @@
 # Needs (Ubuntu): openbox xvfb x11-utils xdotool imagemagick dbus python3-dbus python3-gi python3-tk
 # mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 [[ $# -eq 2 ]] || { echo 'usage: scripts/e2e-tray-linux.sh <Headroom AppImage> <out-dir>' >&2; exit 2; }
 appimage=$(realpath "$1") out=$2
 mkdir -p "$out"
@@ -49,7 +51,7 @@ grep -q 'sni-host: watching' "$out/sni-host.log" || fail "sni-host did not start
 home=$(mktemp -d)
 install -m 755 "$appimage" "$home/Headroom.AppImage"  # artifact downloads drop the exec bit
 # Extract-and-run: no FUSE on runners and in containers. A fresh HOME: no accounts, first launch.
-(cd "$home" && HOME=$home APPIMAGE_EXTRACT_AND_RUN=1 RUST_BACKTRACE=1 exec ./Headroom.AppImage) >"$out/headroom.log" 2>&1 &
+(cd "$home" && isolated "$home" RUNE_DIRS_ROOT="$home/root" APPIMAGE_EXTRACT_AND_RUN=1 RUST_BACKTRACE=1 ./Headroom.AppImage) >"$out/headroom.log" 2>&1 &
 pids+=($!)
 
 watcher_get() {

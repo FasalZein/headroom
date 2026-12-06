@@ -10,6 +10,8 @@
 # login: "No Accounts found"). Needs Accessibility and Screen Recording permission for the
 # terminal. The token in the fake login is not a real token.
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -36,7 +38,7 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory "$tmp/srv" >"$tmp/srv.l
 pids+=($!)
 
 shoot() { # <codex-home> <png>
-  CODEX_HOME="$1" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8765 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" \
+  isolated "$tmp/home" CODEX_HOME="$1" HEADROOM_CODEX_BASE_URL=http://127.0.0.1:8765 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" \
     ./target/debug/headroom >"$tmp/app.log" 2>&1 &
   local app=$!
   pids+=("$app")

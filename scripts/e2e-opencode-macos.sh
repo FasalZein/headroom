@@ -10,6 +10,8 @@
 #
 #   scripts/e2e-opencode-macos.sh <out-dir>
 set -euo pipefail
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-opencode-macos.sh <out-dir>}
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
@@ -38,8 +40,7 @@ shoot() { # <state> <auth.json to link> [VAR=value...]
   local home="$tmp/home-$state"
   mkdir -p "$home/.local/share/opencode"
   ln -s "$auth" "$home/.local/share/opencode/auth.json"
-  env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u OPENROUTER_API_KEY -u GH_CONFIG_DIR -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-    "$@" HOME="$home" CODEX_HOME="$home" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root-$state" \
+  isolated "$home" "$@" CODEX_HOME="$home" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root-$state" \
     ./target/debug/headroom >"$tmp/app-$state.log" 2>&1 &
   local app=$!
   pids+=("$app")
@@ -65,6 +66,9 @@ shoot() { # <state> <auth.json to link> [VAR=value...]
 }
 shoot fake "$PWD/crates/providers/tests/fixtures/opencode/auth.json" HEADROOM_OPENCODE_BASE_URL=http://127.0.0.1:8767
 grep -q 'GET /zen/go/v1/usage' "$tmp/srv.log" && echo "e2e: fake server answered /zen/go/v1/usage"
+# The live state reads the owner's real OpenCode login: only on request (HEADROOM_E2E_LIVE=1).
 real="$HOME/.local/share/opencode/auth.json"
-if [ -f "$real" ]; then shoot live "$real"; else echo "e2e: no $real, live state skipped"; fi
+if [ "${HEADROOM_E2E_LIVE:-}" != 1 ]; then
+  echo "e2e: live state skipped (HEADROOM_E2E_LIVE=1 reads $real)"
+elif [ -f "$real" ]; then shoot live "$real"; else echo "e2e: no $real, live state skipped"; fi
 echo "e2e: screenshots in $out"
