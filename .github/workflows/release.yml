@@ -67,6 +67,9 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      # The binary's version is the tag's (pre-release suffix included); the packaged marker turns update checks on.
+      HEADROOM_RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      HEADROOM_PACKAGED: "1"
     steps:
       - uses: actions/checkout@v4
       # rustup reads rust-toolchain.toml; both Darwin targets for the universal binary.
@@ -210,6 +213,8 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      HEADROOM_RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      HEADROOM_PACKAGED: "1"
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
       LOADER: ${{ matrix.loader }}
@@ -220,7 +225,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          docker run --rm -v "$PWD:/src" -w /src -e TARGET -e HOST_UID="$(id -u)" "$BUILDER" bash -euo pipefail -c '
+          docker run --rm -v "$PWD:/src" -w /src -e TARGET -e HEADROOM_RELEASE_VERSION -e HEADROOM_PACKAGED -e HOST_UID="$(id -u)" "$BUILDER" bash -euo pipefail -c '
             # Linked against, then dropped as unused (--as-needed): Rune loads libxkbcommon at run time.
             dnf install -y -q libxkbcommon-devel
             curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
@@ -383,6 +388,8 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      HEADROOM_RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      HEADROOM_PACKAGED: "1"
       # Static C runtime: headroom.exe needs no Visual C++ redistributable on the user's machine.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
@@ -421,7 +428,7 @@ jobs:
           if (Test-Path 'C:\Program Files\Headroom') { throw "per-user install wrote C:\Program Files\Headroom" }
           # headroom.exe is a GUI-subsystem app: piping makes PowerShell wait for it and read its stdout.
           $out = (& $exe --version | Out-String).Trim()
-          $want = "headroom $($env:VERSION -replace '-.*$', '')"
+          $want = "headroom $env:VERSION"
           Write-Output "installed: $exe -> $out"
           if ($out -ne $want) { throw "self-check printed '$out', want '$want'" }
 

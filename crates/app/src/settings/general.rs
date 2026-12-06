@@ -1,6 +1,6 @@
 //! Settings → General: refresh interval, launch at login, Pinned Accounts (menu bar), appearance and updates.
 
-use headroom_core::update::{Channel, Event};
+use headroom_core::update::Channel;
 
 use super::*;
 use headroom::login_item;
@@ -104,15 +104,11 @@ pub(super) fn updates_row(ink: &Ink) -> El {
             &[(Channel::Stable, "Stable"), (Channel::Beta, "Beta")],
             crate::updates::channel(),
             ink,
-            |s, v| {
-                if let Err(e) = crate::updates::set_channel(v) {
-                    s.message = Some(format!("Update channel not saved: {e}"));
-                }
-            },
+            |_, v| crate::updates::set_channel(v),
         ))
         .child(crate::view::press::<State>(
             hairline::button_sm("update-check", "Check now", ink),
-            || crate::updates::send(Event::Check),
+            crate::updates::check_now,
         ));
     let mut out = col()
         .w_full()

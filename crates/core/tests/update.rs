@@ -2,8 +2,8 @@
 //! the real GitHub), the SHA256SUMS + minisign check, and the update lifecycle.
 
 use headroom_core::update::{
-    Blocker, Channel, Effect, Event, Install, Offer, TrustKey, UpdateError, UpdateState, Version, check, download,
-    step, verify,
+    Asset, Blocker, Channel, Effect, Event, Gen, Install, Offer, OfferFiles, TrustKey, UpdateError, UpdateState,
+    Updater, Version, build_version, check, download, msi_version, verify,
 };
 use headroom_core::{HttpResponse, RecordedTransport};
 use hegel::TestCase;
@@ -125,8 +125,10 @@ fn placeholder_key_notifies_but_refuses_to_install() {
         UpdateError::PlaceholderKey
     );
     assert_eq!(http.requests(), vec![API.to_owned()]);
-    let (s, fx) = step(&UpdateState::Available(o), Event::Install);
-    assert!(matches!(s, UpdateState::Available(_)) && fx.is_empty());
+    let mut u = Updater::new(Channel::Stable, None, true);
+    let row = checked(&mut u, Some(o));
+    assert_eq!(u.step(Event::Install(row)), Vec::new());
+    assert!(matches!(u.phase(), UpdateState::Available(_)));
 }
 
 // Requirement: a .tar.gz install is told to update by hand; a release without the signature file is not
@@ -225,66 +227,411 @@ fn an_offer(tc: &TestCase) -> Offer {
         Blocker::ManualInstall,
         Blocker::MissingAsset,
     ])));
+    let version = tc.draw(gs::sampled_from(vec![
+        "0.2.0",
+        "0.2.1",
+        "0.3.0-beta.1",
+        "0.3.0-beta.2",
+        "0.3.0",
+    ]));
+    let asset = Asset {
+        name: format!("Headroom-{version}-macos-universal.zip"),
+        url: format!("http://127.0.0.1:9/{version}"),
+    };
     Offer {
-        version: v("0.2.0"),
-        notes_url: "n".into(),
-        files: None,
+        version: v(version),
+        notes_url: format!("n/{version}"),
+        files: blocker.is_none().then(|| OfferFiles {
+            asset,
+            sums_url: "s".into(),
+            signature_url: "g".into(),
+        }),
         blocker,
     }
 }
 
-fn an_event(tc: &TestCase) -> Event {
-    let r = |tc: &TestCase| {
-        if tc.draw(gs::booleans()) {
-            Ok(())
-        } else {
-            Err("x".to_owned())
-        }
-    };
-    match tc.draw(gs::integers::<u8>().max_value(7)) {
-        0 => Event::Check,
-        1 => Event::Checked(match tc.draw(gs::integers::<u8>().max_value(2)) {
-            0 => Ok(None),
-            1 => Ok(Some(an_offer(tc))),
-            _ => Err("x".into()),
-        }),
-        2 => Event::Install,
-        3 => Event::Downloaded(r(tc)),
-        4 => Event::Verified(r(tc)),
-        5 => Event::Installed(r(tc)),
-        6 => Event::Later,
-        _ => Event::Skip,
+fn a_result(tc: &TestCase) -> Result<(), String> {
+    if tc.draw(gs::booleans()) {
+        Ok(())
+    } else {
+        Err("x".to_owned())
     }
 }
 
-// Requirement (trust model): the install starts only right after a successful verification of an unblocked offer,
-// and a download only for an unblocked offer, whatever the order of events.
-#[hegel::test(test_cases = 1000)]
-fn install_only_after_verification(tc: TestCase) {
-    let mut s = UpdateState::Idle;
-    for _ in 0..tc.draw(gs::integers::<usize>().max_value(30)) {
-        let e = an_event(&tc);
-        let before = s.clone();
-        let (next, fx) = step(&s, e.clone());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Download,
+    Verify,
+    Install,
+}
+
+/// The independent model of the lifecycle's safety rules; it never calls `Updater::step` to decide.
+struct Model {
+    channel: Channel,
+    skipped: Option<Version>,
+    /// Bumped by every accepted channel change and skip.
+    epoch: u64,
+    /// Checks started: (generation, epoch).
+    checks: Vec<(Gen, u64)>,
+    /// Operations started and not yet answered: (op, generation).
+    in_flight: Vec<(Op, Gen)>,
+    /// Downloads started: generation -> (offer, epoch).
+    downloads: std::collections::HashMap<Gen, (Offer, u64)>,
+    /// The epoch of the check that published the shown offer.
+    published: Option<u64>,
+    /// Generations rows were drawn for (old rows can still be pressed).
+    drawn: Vec<Gen>,
+}
+
+// Requirements (ADR 0005, review P1s): no install without a verification of the same offer generation; at most one
+// download/verify/install in flight; a skip or channel change never yields a stale offer or install; a skipped
+// version is never offered; actions of an old row and results of another generation change nothing; and a current,
+// successful verification always starts exactly one install. Random interleavings of timer checks, UI actions on
+// fresh and stale rows, delayed and duplicate completions, and channel changes, checked against [`Model`].
+#[hegel::test(test_cases = 2000)]
+fn lifecycle_matches_model(tc: TestCase) {
+    let packaged = tc.draw(gs::integers::<u8>().max_value(9)) > 0;
+    let mut m = Updater::new(Channel::Stable, None, packaged);
+    let mut md = Model {
+        channel: Channel::Stable,
+        skipped: None,
+        epoch: 0,
+        checks: Vec::new(),
+        in_flight: Vec::new(),
+        downloads: Default::default(),
+        published: None,
+        drawn: vec![0],
+    };
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(60)) {
+        let before = m.clone();
+        let g_any = |tc: &TestCase, md: &Model| -> Gen {
+            if tc.draw(gs::booleans()) {
+                before.generation()
+            } else {
+                tc.draw(gs::sampled_from(md.drawn.clone()))
+            }
+        };
+        let mut answered: Option<(Op, Gen)> = None;
+        let mut answered_check: Option<(Gen, u64)> = None;
+        let e = match tc.draw(gs::integers::<u8>().max_value(8)) {
+            0 => Event::Check,
+            1 if !md.checks.is_empty() => {
+                let i = tc.draw(gs::integers::<usize>().max_value(md.checks.len() - 1));
+                let (generation, epoch) = md.checks.remove(i);
+                answered_check = Some((generation, epoch));
+                let result = match tc.draw(gs::integers::<u8>().max_value(3)) {
+                    0 => Ok(None),
+                    1 => Err("x".into()),
+                    _ => Ok(Some(an_offer(&tc))),
+                };
+                Event::Checked { generation, result }
+            }
+            2 => Event::Install(g_any(&tc, &md)),
+            3 => Event::Later(g_any(&tc, &md)),
+            4 => Event::Skip(g_any(&tc, &md)),
+            5 if !md.in_flight.is_empty() => {
+                let i = tc.draw(gs::integers::<usize>().max_value(md.in_flight.len() - 1));
+                let (op, generation) = md.in_flight.remove(i);
+                answered = Some((op, generation));
+                let result = a_result(&tc);
+                match op {
+                    Op::Download => Event::Downloaded { generation, result },
+                    Op::Verify => Event::Verified { generation, result },
+                    Op::Install => Event::Installed { generation, result },
+                }
+            }
+            6 => Event::SetChannel(tc.draw(gs::sampled_from(vec![Channel::Stable, Channel::Beta]))),
+            // A duplicate or stale completion nobody is waiting for.
+            _ => {
+                let generation = g_any(&tc, &md);
+                let result = a_result(&tc);
+                match tc.draw(gs::integers::<u8>().max_value(2)) {
+                    0 => Event::Downloaded { generation, result },
+                    1 => Event::Verified { generation, result },
+                    _ => Event::Installed { generation, result },
+                }
+            }
+        };
+        // Phantom completions only reach the machine when no such operation runs (a real worker answers once).
+        if answered.is_none()
+            && matches!(
+                e,
+                Event::Downloaded { .. } | Event::Verified { .. } | Event::Installed { .. }
+            )
+            && !md.in_flight.is_empty()
+        {
+            continue;
+        }
+        let fx = m.step(e.clone());
+
+        // Model: preference changes.
+        let skip_accepted = matches!(e, Event::Skip(g) if g == before.generation())
+            && matches!(
+                before.phase(),
+                UpdateState::Available(_) | UpdateState::Failed { offer: Some(_), .. }
+            );
+        if skip_accepted {
+            md.skipped = before.phase().shown_offer().map(|o| o.version.clone());
+            md.epoch += 1;
+            assert!(
+                fx.contains(&Effect::SaveSkipped(md.skipped.clone().unwrap())),
+                "{e:?} {fx:?}"
+            );
+        }
+        if let Event::SetChannel(c) = e
+            && c != md.channel
+        {
+            md.channel = c;
+            md.epoch += 1;
+            assert!(fx.contains(&Effect::SaveChannel(c)), "{fx:?}");
+        }
+        // Old rows and other generations change nothing.
+        if let Event::Install(g) | Event::Later(g) | Event::Skip(g) = e
+            && g != before.generation()
+        {
+            assert_eq!((&m, fx.len()), (&before, 0), "stale action {e:?}");
+        }
+        let expect_install = matches!(e, Event::Verified { generation, result: Ok(()) } if generation == before.generation())
+            && matches!(before.phase(), UpdateState::Verifying(_))
+            && md
+                .downloads
+                .get(&before.generation())
+                .is_some_and(|(_, ep)| *ep == md.epoch);
+        let mut installs = 0;
         for f in &fx {
             match f {
-                Effect::StartInstall(o) => {
-                    assert!(
-                        matches!(before, UpdateState::Verifying(_)) && e == Event::Verified(Ok(())),
-                        "{before:?} {e:?}"
-                    );
-                    assert_eq!(o.blocker, None);
+                Effect::StartCheck {
+                    generation,
+                    channel,
+                    skipped,
+                } => {
+                    assert!(packaged, "a development build never checks");
+                    assert_eq!((channel, skipped), (&md.channel, &md.skipped), "check with stale prefs");
+                    md.checks.push((*generation, md.epoch));
                 }
-                Effect::StartDownload(o) => assert_eq!(o.blocker, None, "{before:?}"),
-                _ => {}
+                Effect::StartDownload { generation, offer } => {
+                    assert_eq!(offer.blocker, None);
+                    assert_eq!(
+                        md.published,
+                        Some(md.epoch),
+                        "download of an offer from before a pref change"
+                    );
+                    assert!(md.in_flight.is_empty(), "second operation {:?}", md.in_flight);
+                    md.in_flight.push((Op::Download, *generation));
+                    md.downloads.insert(*generation, (offer.clone(), md.epoch));
+                }
+                Effect::StartVerify { generation } => {
+                    assert_eq!(
+                        answered,
+                        Some((Op::Download, *generation)),
+                        "verify without its download"
+                    );
+                    assert!(matches!(e, Event::Downloaded { result: Ok(()), .. }));
+                    md.in_flight.push((Op::Verify, *generation));
+                }
+                Effect::StartInstall { generation } => {
+                    installs += 1;
+                    assert_eq!(
+                        answered,
+                        Some((Op::Verify, *generation)),
+                        "install without verify of generation {generation}"
+                    );
+                    assert!(matches!(e, Event::Verified { result: Ok(()), .. }));
+                    let (o, ep) = &md.downloads[generation];
+                    assert_eq!((o.blocker, *ep), (None, md.epoch), "stale install");
+                    md.in_flight.push((Op::Install, *generation));
+                }
+                Effect::SaveSkipped(_) | Effect::SaveChannel(_) => {}
             }
         }
-        // Busy states ignore Check, Later and Skip.
-        if before.busy() && matches!(e, Event::Check | Event::Later | Event::Skip) {
-            assert_eq!((&next, fx.len()), (&before, 0));
+        assert_eq!(installs, usize::from(expect_install), "{before:?} {e:?}");
+        assert!(md.in_flight.len() <= 1, "{:?}", md.in_flight);
+        // A shown offer is never the skipped one and comes from a check of the current preferences.
+        if let UpdateState::Available(o) = m.phase() {
+            if !matches!(before.phase(), UpdateState::Available(_)) {
+                md.published = answered_check.map(|(_, ep)| ep);
+            }
+            assert_ne!(Some(&o.version), md.skipped.as_ref(), "skipped version offered");
+            assert_eq!(md.published, Some(md.epoch), "offer from a check before a pref change");
         }
-        s = next;
+        if matches!(m.phase(), UpdateState::Idle | UpdateState::Checking) {
+            md.published = None;
+        }
+        md.drawn.push(m.generation());
     }
+}
+
+fn offer_of(version: &str) -> Offer {
+    Offer {
+        version: v(version),
+        notes_url: "n".into(),
+        files: None,
+        blocker: None,
+    }
+}
+
+fn checked(u: &mut Updater, o: Option<Offer>) -> Gen {
+    let fx = u.step(Event::Check);
+    let Some(Effect::StartCheck { generation, .. }) = fx.first() else {
+        panic!("no check: {fx:?}")
+    };
+    u.step(Event::Checked {
+        generation: *generation,
+        result: Ok(o),
+    });
+    u.generation()
+}
+
+// Review P1 (stale UI intent): a row drawn for offer A must not install offer B published before its click.
+#[test]
+fn old_row_cannot_act_on_a_newer_offer() {
+    let mut u = Updater::new(Channel::Beta, None, true);
+    let row_a = checked(&mut u, Some(offer_of("0.2.0")));
+    checked(&mut u, Some(offer_of("0.3.0-beta.1")));
+    assert_eq!(u.step(Event::Install(row_a)), Vec::new());
+    assert_eq!(u.step(Event::Skip(row_a)), Vec::new());
+    assert!(matches!(u.phase(), UpdateState::Available(o) if o.version == v("0.3.0-beta.1")));
+}
+
+// Review P1 (preference races): a check that started before Skip cannot re-offer the skipped version, and one
+// that started on Beta cannot publish after the switch to Stable.
+#[test]
+fn skip_and_channel_change_drop_racing_checks() {
+    let mut u = Updater::new(Channel::Beta, None, true);
+    let row = checked(&mut u, Some(offer_of("0.3.0-beta.1")));
+    u.step(Event::Skip(row));
+    let fx = u.step(Event::Check);
+    assert!(matches!(&fx[..], [Effect::StartCheck { skipped: Some(s), .. }] if *s == v("0.3.0-beta.1")));
+    let Some(Effect::StartCheck { generation, .. }) = fx.first().cloned() else {
+        unreachable!()
+    };
+    u.step(Event::Checked {
+        generation,
+        result: Ok(Some(offer_of("0.3.0-beta.1"))),
+    });
+    assert_eq!(u.phase(), &UpdateState::Idle);
+
+    let fx = u.step(Event::Check);
+    let Some(Effect::StartCheck {
+        generation: beta_check, ..
+    }) = fx.first().cloned()
+    else {
+        unreachable!()
+    };
+    u.step(Event::SetChannel(Channel::Stable));
+    u.step(Event::Checked {
+        generation: beta_check,
+        result: Ok(Some(offer_of("0.3.0-beta.2"))),
+    });
+    assert_eq!(u.phase(), &UpdateState::Checking);
+}
+
+// Review P1: a channel change during a download drops it; its failure leaves no retryable obsolete offer.
+#[test]
+fn channel_change_during_download_rechecks() {
+    let mut u = Updater::new(Channel::Beta, None, true);
+    let row = checked(&mut u, Some(offer_of("0.3.0-beta.1")));
+    let fx = u.step(Event::Install(row));
+    let Some(Effect::StartDownload { generation, .. }) = fx.first().cloned() else {
+        panic!("{fx:?}")
+    };
+    u.step(Event::SetChannel(Channel::Stable));
+    let fx = u.step(Event::Downloaded {
+        generation,
+        result: Ok(()),
+    });
+    assert!(
+        matches!(
+            &fx[..],
+            [Effect::StartCheck {
+                channel: Channel::Stable,
+                ..
+            }]
+        ),
+        "{fx:?}"
+    );
+}
+
+// Review P1 (dev binaries): a build without the packaged marker never checks, from any entry.
+#[test]
+fn development_build_never_checks() {
+    let mut u = Updater::new(Channel::Stable, None, false);
+    assert_eq!(u.step(Event::Check), Vec::new());
+    assert_eq!(
+        u.step(Event::SetChannel(Channel::Beta)),
+        vec![Effect::SaveChannel(Channel::Beta)]
+    );
+    assert_eq!(u.phase(), &UpdateState::Idle);
+}
+
+// Progress: the full positive path emits exactly one install, for the verified generation.
+#[test]
+fn verified_offer_installs_once() {
+    let mut u = Updater::new(Channel::Stable, None, true);
+    let row = checked(&mut u, Some(offer_of("0.2.0")));
+    let Some(Effect::StartDownload { generation, .. }) = u.step(Event::Install(row)).first().cloned() else {
+        panic!()
+    };
+    assert_eq!(
+        u.step(Event::Downloaded {
+            generation,
+            result: Ok(())
+        }),
+        vec![Effect::StartVerify { generation }]
+    );
+    assert_eq!(
+        u.step(Event::Verified {
+            generation,
+            result: Ok(())
+        }),
+        vec![Effect::StartInstall { generation }]
+    );
+    assert_eq!(
+        u.step(Event::Verified {
+            generation,
+            result: Ok(())
+        }),
+        Vec::new()
+    );
+}
+
+fn msi_candidate(tc: &TestCase) -> String {
+    let n = |m: u64| gs::integers::<u64>().max_value(m);
+    let mut s = format!("{}.{}.{}", tc.draw(n(3)), tc.draw(n(3)), tc.draw(n(64)));
+    if tc.draw(gs::booleans()) {
+        s.push_str(&format!(
+            "-{}.{}",
+            tc.draw(gs::sampled_from(vec!["alpha", "beta", "rc"])),
+            tc.draw(n(299))
+        ));
+    }
+    s
+}
+
+// Review P1 (release identity): MSI versions keep SemVer order for the supported pre-releases, so a beta
+// upgrades to a later beta and to its release (semver crate as the oracle), and fit Windows Installer's fields.
+#[hegel::test(test_cases = 1000)]
+fn msi_version_order_matches_semver(tc: TestCase) {
+    let (a, b) = (msi_candidate(&tc), msi_candidate(&tc));
+    let key = |s: &str| -> (u64, u64, u64) {
+        let m = msi_version(&v(s)).unwrap_or_else(|| panic!("{s} has no MSI version"));
+        let f: Vec<u64> = m.split('.').map(|x| x.parse().expect("number")).collect();
+        assert!(f[0] <= 255 && f[1] <= 255 && f[2] <= 65535, "{m}");
+        (f[0], f[1], f[2])
+    };
+    let (sa, sb) = (semver::Version::parse(&a).unwrap(), semver::Version::parse(&b).unwrap());
+    assert_eq!(key(&a).cmp(&key(&b)), sa.cmp_precedence(&sb), "{a} vs {b}");
+}
+
+// Review P1 (release identity): the binary takes the tag's version, pre-release suffix included, and refuses a
+// tag that does not belong to the crate version.
+#[test]
+fn build_version_follows_the_tag() {
+    assert_eq!(build_version("0.3.0", Some("0.3.0-beta.2")), Ok(v("0.3.0-beta.2")));
+    assert_eq!(build_version("0.3.0", None), Ok(v("0.3.0")));
+    assert!(build_version("0.3.0", Some("0.3.1-beta.1")).is_err());
+    assert!(build_version("0.3.0", Some("nope")).is_err());
+    assert!(v("0.3.0-beta.2") < v("0.3.0-beta.10") && v("0.3.0-beta.10") < v("0.3.0"));
 }
 
 // Requirement: the channel and the skipped version survive a restart; a fresh store follows stable.
@@ -302,8 +649,39 @@ fn update_prefs_survive_reopen() {
     {
         let store = Store::open(&path).expect("open");
         assert_eq!(store.update_prefs().expect("prefs"), UpdatePrefs::default());
-        store.save_update_prefs(&want).expect("save");
+        store.save_update_channel(Channel::Beta).expect("save channel");
+        store.save_skipped_version(want.skipped.as_ref()).expect("save skip");
     }
     assert_eq!(Store::open(&path).expect("reopen").update_prefs().expect("prefs"), want);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+// Review P1 (cross-process lost update): two Headroom processes on one data file, A switches the channel while B
+// saves a skip from an older read; neither write loses the other's field, in either order.
+#[test]
+fn update_prefs_writes_from_two_processes_keep_both_fields() {
+    use headroom_core::store::Store;
+    let dir = std::env::temp_dir().join(format!("headroom-update-prefs2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for skip_first in [false, true] {
+        let path = dir.join(format!("state-{skip_first}.sqlite3"));
+        let _ = std::fs::remove_file(&path);
+        let (a, b) = (Store::open(&path).expect("A"), Store::open(&path).expect("B"));
+        let _stale_a = a.update_prefs().expect("A reads");
+        let _stale_b = b.update_prefs().expect("B reads");
+        if skip_first {
+            b.save_skipped_version(Some(&v("0.3.0"))).expect("B skip");
+            a.save_update_channel(Channel::Beta).expect("A channel");
+        } else {
+            a.save_update_channel(Channel::Beta).expect("A channel");
+            b.save_skipped_version(Some(&v("0.3.0"))).expect("B skip");
+        }
+        let p = Store::open(&path).expect("reopen").update_prefs().expect("prefs");
+        assert_eq!(
+            (p.channel, p.skipped),
+            (Channel::Beta, Some(v("0.3.0"))),
+            "skip first: {skip_first}"
+        );
+    }
     std::fs::remove_dir_all(&dir).expect("clean up");
 }

@@ -875,14 +875,27 @@ impl Store {
         })
     }
 
-    pub fn save_update_prefs(&self, p: &UpdatePrefs) -> Result<(), StoreError> {
+    /// Saves the channel only: a skip saved meanwhile (by another Headroom process too) is kept.
+    pub fn save_update_channel(&self, channel: Channel) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO update_prefs (id, channel, skipped_version) VALUES (1, ?1, NULL)
+                 ON CONFLICT(id) DO UPDATE SET channel = excluded.channel",
+                params![channel.key()],
+            )
+            .map_err(sql("save update channel"))?;
+        Ok(())
+    }
+
+    /// Saves the skipped version only: a channel saved meanwhile is kept.
+    pub fn save_skipped_version(&self, skipped: Option<&Version>) -> Result<(), StoreError> {
         self.conn
             .execute(
                 "INSERT INTO update_prefs (id, channel, skipped_version) VALUES (1, ?1, ?2)
-                 ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, skipped_version = excluded.skipped_version",
-                params![p.channel.key(), p.skipped.as_ref().map(|v| v.to_string())],
+                 ON CONFLICT(id) DO UPDATE SET skipped_version = excluded.skipped_version",
+                params![Channel::Stable.key(), skipped.map(|v| v.to_string())],
             )
-            .map_err(sql("save update prefs"))?;
+            .map_err(sql("save skipped version"))?;
         Ok(())
     }
 

@@ -114,6 +114,14 @@ pub fn refresh(message: Option<String>) {
     }
 }
 
+/// Redraws the open Settings window from what it reads at draw time (the update row), keeping its loaded data and
+/// unsaved edits.
+pub fn redraw() {
+    if let Some(h) = lock(&WINDOW).as_ref() {
+        h.update(|_, _| {});
+    }
+}
+
 /// A sign-in's progress line: the open Settings window shows it in the Add account sheet.
 pub fn sign_in_status(line: String) {
     if let Some(h) = lock(&WINDOW).as_ref() {

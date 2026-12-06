@@ -19,6 +19,9 @@ min_macos=12.0
 export MACOSX_DEPLOYMENT_TARGET=$min_macos
 metadata=$(cargo metadata --no-deps --format-version 1 --locked)
 version=$(python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "headroom"))' <<<"$metadata")
+# A release build takes the tag's version (pre-release suffix included); a packaged build checks for updates.
+version=${HEADROOM_RELEASE_VERSION:-$version}
+export HEADROOM_PACKAGED=1
 target=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' <<<"$metadata")
 # CFBundleVersion must be numeric: X.Y.Z as X*10000 + Y*100 + Z.
 build=$(printf '%s\n' "${version%%-*}" | awk -F. '{ print ($1 * 10000) + ($2 * 100) + $3 }')

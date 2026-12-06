@@ -15,7 +15,9 @@ cd "$(dirname "$0")/.."
 mkdir -p "$dist"
 name="Headroom-$version-windows-x64.msi"
 bin_dir=$(cd "$(dirname "$exe")" && pwd)
-cargo wix --package headroom --no-build --nocapture \
+# Windows Installer orders only major.minor.build: betas map below their release (headroom_core::update::msi_version).
+msi_version=$(cargo run -q --locked -p headroom-core --example msi_version -- "$version")
+cargo wix --package headroom --no-build --nocapture --install-version "$msi_version" \
   --bin-path "$(cygpath -w "$WIX_BIN")" \
   --target-bin-dir "$(cygpath -w "$bin_dir")" \
   --output "$(cygpath -w "$dist/$name")"

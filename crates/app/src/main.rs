@@ -297,8 +297,13 @@ fn main() {
     // Self-check for release builds: prints the version and exits before any window or tray exists,
     // so CI can run it from inside Headroom.app.
     if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("headroom {}", env!("CARGO_PKG_VERSION"));
+        println!("headroom {}", updates::current());
         return;
+    }
+    // The update helper (ADR 0005): waits for the app to exit, installs, relaunches on success. No window.
+    if std::env::args().nth(1).as_deref() == Some("--update-helper") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(updates::helper_main(&args));
     }
     // The 12/24-hour setting is read once here (macOS runs /usr/bin/defaults), not from the first
     // view function that formats a time.

@@ -20,6 +20,11 @@ rune-headless.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
+# The update handoff: the owner check (geteuid) and the macOS atomic bundle exchange (renameatx_np RENAME_SWAP)
+# without unsafe code; already in Cargo.lock through Rune.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
 [dev-dependencies]
 hegeltest.workspace = true
 base64.workspace = true

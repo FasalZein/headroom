@@ -272,9 +272,9 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 ### In-app updates
 
 - ADR 0005. Checks GitHub Releases of FasalZein/headroom (`api.github.com/repos/FasalZein/headroom/releases`) at launch and every 6 hours; channel Stable (releases) or Beta (also pre-releases), stored with the skipped version in table `update_prefs` (migration 11).
-- Lifecycle `headroom_core::update::UpdateState` (idle, checking, available, downloading, verifying, ready, installing, failed), `step` the one transition function, app `updates::send` the one write path.
+- Lifecycle `headroom_core::update::Updater` (phase `UpdateState`: idle, checking, available, downloading, verifying, ready, installing, failed; a generation; channel and skipped version), `Updater::step` the one transition function, app `updates::send` the one write path. Row actions and worker results carry their generation; stale ones change nothing. Preferences are saved field by field.
 - Trust: SHA256SUMS signed with minisign (ed25519) in the release workflow (secret `HEADROOM_UPDATE_SIGNING_KEY`, step skipped without it), public key embedded in the app; the asset's SHA-256 must match its line; any mismatch refuses. A placeholder key notifies but never installs.
-- Assets: macOS `Headroom-<v>-macos-universal.zip` (replaces the .app, relaunches), Windows `Headroom-<v>-windows-x64.msi` (per-user msiexec, relaunch), Linux `Headroom-<v>-linux-<arch>.AppImage` (replaces the file named by `APPIMAGE`, relaunch). A .tar.gz install shows a manual-update note; a development binary does not check.
+- Assets: macOS `Headroom-<v>-macos-universal.zip` (atomic bundle exchange by the update helper, relaunch, rollback when the new app does not launch), Windows `Headroom-<v>-windows-x64.msi` (per-user msiexec run by the update helper after the app exits; relaunch only on success), Linux `Headroom-<v>-linux-<arch>.AppImage` (new private sibling renamed over the file named by `APPIMAGE`, relaunch). Staging is a new private folder; no shell runs. A .tar.gz install shows a manual-update note. Only a build with `HEADROOM_PACKAGED` checks; a development binary never does. Release builds take the tag's version (`HEADROOM_RELEASE_VERSION`), the MSI version comes from `update::msi_version`.
 
 ### Build rules for agent builders
 

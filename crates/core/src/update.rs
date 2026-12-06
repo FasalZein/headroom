@@ -325,7 +325,7 @@ pub fn verify(
     key.verify(sums, &sig, false).map_err(|_| UpdateError::BadSignature)?;
     let sums = std::str::from_utf8(sums).map_err(|_| UpdateError::BadSignature)?;
     let want = sums_line(sums, name).ok_or_else(|| UpdateError::NotListed(name.to_owned()))?;
-    let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let got = sha256_hex(&bytes);
     if !got.eq_ignore_ascii_case(want) {
         return Err(UpdateError::HashMismatch { asset: name.to_owned() });
     }
@@ -333,6 +333,11 @@ pub fn verify(
         name: name.to_owned(),
         bytes,
     })
+}
+
+/// The lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The hex digest on the SHA256SUMS line for `name` ("<hex>  <name>" or "<hex> *<name>").
@@ -493,7 +498,11 @@ pub fn download(http: &dyn HttpTransport, files: &OfferFiles, key: &TrustKey) ->
     })
 }
 
-/// The update lifecycle.
+/// A generation. Every check ticket, published offer and started install gets a fresh one; UI actions and worker
+/// results carry the generation they belong to, and [`Updater::step`] drops any that is not current.
+pub type Gen = u64;
+
+/// The phase of the update lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
     Idle,
@@ -511,32 +520,61 @@ pub enum UpdateState {
     },
 }
 
-/// What happened.
+/// What happened. Results and UI actions name the generation they belong to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Launch, the timer, or Check now.
     Check,
-    Checked(Result<Option<Offer>, String>),
-    /// The user pressed Install.
-    Install,
-    Downloaded(Result<(), String>),
-    Verified(Result<(), String>),
+    Checked {
+        generation: Gen,
+        result: Result<Option<Offer>, String>,
+    },
+    /// The user pressed Install on the row drawn for `Gen`.
+    Install(Gen),
+    Downloaded {
+        generation: Gen,
+        result: Result<(), String>,
+    },
+    Verified {
+        generation: Gen,
+        result: Result<(), String>,
+    },
     /// The install step started (Ok: the app relaunches) or failed.
-    Installed(Result<(), String>),
-    /// The user pressed Later: hide the row until the next check.
-    Later,
-    /// The user pressed Skip this version.
-    Skip,
+    Installed {
+        generation: Gen,
+        result: Result<(), String>,
+    },
+    /// Later on the row drawn for `Gen`: hide it until the next check.
+    Later(Gen),
+    /// Skip this version on the row drawn for `Gen`.
+    Skip(Gen),
+    /// Settings → General chose a channel.
+    SetChannel(Channel),
 }
 
 /// What the app must do next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    StartCheck,
-    StartDownload(Offer),
-    StartVerify(Offer),
-    StartInstall(Offer),
+    /// Check with these preferences (the machine's, never a fresh store read) and answer `Checked { generation }`.
+    StartCheck {
+        generation: Gen,
+        channel: Channel,
+        skipped: Option<Version>,
+    },
+    StartDownload {
+        generation: Gen,
+        offer: Offer,
+    },
+    /// Verify the download of `generation`.
+    StartVerify {
+        generation: Gen,
+    },
+    /// Install the bytes verified for `generation`.
+    StartInstall {
+        generation: Gen,
+    },
     SaveSkipped(Version),
+    SaveChannel(Channel),
 }
 
 impl UpdateState {
@@ -554,10 +592,13 @@ impl UpdateState {
     }
     /// True while work runs: a Check, Later or Skip is ignored then.
     pub fn busy(&self) -> bool {
+        matches!(self, UpdateState::Checking) || self.in_flight()
+    }
+    /// A download, verification or install runs.
+    fn in_flight(&self) -> bool {
         matches!(
             self,
-            UpdateState::Checking
-                | UpdateState::Downloading(_)
+            UpdateState::Downloading(_)
                 | UpdateState::Verifying(_)
                 | UpdateState::Ready(_)
                 | UpdateState::Installing(_)
@@ -565,35 +606,198 @@ impl UpdateState {
     }
 }
 
-/// The one transition function. Events that do not apply to the state change nothing.
-pub fn step(state: &UpdateState, event: Event) -> (UpdateState, Vec<Effect>) {
-    use UpdateState as S;
-    match (state, event) {
-        (s, Event::Check) if !s.busy() => (S::Checking, vec![Effect::StartCheck]),
-        (S::Checking, Event::Checked(Ok(Some(o)))) => (S::Available(o), Vec::new()),
-        (S::Checking, Event::Checked(Ok(None))) => (S::Idle, Vec::new()),
-        (S::Checking, Event::Checked(Err(reason))) => (S::Failed { reason, offer: None }, Vec::new()),
-        (S::Available(o) | S::Failed { offer: Some(o), .. }, Event::Install) if o.blocker.is_none() => {
-            (S::Downloading(o.clone()), vec![Effect::StartDownload(o.clone())])
+/// The update lifecycle of one process: the phase, the current generation and the preferences it checks with.
+/// [`Updater::step`] is the one transition function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Updater {
+    phase: UpdateState,
+    generation: Gen,
+    channel: Channel,
+    skipped: Option<Version>,
+    /// A packaged build (release marker set at build time); a development binary never checks.
+    packaged: bool,
+    /// The channel changed while a download, verification or install was in flight: its result is dropped and a
+    /// new check starts instead of a verify or install.
+    stale: bool,
+}
+
+impl Updater {
+    pub fn new(channel: Channel, skipped: Option<Version>, packaged: bool) -> Updater {
+        Updater {
+            phase: UpdateState::Idle,
+            generation: 0,
+            channel,
+            skipped,
+            packaged,
+            stale: false,
         }
-        (S::Downloading(o), Event::Downloaded(Ok(()))) => {
-            (S::Verifying(o.clone()), vec![Effect::StartVerify(o.clone())])
-        }
-        (S::Verifying(o), Event::Verified(Ok(()))) => (S::Ready(o.clone()), vec![Effect::StartInstall(o.clone())]),
-        (S::Ready(o), Event::Installed(Ok(()))) => (S::Installing(o.clone()), Vec::new()),
-        (S::Downloading(o), Event::Downloaded(Err(reason)))
-        | (S::Verifying(o), Event::Verified(Err(reason)))
-        | (S::Ready(o) | S::Installing(o), Event::Installed(Err(reason))) => (
-            S::Failed {
-                reason,
-                offer: Some(o.clone()),
-            },
-            Vec::new(),
-        ),
-        (S::Available(_) | S::Failed { .. }, Event::Later) => (S::Idle, Vec::new()),
-        (S::Available(o) | S::Failed { offer: Some(o), .. }, Event::Skip) => {
-            (S::Idle, vec![Effect::SaveSkipped(o.version.clone())])
-        }
-        _ => (state.clone(), Vec::new()),
     }
+    pub fn phase(&self) -> &UpdateState {
+        &self.phase
+    }
+    /// The generation a row drawn now binds its actions to.
+    pub fn generation(&self) -> Gen {
+        self.generation
+    }
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
+    pub fn skipped(&self) -> Option<&Version> {
+        self.skipped.as_ref()
+    }
+
+    fn check(&mut self) -> Vec<Effect> {
+        self.generation += 1;
+        self.stale = false;
+        self.phase = UpdateState::Checking;
+        vec![Effect::StartCheck {
+            generation: self.generation,
+            channel: self.channel,
+            skipped: self.skipped.clone(),
+        }]
+    }
+
+    /// Applies `event`; returns the effects to run. Events that do not apply (another generation, a busy phase)
+    /// change nothing.
+    pub fn step(&mut self, event: Event) -> Vec<Effect> {
+        use UpdateState as S;
+        let cur = self.generation;
+        let fail = |reason: String, o: &Offer| S::Failed {
+            reason,
+            offer: Some(o.clone()),
+        };
+        match (&self.phase, event) {
+            (s, Event::Check) if self.packaged && !s.busy() => self.check(),
+            (S::Checking, Event::Checked { generation, result }) if generation == cur => {
+                self.phase = match result {
+                    Ok(Some(o)) if Some(&o.version) != self.skipped.as_ref() => S::Available(o),
+                    Ok(_) => S::Idle,
+                    Err(reason) => S::Failed { reason, offer: None },
+                };
+                Vec::new()
+            }
+            (S::Available(o) | S::Failed { offer: Some(o), .. }, Event::Install(generation))
+                if generation == cur && o.blocker.is_none() =>
+            {
+                let offer = o.clone();
+                self.generation += 1;
+                self.phase = S::Downloading(offer.clone());
+                vec![Effect::StartDownload {
+                    generation: self.generation,
+                    offer,
+                }]
+            }
+            (
+                S::Downloading(_) | S::Verifying(_),
+                Event::Downloaded { generation, .. } | Event::Verified { generation, .. },
+            ) if generation == cur && self.stale => self.check(),
+            (S::Downloading(o), Event::Downloaded { generation, result }) if generation == cur => match result {
+                Ok(()) => {
+                    self.phase = S::Verifying(o.clone());
+                    vec![Effect::StartVerify { generation }]
+                }
+                Err(r) => {
+                    self.phase = fail(r, o);
+                    Vec::new()
+                }
+            },
+            (S::Verifying(o), Event::Verified { generation, result }) if generation == cur => match result {
+                Ok(()) => {
+                    self.phase = S::Ready(o.clone());
+                    vec![Effect::StartInstall { generation }]
+                }
+                Err(r) => {
+                    self.phase = fail(r, o);
+                    Vec::new()
+                }
+            },
+            (
+                S::Ready(o),
+                Event::Installed {
+                    generation,
+                    result: Ok(()),
+                },
+            ) if generation == cur => {
+                self.phase = S::Installing(o.clone());
+                Vec::new()
+            }
+            (
+                S::Ready(o) | S::Installing(o),
+                Event::Installed {
+                    generation,
+                    result: Err(r),
+                },
+            ) if generation == cur => {
+                if self.stale {
+                    return self.check();
+                }
+                self.phase = fail(r, o);
+                Vec::new()
+            }
+            (S::Available(_) | S::Failed { .. }, Event::Later(generation)) if generation == cur => {
+                self.phase = S::Idle;
+                Vec::new()
+            }
+            (S::Available(o) | S::Failed { offer: Some(o), .. }, Event::Skip(generation)) if generation == cur => {
+                let v = o.version.clone();
+                self.skipped = Some(v.clone());
+                self.generation += 1;
+                self.phase = S::Idle;
+                vec![Effect::SaveSkipped(v)]
+            }
+            (s, Event::SetChannel(c)) if c != self.channel => {
+                self.channel = c;
+                let mut fx = vec![Effect::SaveChannel(c)];
+                if s.in_flight() {
+                    self.stale = true;
+                } else if self.packaged {
+                    fx.extend(self.check());
+                } else {
+                    self.generation += 1;
+                }
+                fx
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The MSI ProductVersion for a release version. Windows Installer compares only major.minor.build (each field
+/// at most 255.255.65535), so a pre-release must sort below its release and above the previous one: build =
+/// patch * 1000 + stage, where alpha.N is N, beta.N is 300 + N, rc.N is 600 + N (N < 300) and a release is 999.
+/// Other pre-release forms have no MSI version.
+pub fn msi_version(v: &Version) -> Option<String> {
+    if v.major > 255 || v.minor > 255 || v.patch > 64 {
+        return None;
+    }
+    let stage = match v.pre.as_slice() {
+        [] => 999,
+        [tag, n] if numeric(n) => {
+            let n: u64 = n.parse().ok().filter(|n| *n < 300)?;
+            match tag.as_str() {
+                "alpha" => n,
+                "beta" => 300 + n,
+                "rc" => 600 + n,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(format!("{}.{}.{}", v.major, v.minor, v.patch * 1000 + stage))
+}
+
+/// This binary's version: the release version the build was given (`HEADROOM_RELEASE_VERSION`, from the tag,
+/// pre-release suffix included) or else the crate version. A release version must be the crate version or that
+/// version with a pre-release suffix.
+pub fn build_version(crate_version: &str, release: Option<&str>) -> Result<Version, String> {
+    let krate =
+        Version::parse(crate_version).ok_or_else(|| format!("crate version {crate_version:?} is not a version"))?;
+    let Some(r) = release else { return Ok(krate) };
+    let v = Version::parse(r).ok_or_else(|| format!("HEADROOM_RELEASE_VERSION {r:?} is not a version"))?;
+    if (v.major, v.minor, v.patch) != (krate.major, krate.minor, krate.patch) || krate.is_prerelease() && v != krate {
+        return Err(format!(
+            "HEADROOM_RELEASE_VERSION {r} does not match the crate version {crate_version}"
+        ));
+    }
+    Ok(v)
 }

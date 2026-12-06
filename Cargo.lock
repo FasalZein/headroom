@@ -1371,6 +1371,7 @@ dependencies = [
  "rune",
  "rune-headless",
  "rune-notify",
+ "rustix 1.1.6",
  "serde_json",
 ]
 
