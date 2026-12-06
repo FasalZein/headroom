@@ -40,6 +40,64 @@ pub fn without_hidden(snapshot: &Snapshot, hidden: &[AccountId]) -> Snapshot {
     }
 }
 
+/// The Snapshot without the limits the user hid (limit menu Hide), so a merged card (Unify) pools
+/// only the copies its members show and every summary skips them. Raw history and the Usage Feed
+/// keep reading the unfiltered Snapshot.
+pub fn without_hidden_limits(snapshot: &Snapshot, prefs: &[headroom_core::LimitPref]) -> Snapshot {
+    let mut s = snapshot.clone();
+    for a in &mut s.accounts {
+        if let AccountStatus::Ok(r) = &mut a.status {
+            r.windows.retain(|w| !limit_pref(prefs, &a.id, &w.id).1);
+        }
+    }
+    s
+}
+
+/// Unify Accounts: the pins as the merged cards of `shown` carry them. A merged card
+/// (`<provider>:unified`, `dashboard::displayed`) stands for every read Account of its Provider
+/// in `listed` that `shown` no longer lists; it is pinned when any member is pinned, and its limit
+/// is pinned when any member pinned its copy. Returns (pinned ids, limit prefs) with the merged
+/// entries added to the stored ones.
+pub fn unified_prefs(
+    listed: &Snapshot,
+    shown: &Snapshot,
+    pinned: &[String],
+    prefs: &[headroom_core::LimitPref],
+) -> (Vec<String>, Vec<headroom_core::LimitPref>) {
+    let mut pins = pinned.to_vec();
+    let mut limit = prefs.to_vec();
+    for card in shown.accounts.iter().filter(|a| a.id.ends_with(":unified")) {
+        let members = unified_members(listed, shown, card.provider);
+        if members.iter().any(|m| pinned.contains(m)) && !pins.contains(&card.id) {
+            pins.push(card.id.clone());
+        }
+        let AccountStatus::Ok(r) = &card.status else { continue };
+        for w in &r.windows {
+            if members.iter().any(|m| limit_pref(prefs, m, &w.id).0) {
+                limit.push(headroom_core::LimitPref {
+                    account: AccountId::new(card.id.clone()),
+                    window: w.id.clone(),
+                    pinned: true,
+                    hidden: false,
+                });
+            }
+        }
+    }
+    (pins, limit)
+}
+
+/// The Accounts a merged card of `provider` stands for: the read Accounts of `listed` that the
+/// shown (merged) Snapshot no longer lists.
+pub fn unified_members(listed: &Snapshot, shown: &Snapshot, provider: ProviderId) -> Vec<String> {
+    listed
+        .accounts
+        .iter()
+        .filter(|a| a.provider == provider && matches!(a.status, AccountStatus::Ok(_)))
+        .filter(|a| !shown.accounts.iter().any(|s| s.id == a.id))
+        .map(|a| a.id.clone())
+        .collect()
+}
+
 /// Replaces each Account's last successful reading with the one in `snapshot`, if it read.
 pub fn remember_ok(last: &mut Vec<LastOk>, snapshot: &Snapshot) {
     for a in &snapshot.accounts {
@@ -184,7 +242,7 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
             entries
         })
         .collect();
-    let b = priority::board(&board_accounts, input.now, input.thresholds, true);
+    let b = priority::board(&board_accounts, input.now, input.thresholds, input.use_it_or_lose_it);
     let who = |id: &str| {
         accounts.iter().find(|a| a.id == id).map_or_else(String::new, |a| {
             format!(
@@ -198,7 +256,11 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
         key: format!("pri-{n}"),
         account_id: id.to_owned(),
         who: who(id),
-        limit: limit_of(w, input.now, false, input.h24, input.thresholds, &input.prefs),
+        // The row's menu offers Unpin when this limit is pinned on its own (as in All usage).
+        limit: Limit {
+            pinned: limit_pref(input.limit_prefs, id, &w.id).0,
+            ..limit_of(w, input.now, false, input.h24, input.thresholds, &input.prefs)
+        },
     };
     let mut n = 0;
     let mut next = || {
@@ -427,12 +489,19 @@ pub fn model(input: &Input) -> Model {
                 _ => None,
             })
         };
+        // Hidden limits leave the summary too: it names only limits the rows show.
+        let visible =
+            |a: &AccountSnapshot, w: &headroom_core::UsageWindow| !limit_pref(input.limit_prefs, &a.id, &w.id).1;
         let over = fresh()
-            .flat_map(|(_, r)| r.current_windows(input.now))
+            .flat_map(|(a, r)| r.current_windows(input.now).filter(move |w| visible(a, w)))
             .filter(|w| w.percent_used.value() >= f64::from(input.thresholds.warn()))
             .count();
         let next = fresh()
-            .flat_map(|(a, r)| r.current_windows(input.now).map(move |w| (a, w)))
+            .flat_map(|(a, r)| {
+                r.current_windows(input.now)
+                    .filter(move |w| visible(a, w))
+                    .map(move |w| (a, w))
+            })
             .filter_map(|(a, w)| w.resets_at.map(|t| (t, a, w)))
             .min_by_key(|(t, _, _)| t.0);
         Header::Limits {

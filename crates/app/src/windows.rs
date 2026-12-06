@@ -64,10 +64,14 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         .snapshot
         .as_ref()
         .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
-    let shown = listed
-        .as_ref()
-        .map(|snap| dashboard::displayed(snap, &prefs, &pinned, now()));
-    let mut model = model_of(s, shown.as_ref());
+    let shown = listed.as_ref().map(|snap| presented(s, snap, &prefs));
+    let (pinned, limit_prefs) = shown.as_ref().map_or_else(
+        || (pinned, lock(&LIMIT_PREFS).clone()),
+        |p| (p.pinned.clone(), p.limit_prefs.clone()),
+    );
+    let listed = shown.as_ref().map(|p| p.visible.clone());
+    let shown = shown.map(|p| p.shown);
+    let mut model = model_of(s, shown.as_ref(), &pinned, &limit_prefs);
     // The drawer shows the same Reset Credit panel as the popup (one stored spend per Account).
     reset_spend::decorate(&mut model);
     // A merged row's credits: one panel per owning Account, under that Account's id, so Use
@@ -181,12 +185,17 @@ pub(super) static DASHBOARD: Mutex<Option<rune::WindowHandle>> = Mutex::new(None
 /// card's credits per owning Account, and every spend panel decorated (owners under their own ids).
 pub(super) fn popup_model(s: &Popup, listed: Option<&Snapshot>) -> view::Model {
     let prefs = *lock(&PREFS);
-    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
-    let shown = listed.map(|snap| dashboard::displayed(snap, &prefs, &pinned, now()));
-    let mut model = model_of(s, shown.as_ref());
-    if let Some(listed) = listed {
-        view::attach_owners(&mut model, listed, &prefs, now());
-    }
+    let mut model = match listed.map(|snap| presented(s, snap, &prefs)) {
+        Some(p) => {
+            let mut model = model_of(s, Some(&p.shown), &p.pinned, &p.limit_prefs);
+            view::attach_owners(&mut model, &p.visible, &prefs, now());
+            model
+        }
+        None => {
+            let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
+            model_of(s, None, &pinned, &lock(&LIMIT_PREFS).clone())
+        }
+    };
     reset_spend::decorate(&mut model);
     for sec in &mut model.sections {
         for a in sec.accounts.iter_mut().filter(|a| !a.owners.is_empty()) {
@@ -196,6 +205,30 @@ pub(super) fn popup_model(s: &Popup, listed: Option<&Snapshot>) -> view::Model {
         }
     }
     model
+}
+
+/// What the popup, the Dashboard and a share card present of the listed Snapshot (hidden Accounts
+/// already left out): `visible` drops hidden limits, `shown` merges it under Unify Accounts, and
+/// `pinned` / `limit_prefs` carry the members' pins onto their merged cards.
+pub(super) struct Presented {
+    pub visible: Snapshot,
+    pub shown: Snapshot,
+    pub pinned: Vec<String>,
+    pub limit_prefs: Vec<headroom_core::LimitPref>,
+}
+
+pub(super) fn presented(s: &Popup, listed: &Snapshot, prefs: &headroom_core::display::DisplayPrefs) -> Presented {
+    let stored = lock(&LIMIT_PREFS).clone();
+    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
+    let visible = view::without_hidden_limits(listed, &stored);
+    let shown = dashboard::displayed(&visible, prefs, &pinned, now());
+    let (pinned, limit_prefs) = view::unified_prefs(&visible, &shown, &pinned, &stored);
+    Presented {
+        visible,
+        shown,
+        pinned,
+        limit_prefs,
+    }
 }
 
 /// A model holding only `accounts` (to decorate owner credit views with their spend state).
@@ -256,7 +289,12 @@ pub(super) fn pin_account(id: &str, on: bool) {
     }
 }
 
-pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
+pub(super) fn model_of(
+    s: &Popup,
+    shown: Option<&Snapshot>,
+    pinned: &[String],
+    limit_prefs: &[headroom_core::LimitPref],
+) -> view::Model {
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     // Provider sections in the order of their first Account in the user's order, then the rest.
@@ -270,7 +308,6 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
             order.push(p);
         }
     }
-    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
     let mut model = view::model(&view::Input {
         snapshot: shown,
         last_ok: &s.last_ok,
@@ -284,17 +321,22 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         sign_in: &SIGN_IN,
         thresholds: *lock(&THRESHOLDS),
         prefs: *lock(&PREFS),
-        pinned: &pinned,
-        limit_prefs: &lock(&LIMIT_PREFS),
+        pinned,
+        limit_prefs,
+        use_it_or_lose_it: USE_IT_OR_LOSE_IT.load(std::sync::atomic::Ordering::Relaxed),
     });
     if let Some(tab) = s.tab {
         model.tab = tab;
     }
     for a in model.sections.iter_mut().flat_map(|sec| sec.accounts.iter_mut()) {
-        a.pinned = s.pinned.iter().any(|p| p.as_str() == a.id);
+        a.pinned = pinned.contains(&a.id);
     }
     model
 }
+
+/// Settings > Alerts > Use it or lose it: also turns on Priority's section of that name (spec: "off
+/// unless its setting is on"). Read at launch and after each change.
+pub(super) static USE_IT_OR_LOSE_IT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The user's Account order (Settings drag; state store), read at launch and after each change.
 pub(super) static ACCOUNT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -505,6 +547,7 @@ pub(crate) fn snap_share(path: &std::path::Path) {
         prefs: headroom_core::display::DisplayPrefs::default(),
         pinned: &[],
         limit_prefs: &[],
+        use_it_or_lose_it: false,
     });
     let account = model.sections[0].accounts[0].clone();
     let body = if std::env::var("HEADROOM_SNAP_SHARE_PRIORITY").is_ok() {
@@ -555,6 +598,7 @@ pub(super) fn load_view_settings(store: &Store) {
     }
     match store.settings() {
         Ok(s) => {
+            USE_IT_OR_LOSE_IT.store(s.notify_use_it_or_lose_it, std::sync::atomic::Ordering::Relaxed);
             *lock(&THRESHOLDS) = headroom_core::AlertThresholds::from_percents(&s.thresholds)
                 .unwrap_or(headroom_core::AlertThresholds::DEFAULT);
             let v = match s.appearance {
@@ -800,6 +844,7 @@ pub(crate) fn snap_popup(state: &str) {
             prefs: *lock(&PREFS),
             pinned: &["claude:work".to_owned()],
             limit_prefs: &[],
+            use_it_or_lose_it: false,
         });
         view::attach_owners(&mut model, &snap, &prefs, UnixTime(t));
         let actions = view::Actions {

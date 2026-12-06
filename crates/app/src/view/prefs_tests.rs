@@ -1,0 +1,244 @@
+//! Pin, hide and section-setting semantics of the popup model (review chunk B/C P1s).
+
+use super::{Header, Input, model, unified_prefs, without_hidden_limits};
+use headroom_core::display::DisplayPrefs;
+use headroom_core::{
+    AccountId, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, LimitPref, Percent, ProviderId,
+    Snapshot, UnixTime, UsageReport, UsageWindow,
+};
+use hegel::TestCase;
+use hegel::generators as gs;
+
+const NOW: i64 = 1_800_000_000;
+
+fn window(id: &str, pct: f64, reset_in: i64, duration: u64) -> UsageWindow {
+    UsageWindow {
+        id: id.into(),
+        label: format!("Label-{id}"),
+        percent_used: Percent::clamped(pct).expect("finite"),
+        resets_at: Some(UnixTime(NOW + reset_in)),
+        duration_secs: Some(duration),
+    }
+}
+
+fn account(id: &str, provider: ProviderId, windows: Vec<UsageWindow>) -> AccountSnapshot {
+    AccountSnapshot {
+        id: id.into(),
+        provider,
+        source: AccountSource::Detected,
+        label: format!("name-{id}"),
+        status: AccountStatus::Ok(UsageReport {
+            reset_credits: None,
+            subscription: None,
+            balances: Vec::new(),
+            windows,
+        }),
+    }
+}
+
+fn input<'a>(
+    snapshot: &'a Snapshot,
+    pinned: &'a [String],
+    limit_prefs: &'a [LimitPref],
+    use_it_or_lose_it: bool,
+) -> Input<'a> {
+    Input {
+        snapshot: Some(snapshot),
+        last_ok: &[],
+        retry_at: &|_| None,
+        broken_since: &|_| None,
+        reading: false,
+        interval_secs: 300,
+        order: &[ProviderId::Claude, ProviderId::Codex],
+        now: UnixTime(NOW),
+        h24: true,
+        sign_in: &[],
+        thresholds: AlertThresholds::DEFAULT,
+        prefs: DisplayPrefs::default(),
+        pinned,
+        limit_prefs,
+        use_it_or_lose_it,
+    }
+}
+
+fn pref(account: &str, window: &str, pinned: bool, hidden: bool) -> LimitPref {
+    LimitPref {
+        account: AccountId::new(account),
+        window: window.into(),
+        pinned,
+        hidden,
+    }
+}
+
+// Requirement (docs/spec.md:265 "Use it or lose it ... off unless its setting is on"): a lightly used
+// weekly limit that refills within 24 hours is listed under that section exactly when the setting
+// is on, whatever else the board shows.
+#[hegel::test(test_cases = 200)]
+fn use_it_or_lose_it_section_follows_its_setting(tc: TestCase) {
+    let on = tc.draw(gs::booleans());
+    let pct = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(40.0));
+    let reset_in = tc.draw(gs::integers::<i64>().min_value(60).max_value(23 * 3600));
+    let snapshot = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: vec![account(
+            "codex:a",
+            ProviderId::Codex,
+            vec![window("weekly", pct, reset_in, 7 * 86_400)],
+        )],
+    };
+    let m = model(&input(&snapshot, &[], &[], on));
+    let listed = m.priority.sections.iter().any(|s| s.title == "Use it or lose it");
+    assert_eq!(listed, on, "{:?}", m.priority.sections);
+}
+
+// Requirement (review P1 view/model.rs:197; upstream "A metric: Pin or Unpin, and Hide"): a limit
+// pinned on its own shows as pinned on its Priority row, so that row's menu offers Unpin; an
+// unpinned limit's row offers Pin.
+#[hegel::test(test_cases = 200)]
+fn priority_rows_carry_each_limits_own_pin(tc: TestCase) {
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+    let pins: Vec<bool> = (0..n).map(|_| tc.draw(gs::booleans())).collect();
+    let windows: Vec<UsageWindow> = (0..n).map(|k| window(&format!("w{k}"), 90.0, 3600, 18_000)).collect();
+    let snapshot = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: vec![account("claude:a", ProviderId::Claude, windows)],
+    };
+    let prefs: Vec<LimitPref> = pins
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p)
+        .map(|(k, _)| pref("claude:a", &format!("w{k}"), true, false))
+        .collect();
+    let m = model(&input(&snapshot, &[], &prefs, false));
+    let rows: Vec<_> = m.priority.sections.iter().flat_map(|s| &s.rows).collect();
+    assert_eq!(rows.len(), n, "{:?}", m.priority.sections);
+    for r in rows {
+        let k: usize = r.limit.window_id[1..].parse().expect("index");
+        assert_eq!(r.limit.pinned, pins[k], "{}", r.limit.window_id);
+    }
+}
+
+// Requirement (review P1 view/model.rs:431/433, b3dad28 "hidden limits leave both tabs"): the popup
+// summary counts and names only limits the user did not hide.
+#[hegel::test(test_cases = 300)]
+fn summary_skips_hidden_limits(tc: TestCase) {
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+    let drawn: Vec<(f64, i64, bool)> = (0..n)
+        .map(|_| {
+            (
+                tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0)),
+                tc.draw(gs::integers::<i64>().min_value(60).max_value(86_400)),
+                tc.draw(gs::booleans()),
+            )
+        })
+        .collect();
+    let windows = drawn
+        .iter()
+        .enumerate()
+        .map(|(k, (p, r, _))| window(&format!("w{k}"), *p, *r, 7 * 86_400))
+        .collect();
+    let snapshot = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: vec![account("claude:a", ProviderId::Claude, windows)],
+    };
+    let prefs: Vec<LimitPref> = drawn
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.2)
+        .map(|(k, _)| pref("claude:a", &format!("w{k}"), false, true))
+        .collect();
+    let m = model(&input(&snapshot, &[], &prefs, false));
+    let warn = f64::from(AlertThresholds::DEFAULT.warn());
+    let want_over = drawn.iter().filter(|d| !d.2 && d.0 >= warn).count();
+    let soonest = drawn
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| !d.2)
+        .min_by_key(|(_, d)| d.1)
+        .map(|(k, _)| k);
+    match m.header {
+        Header::Limits { over, next_refill } => {
+            assert_eq!(over, want_over, "{drawn:?}");
+            match soonest {
+                Some(k) => {
+                    let line = next_refill.expect("a refill");
+                    assert!(line.contains(&format!("label-w{k}")), "{line} {drawn:?}");
+                }
+                None => assert_eq!(next_refill, None),
+            }
+        }
+        h => panic!("header {h:?}"),
+    }
+}
+
+// Requirement (review P1 dashboard/shown.rs:35; spec:265 "Pins are Pinned Accounts"; upstream "Pin and
+// Hide on a unified row act on every account's copy"): with Unify on, a limit hidden on every member
+// leaves the merged card, a member's pin (whole Account or one limit) pins the merged card or its
+// limit, and nothing is pinned when no member is.
+#[hegel::test(test_cases = 200)]
+fn merged_cards_keep_member_pins_and_hides(tc: TestCase) {
+    let members = ["claude:a", "claude:b"];
+    let hidden_on: Vec<bool> = members.iter().map(|_| tc.draw(gs::booleans())).collect();
+    let account_pin: Vec<bool> = members.iter().map(|_| tc.draw(gs::booleans())).collect();
+    let limit_pin: Vec<bool> = members.iter().map(|_| tc.draw(gs::booleans())).collect();
+    let listed = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: members
+            .iter()
+            .map(|id| {
+                account(
+                    id,
+                    ProviderId::Claude,
+                    vec![
+                        window("five", 30.0, 3600, 18_000),
+                        window("week", 50.0, 7200, 7 * 86_400),
+                    ],
+                )
+            })
+            .collect(),
+    };
+    let mut prefs: Vec<LimitPref> = Vec::new();
+    for (i, id) in members.iter().enumerate() {
+        if hidden_on[i] {
+            prefs.push(pref(id, "five", false, true));
+        }
+        if limit_pin[i] {
+            prefs.push(pref(id, "week", true, false));
+        }
+    }
+    let pinned: Vec<String> = members
+        .iter()
+        .zip(&account_pin)
+        .filter(|(_, p)| **p)
+        .map(|(id, _)| (*id).to_owned())
+        .collect();
+    let mut display = DisplayPrefs::default();
+    display.unify.claude = true;
+    let visible = without_hidden_limits(&listed, &prefs);
+    let shown = crate::dashboard::displayed(&visible, &display, &pinned, UnixTime(NOW));
+    assert_eq!(shown.accounts.len(), 1, "{shown:?}");
+    let card = &shown.accounts[0];
+    let AccountStatus::Ok(r) = &card.status else {
+        panic!("merged card read")
+    };
+    let has_five = r.windows.iter().any(|w| w.id == "five");
+    assert_eq!(has_five, !hidden_on.iter().all(|h| *h), "{:?}", r.windows);
+    let (pins, limit) = unified_prefs(&visible, &shown, &pinned, &prefs);
+    assert_eq!(pins.contains(&card.id), account_pin.iter().any(|p| *p));
+    let week_pinned = limit
+        .iter()
+        .any(|p| p.account.as_str() == card.id && p.window == "week" && p.pinned);
+    assert_eq!(week_pinned, limit_pin.iter().any(|p| *p));
+    // Priority puts the merged card's pinned limit under Pinned.
+    let mut inp = input(&shown, &pins, &limit, false);
+    inp.prefs = display;
+    let m = model(&inp);
+    let pinned_rows = m
+        .priority
+        .sections
+        .iter()
+        .find(|s| s.title == "Pinned")
+        .map_or(0, |s| s.rows.len());
+    let any_pin = account_pin.iter().any(|p| *p) || limit_pin.iter().any(|p| *p);
+    assert_eq!(pinned_rows > 0, any_pin, "{:?}", m.priority.sections);
+}

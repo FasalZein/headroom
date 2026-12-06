@@ -13,6 +13,8 @@ use rune::{El, ScrollSpec, SystemMaterial, Transition, Tx, col, row};
 mod credit;
 mod model;
 mod popup;
+#[cfg(test)]
+mod prefs_tests;
 mod shared;
 mod update;
 pub(crate) use self::credit::*;
@@ -54,6 +56,8 @@ pub struct Input<'a> {
     pub pinned: &'a [String],
     /// Limits pinned to Priority or hidden (limit menu; state store).
     pub limit_prefs: &'a [headroom_core::LimitPref],
+    /// Priority's Use it or lose it section (off unless the Alerts setting of that name is on).
+    pub use_it_or_lose_it: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -307,6 +311,7 @@ mod tests {
             prefs,
             pinned: &[],
             limit_prefs: &[],
+            use_it_or_lose_it: false,
         });
         super::attach_owners(&mut m, &listed, &prefs, UnixTime(now));
         let cards = &m.sections[0].accounts;
@@ -395,6 +400,7 @@ mod tests {
             prefs,
             pinned: &[],
             limit_prefs: &limit_prefs,
+            use_it_or_lose_it: false,
         });
         let a = &m.sections[0].accounts[0];
         if lp_hidden {
@@ -506,6 +512,7 @@ mod tests {
             prefs: DisplayPrefs::default(),
             pinned: &[],
             limit_prefs: &[],
+            use_it_or_lose_it: false,
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());
@@ -602,6 +609,7 @@ mod tests {
             prefs: DisplayPrefs::default(),
             pinned: &[],
             limit_prefs: &[],
+            use_it_or_lose_it: false,
         });
         // A window is current until its reset time has come (a reset at now has passed).
         let current = |reset: &Option<i64>| reset.is_none_or(|r| r > now);
