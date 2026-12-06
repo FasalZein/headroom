@@ -385,7 +385,8 @@ pub(crate) fn flip_display(t: headroom::interact::Toggle) {
 /// Replace key and Remove (with its confirm) open Settings > Accounts, where those editors live.
 pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction) {
     use headroom::interact::AccountAction as A;
-    eprintln!("headroom: account menu {id}: {action:?}");
+    // No Account id in the log: a legacy id can be derived from the login e-mail.
+    eprintln!("headroom: account menu: {action:?}");
     match action {
         A::Refresh => start_round(Trigger::RefreshNow),
         A::Pin(on) => pin_account(id, on),
@@ -414,27 +415,52 @@ pub(crate) fn show_tab(tab: headroom_core::display::DefaultTab) {
 /// Limits pinned to Priority or hidden (state store), read at launch and after each change.
 pub(crate) static LIMIT_PREFS: Mutex<Vec<headroom_core::LimitPref>> = Mutex::new(Vec::new());
 
-/// A limit menu pick (popup; the Dashboard can reuse it): stores the choice, then redraws.
+/// A limit menu pick (popup, Dashboard): stores the choice, then redraws. On a merged card (Unify
+/// Accounts) it acts on every member Account's copy of the limit (OpenUsage "Pin and Hide on a
+/// unified row act on every account's copy"): the merged card is no stored Account.
 pub(crate) fn limit_action(account: &str, window: &str, action: headroom::interact::LimitAction) {
-    use headroom::interact::LimitAction as L;
     eprintln!("headroom: limit menu {window} {action:?}");
-    let saved = lock(&ctx().store).as_ref().map(|store| {
-        let (pinned, hidden) = view::limit_pref(&lock(&LIMIT_PREFS), account, window);
-        let (pinned, hidden) = match action {
-            L::Pin(on) => (on, hidden),
-            L::Hide => (pinned, true),
+    if !account.ends_with(":unified") {
+        save_limit_action(&[account.to_owned()], window, action);
+        ctx().app.update(|_, _| {});
+        return;
+    }
+    let (account, window) = (account.to_owned(), window.to_owned());
+    ctx().app.update(move |s, _| {
+        let Some(snap) = s.snapshot.as_ref() else { return };
+        let listed = in_user_order(view::without_hidden(snap, &s.hidden));
+        let p = presented(s, &listed, &lock(&PREFS));
+        let Some(card) = p.shown.accounts.iter().find(|a| a.id == account) else {
+            eprintln!("headroom: limit menu: the merged card is no longer shown");
+            return;
         };
-        store
-            .set_limit_pref(&AccountId::new(account), window, pinned, hidden)
-            .and_then(|()| store.limit_prefs())
+        let reports = |id: &str| {
+            listed.accounts.iter().any(|a| {
+                a.id == id && matches!(&a.status, headroom_core::AccountStatus::Ok(r) if r.windows.iter().any(|w| w.id == window))
+            })
+        };
+        let members: Vec<String> = view::unified_members(&listed, &p.shown, card.provider)
+            .into_iter()
+            .filter(|m| reports(m))
+            .collect();
+        save_limit_action(&members, &window, action);
+    });
+}
+
+/// Stores `action` on the limit `window` of each Account in `accounts` (no redraw).
+fn save_limit_action(accounts: &[String], window: &str, action: headroom::interact::LimitAction) {
+    let saved = lock(&ctx().store).as_ref().map(|store| {
+        for account in accounts {
+            let (_, hidden) = view::limit_pref(&lock(&LIMIT_PREFS), account, window);
+            let (pinned, hidden) = headroom::interact::limit_after(hidden, action);
+            store.set_limit_pref(&AccountId::new(account.as_str()), window, pinned, hidden)?;
+        }
+        store.limit_prefs()
     });
     match saved {
-        Some(Ok(p)) => {
-            *lock(&LIMIT_PREFS) = p;
-            ctx().app.update(|_, _| {});
-        }
-        Some(Err(e)) => eprintln!("headroom: limit {account} {window}: {e}"),
-        None => eprintln!("headroom: limit {account} {window}: no state store"),
+        Some(Ok(p)) => *lock(&LIMIT_PREFS) = p,
+        Some(Err(e)) => eprintln!("headroom: limit {window}: {e}"),
+        None => eprintln!("headroom: limit {window}: no state store"),
     }
 }
 

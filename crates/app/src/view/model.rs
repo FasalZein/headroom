@@ -403,6 +403,7 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
             },
             removable: a.source == AccountSource::SignedIn && !a.id.ends_with(":unified"),
             can_share: true,
+            merged: a.id.ends_with(":unified"),
         },
         owners: Vec::new(),
     }

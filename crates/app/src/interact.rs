@@ -137,9 +137,19 @@ pub struct AccountMenu {
     pub removable: bool,
     /// Share screenshot needs the card renderer (false where it is unavailable).
     pub can_share: bool,
+    /// A merged card (Unify Accounts): no stored Account, so no Rename, Pin, Hide or sign-in; the
+    /// Provider menu turns Unify off.
+    pub merged: bool,
 }
 
 pub fn account_menu(a: AccountMenu) -> Vec<Entry<AccountAction>> {
+    if a.merged {
+        let mut m = vec![item(AccountAction::Refresh, "Refresh")];
+        if a.can_share {
+            m.push(item(AccountAction::ShareScreenshot, "Share screenshot"));
+        }
+        return m;
+    }
     let mut m = vec![
         item(AccountAction::Refresh, "Refresh"),
         item(AccountAction::Rename, "Rename…"),
@@ -173,8 +183,18 @@ pub fn account_menu(a: AccountMenu) -> Vec<Entry<AccountAction>> {
 pub enum LimitAction {
     /// Pin (true) or unpin the limit to the Priority tab's Pinned section.
     Pin(bool),
-    /// Hide the limit from both popup tabs.
+    /// Hide the limit from both popup tabs (and unpin it). Settings > Accounts > More > Show hidden
+    /// limits brings it back.
     Hide,
+}
+
+/// The stored (pinned, hidden) of a limit whose hidden flag is `hidden`, after `action`: hiding a pinned limit unpins it
+/// (upstream dashboard.md "Hiding a pinned metric unpins it").
+pub fn limit_after(hidden: bool, action: LimitAction) -> (bool, bool) {
+    match action {
+        LimitAction::Pin(on) => (on, hidden),
+        LimitAction::Hide => (false, true),
+    }
 }
 
 pub fn limit_menu(pinned: bool) -> Vec<Entry<LimitAction>> {

@@ -32,6 +32,7 @@ pub(crate) fn card_priority(p: &view::Priority) -> view::Priority {
         .chain(p.used_up.iter_mut())
     {
         r.who = strip(&r.who);
+        r.limit = card_limit(&r.limit);
     }
     for (who, why) in &mut p.notices {
         *who = strip(who);
@@ -40,7 +41,25 @@ pub(crate) fn card_priority(p: &view::Priority) -> view::Priority {
     p
 }
 
-/// The card's account with every e-mail removed from its texts and no live panels.
+/// A limit row as a shared card paints it: every text without e-mails (provider-supplied limit
+/// labels can hold one, e.g. a Claude scope display name).
+fn card_limit(l: &hairline::Limit) -> hairline::Limit {
+    let strip = headroom::privacy::strip_emails;
+    let opt = |t: &Option<String>| t.as_deref().map(strip);
+    hairline::Limit {
+        label: strip(&l.label),
+        amount: opt(&l.amount),
+        amount_tip: opt(&l.amount_tip),
+        reset: opt(&l.reset),
+        reset_tip: opt(&l.reset_tip),
+        pace: opt(&l.pace),
+        ..l.clone()
+    }
+}
+
+/// The card's account with every e-mail removed from its texts and no live panels: no notice,
+/// spend or Reset Credit panel, and no per-owner credit panels of a merged card (they name each
+/// owning Account).
 pub(crate) fn card_account(a: &AccountView) -> AccountView {
     let strip = headroom::privacy::strip_emails;
     let mut a = a.clone();
@@ -49,6 +68,8 @@ pub(crate) fn card_account(a: &AccountView) -> AccountView {
     a.notice = None;
     a.spend = None;
     a.reset_credits = None;
+    a.owners = Vec::new();
+    a.limits = a.limits.iter().map(card_limit).collect();
     a.balances = a.balances.iter().map(|b| strip(b)).collect();
     a
 }
@@ -152,16 +173,60 @@ mod tests {
     use hegel::TestCase;
     use hegel::generators as gs;
 
-    // Requirement (Share screenshot: e-mails left out): no text of a shared card holds an e-mail.
+    fn limit(label: String) -> headroom::hairline::Limit {
+        headroom::hairline::Limit {
+            window_id: "w".into(),
+            pinned: false,
+            label,
+            percent: Some(90.0),
+            elapsed: None,
+            reset: Some("in 2h".into()),
+            pace: None,
+            stale: false,
+            amount: Some("10% left".into()),
+            amount_tip: None,
+            reset_tip: None,
+            thresholds: headroom_core::AlertThresholds::DEFAULT,
+        }
+    }
+
+    // Requirement (Share screenshot: e-mails left out, docs/spec.md:337; review P1 share.rs:44/46): no
+    // text of a shared card holds an e-mail, including a merged card's credit owners and
+    // provider-supplied limit labels, while the non-identifying name text survives.
     #[hegel::test(test_cases = 200)]
     fn a_shared_card_holds_no_email(tc: TestCase) {
-        let name = tc.draw(gs::text().max_size(12));
+        let name = tc.draw(
+            gs::text()
+                .alphabet("abcdefghijklmnopqrstuvwxyz")
+                .min_size(1)
+                .max_size(12),
+        );
+        let owner = |id: &str, mail: &str| AccountView {
+            id: id.into(),
+            label: format!("{name} {mail}"),
+            plan: None,
+            notice: None,
+            limits: vec![limit(format!("Scope {mail}"))],
+            balances: Vec::new(),
+            reset_credits: Some(1),
+            can_spend: true,
+            spend: None,
+            pinned: false,
+            menu: headroom::interact::AccountMenu {
+                pinned: false,
+                relogin: headroom::interact::Relogin::None,
+                removable: false,
+                can_share: true,
+                merged: false,
+            },
+            owners: Vec::new(),
+        };
         let a = AccountView {
             id: "claude:x".into(),
             label: format!("{name} me@example.com"),
             plan: Some(format!("Max for team@corp.io {name}")),
             notice: None,
-            limits: Vec::new(),
+            limits: vec![limit(format!("Weekly for scope@corp.io {name}"))],
             balances: vec!["owner a@b.co: $1 left".to_owned()],
             reset_credits: Some(2),
             can_spend: true,
@@ -172,31 +237,24 @@ mod tests {
                 relogin: headroom::interact::Relogin::None,
                 removable: false,
                 can_share: true,
+                merged: true,
             },
-            owners: Vec::new(),
+            owners: vec![
+                owner("claude:a", "one@example.com"),
+                owner("claude:b", "two@example.org"),
+            ],
         };
         let c = card_account(&a);
-        let text = format!("{} {:?} {:?}", c.label, c.plan, c.balances);
+        let text = format!("{c:?}");
         assert!(!text.contains('@'), "{text}");
+        assert!(c.label.contains(&name), "{}", c.label);
+        assert!(c.limits[0].label.contains(&name), "{}", c.limits[0].label);
         // The Priority picture: rows and notices hold no e-mail either.
         let row = view::PriorityRow {
             key: "pri-1".into(),
             account_id: "claude:x".into(),
             who: format!("Claude {name} me@example.com"),
-            limit: headroom::hairline::Limit {
-                window_id: "w".into(),
-                pinned: false,
-                label: "Weekly".into(),
-                percent: Some(90.0),
-                elapsed: None,
-                reset: None,
-                pace: None,
-                stale: false,
-                amount: None,
-                amount_tip: None,
-                reset_tip: None,
-                thresholds: headroom_core::AlertThresholds::DEFAULT,
-            },
+            limit: limit(format!("Scope of lead@corp.io {name}")),
         };
         let p = view::Priority {
             sections: vec![view::PrioritySection {

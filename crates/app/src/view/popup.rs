@@ -141,7 +141,11 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
             // menu (Linux) the click toggles the pin directly.
             .on_secondary_press(move |_: &mut S, at, tx| {
                 if !rune::popup_menu_supported() {
-                    return pin(&id, !pinned);
+                    // A merged card is no stored Account: nothing to pin.
+                    if !menu.merged {
+                        pin(&id, !pinned);
+                    }
+                    return;
                 }
                 eprintln!("headroom: account menu open");
                 let entries = headroom::interact::account_menu(menu);

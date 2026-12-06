@@ -64,18 +64,19 @@ pub(super) fn attach_menu<S: 'static>(
     limit: Option<&hairline::Limit>,
     actions: &Actions,
 ) -> El {
+    let pinned = input.pinned.iter().any(|p| p == id);
+    let (f, id_s) = (actions.account, id.to_owned());
+    if let Some(l) = limit {
+        // The popup's limit menu: pin the limit to Priority or hide it (state store limit_prefs);
+        // on a merged row it acts on every member's copy (windows::limit_action).
+        let (g, window) = (actions.limit, l.window_id.clone());
+        return with_menu::<S, _>(e, interact::limit_menu(l.pinned), move |a| g(&id_s, &window, a));
+    }
     if id == unified_id(provider) {
         let f = actions.provider;
         return with_menu::<S, _>(e, interact::provider_menu(provider, &input.prefs), move |a| {
             f(provider, a)
         });
-    }
-    let pinned = input.pinned.iter().any(|p| p == id);
-    let (f, id_s) = (actions.account, id.to_owned());
-    if let Some(l) = limit {
-        // The popup's limit menu: pin the limit to Priority or hide it (state store limit_prefs).
-        let (g, window) = (actions.limit, l.window_id.clone());
-        return with_menu::<S, _>(e, interact::limit_menu(l.pinned), move |a| g(&id_s, &window, a));
     }
     let source = input
         .shown
@@ -89,7 +90,8 @@ pub(super) fn attach_menu<S: 'static>(
             _ => interact::Relogin::None,
         },
         removable: source == Some(AccountSource::SignedIn),
-        can_share: false,
+        can_share: true,
+        merged: false,
     };
     with_menu::<S, _>(e, interact::account_menu(menu), move |a| f(&id_s, a))
 }

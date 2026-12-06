@@ -127,11 +127,23 @@ fn menu_ids_map_back_to_their_actions(tc: TestCase) {
         ])),
         removable: tc.draw(gs::booleans()),
         can_share: tc.draw(gs::booleans()),
+        merged: tc.draw(gs::booleans()),
     };
     let entries = account_menu(a);
     let actions: Vec<AccountAction> = (0..entries.len())
         .filter_map(|i| picked(&entries, Some(&i.to_string())))
         .collect();
+    assert_eq!(actions.contains(&AccountAction::ShareScreenshot), a.can_share);
+    // Requirement (review P1 view/popup.rs:147): a merged card (Unify) is no stored Account, so its
+    // menu offers only what acts on the card: Refresh and Share screenshot.
+    if a.merged {
+        let mut want = vec![AccountAction::Refresh];
+        if a.can_share {
+            want.push(AccountAction::ShareScreenshot);
+        }
+        assert_eq!(actions, want);
+        return;
+    }
     assert!(actions.contains(&AccountAction::Pin(!a.pinned)));
     assert_eq!(actions.contains(&AccountAction::Remove), a.removable);
     assert_eq!(
@@ -143,6 +155,15 @@ fn menu_ids_map_back_to_their_actions(tc: TestCase) {
         a.relogin == Relogin::ReplaceKey
     );
     assert_eq!(picked(&entries, Some("x")), None);
+}
+
+// Requirement (review P1 interact.rs:171; upstream dashboard.md "Hiding a pinned metric unpins it"):
+// Hide always leaves the limit hidden and unpinned; Pin sets only the pin and keeps hidden as it was.
+#[hegel::test(test_cases = 100)]
+fn hide_unpins_and_pin_keeps_visibility(tc: TestCase) {
+    let (hidden, on) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+    assert_eq!(limit_after(hidden, LimitAction::Hide), (false, true));
+    assert_eq!(limit_after(hidden, LimitAction::Pin(on)), (on, hidden));
 }
 
 // Requirement (limit menu: pins go to the Priority tab, not the menu bar; popup and Dashboard
