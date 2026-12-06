@@ -1,0 +1,188 @@
+name: E2E
+
+# The end-to-end scripts (scripts/e2e-*.sh) drive a real GUI session: synthetic clicks and keys,
+# screenshots, app windows. They never run on the owner's Mac (AGENTS.md, "Never on the owner's
+# screen"); they run here. scripts/ci-e2e.sh pushes a worktree to e2e/<name>, waits for this
+# workflow and downloads its artifacts.
+#
+#   push to e2e/**          every macOS script and the Linux tray script
+#   workflow_dispatch       inputs.ref (branch, tag or sha) and inputs.scripts (a glob in scripts/)
+#
+# macOS: the GitHub macOS image runs a logged-in GUI session, and its TCC database already grants
+# Accessibility and Screen Recording to the runner's shells (bash, osascript, screencapture). The
+# "GUI session and permissions" step prints what this runner actually grants; see its log when a
+# script cannot click or its screenshots show only the desktop.
+on:
+  push:
+    branches: ["e2e/**"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test
+        required: false
+        default: ""
+      scripts:
+        description: "Glob of scripts/ to run (macOS job), e.g. e2e-popup-macos.sh; the Linux job runs when it matches e2e-tray-linux.sh"
+        required: false
+        default: "e2e-*"
+
+permissions:
+  contents: read
+
+# A dispatch on the same branch cancels the push run before it (scripts/ci-e2e.sh with a glob).
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  E2E_GLOB: ${{ inputs.scripts || 'e2e-*' }}
+
+jobs:
+  e2e-macos:
+    name: E2E macOS
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - id: select
+        name: Select scripts
+        run: |
+          shopt -s nullglob
+          list=()
+          for f in scripts/$E2E_GLOB; do
+            case $f in scripts/e2e-env.sh | *-linux.sh | *-windows.sh) continue ;; scripts/e2e-*macos.sh) list+=("$f") ;; esac
+          done
+          echo "selected: ${list[*]:-none}"
+          echo "list=${list[*]}" >>"$GITHUB_OUTPUT"
+      - name: GUI session and permissions
+        if: steps.select.outputs.list != ''
+        run: |
+          sw_vers
+          mkdir -p "$RUNNER_TEMP/e2e/_runner"
+          echo "console user: $(stat -f %Su /dev/console)"
+          # TCC grants for Accessibility and Screen Recording (read only; printed for the record).
+          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+            echo "== $db"
+            sudo sqlite3 "$db" "SELECT client, service, auth_value FROM access WHERE service IN ('kTCCServiceAccessibility','kTCCServiceScreenCapture','kTCCServicePostEvent','kTCCServiceAppleEvents')" || true
+          done
+          osascript -e 'tell application "System Events" to get name of first process whose frontmost is true' || echo "::warning::System Events scripting failed"
+          screencapture -x "$RUNNER_TEMP/e2e/_runner/desktop.png" && ls -l "$RUNNER_TEMP/e2e/_runner/desktop.png" || echo "::warning::screencapture failed"
+      - if: steps.select.outputs.list != ''
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: steps.select.outputs.list != ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e-macos
+      # Every script builds this itself; building once here keeps the per-script build quick.
+      - name: Build (test-endpoints)
+        if: steps.select.outputs.list != ''
+        run: cargo build -q -p headroom --features test-endpoints --locked
+      - name: Run scripts one at a time
+        if: steps.select.outputs.list != ''
+        env:
+          LIST: ${{ steps.select.outputs.list }}
+        run: |
+          set +e
+          root="$RUNNER_TEMP/e2e"
+          mkdir -p "$root"
+          failed=()
+          echo "| script | result | seconds |" >>"$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >>"$GITHUB_STEP_SUMMARY"
+          for f in $LIST; do
+            name=$(basename "$f" .sh)
+            out="$root/$name"
+            mkdir -p "$out"
+            echo "::group::$name"
+            start=$(date +%s)
+            # 20 minutes per script; perl's alarm survives exec.
+            perl -e 'alarm shift; exec @ARGV' 1200 "$f" "$out" >"$out/run.log" 2>&1
+            code=$?
+            secs=$(( $(date +%s) - start ))
+            cat "$out/run.log"
+            # The whole screen at the end: shows a stray window or dialog when a script failed.
+            screencapture -x "$out/_end-screen.png" || true
+            # A script killed by the alarm leaves its app and fake servers: stop them before the next one.
+            pkill -f target/debug/headroom || true
+            pkill -f 'scripts/fake-' || true
+            pkill -f 'http.server' || true
+            echo "::endgroup::"
+            if [ "$code" -eq 0 ]; then r=pass; else r="FAIL (exit $code)"; failed+=("$name"); fi
+            echo "$name: $r in ${secs}s"
+            echo "| $name | $r | $secs |" >>"$GITHUB_STEP_SUMMARY"
+            printf '%s %s %s\n' "$name" "$code" "$secs" >>"$root/results.txt"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
+      - if: ${{ !cancelled() && steps.select.outputs.list != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-macos
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: error
+
+  # The Linux tray check of release.yml (job e2e-tray-linux) on an AppImage built from this ref: the
+  # same packages, the same pinned AppImage tools and scripts/e2e-tray-linux.sh. The binary is built on
+  # the runner (not in the glibc 2.28 builder): this job tests the tray, not the release's glibc floor.
+  e2e-tray-linux:
+    name: E2E Linux tray (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - id: select
+        name: Selected?
+        run: |
+          shopt -s nullglob
+          run=false
+          for f in scripts/$E2E_GLOB; do [ "$f" = scripts/e2e-tray-linux.sh ] && run=true; done
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+      - name: Install build, display, bus, host and software GPU
+        if: steps.select.outputs.run == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev desktop-file-utils \
+            openbox xvfb x11-utils xdotool imagemagick dbus python3-dbus \
+            python3-gi python3-tk mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+            libxcursor1 libxi6 libxrandr2
+      - if: steps.select.outputs.run == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: steps.select.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e-linux
+      - name: Build and package the AppImage
+        if: steps.select.outputs.run == 'true'
+        run: |
+          cargo build --release --locked -p headroom --bin headroom
+          tools="$RUNNER_TEMP/appimage"
+          mkdir -p "$tools"
+          curl -sSfL -o "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          curl -sSfL -o "$tools/runtime" \
+            "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+          # The same pins as release.yml (build-linux, x64).
+          printf '%s  %s\n' \
+            "$(sed -n 's/^ *appimagetool-sha256: //p' .github/workflows/release.yml | head -1)" "$tools/appimagetool" \
+            "$(sed -n 's/^ *runtime-sha256: //p' .github/workflows/release.yml | head -1)" "$tools/runtime" | sha256sum -c
+          chmod 755 "$tools/appimagetool"
+          APPIMAGETOOL="$tools/appimagetool" APPIMAGE_RUNTIME="$tools/runtime" \
+            scripts/package-linux.sh target/release/headroom 0.0.0-e2e x64 "$RUNNER_TEMP/dist"
+      - name: Tray end-to-end
+        if: steps.select.outputs.run == 'true'
+        run: scripts/e2e-tray-linux.sh "$RUNNER_TEMP/dist/Headroom-0.0.0-e2e-linux-x64.AppImage" "$RUNNER_TEMP/e2e"
+      - if: ${{ !cancelled() && steps.select.outputs.run == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tray-linux
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: error

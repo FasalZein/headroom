@@ -11,6 +11,17 @@
 # Only the app gets this environment: cargo and rustup in the script keep the real HOME.
 # It execs the command, so call it as a background job (`isolated … &`, then `app=$!` is the
 # app's pid) or inside a subshell, never in the script's own shell.
+#
+# Sourcing it outside CI ends the script: end-to-end scripts take over the screen (windows,
+# synthetic clicks and keys, screenshots) and never run on the owner's Mac (AGENTS.md, "Never on
+# the owner's screen"). Run them in CI: scripts/ci-e2e.sh <branch> [glob]. HEADROOM_E2E_LOCAL=1 runs
+# one here anyway, only when the owner asks for it.
+if [ "${CI:-}" != true ] && [ "${HEADROOM_E2E_LOCAL:-}" != 1 ]; then
+  echo "e2e: refusing to run $(basename "$0") outside CI: end-to-end scripts drive the screen." >&2
+  echo "e2e: run it in CI instead: scripts/ci-e2e.sh <branch> [glob] (workflow .github/workflows/e2e.yml)." >&2
+  echo "e2e: HEADROOM_E2E_LOCAL=1 overrides, only when the owner asks for a local run." >&2
+  exit 3
+fi
 
 isolated() {
   if [ "${BASH_SUBSHELL:-0}" -eq 0 ]; then
