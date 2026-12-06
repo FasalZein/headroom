@@ -49,6 +49,12 @@ def near(p, q, t=6):
     return all(abs(a - b) <= t for a, b in zip(p, q))
 
 w, h, px = load(sys.argv[1])
+# The constants below are for Retina (2x) shots. On a 1x display (the CI runner; E2E_SCALE from
+# scripts/e2e-env.sh) read the shot as if doubled, so the printed points stay right.
+_scale = int(__import__("os").environ.get("E2E_SCALE", "2"))
+if _scale == 1:
+    _px1 = px
+    w, h, px = w * 2, h * 2, (lambda x, y: _px1(x // 2, y // 2))
 what = sys.argv[2]
 def blue(p):
     """The pri fill (#1b77c8 light, #5ca3ec dark) after the capture's colour management."""
