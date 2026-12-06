@@ -22,7 +22,7 @@ pub fn install(open_account: impl Fn(String) + Send + Sync + 'static) {
     }
     rune_notify::on_click(move |click| match click.get(ACCOUNT) {
         Some(id) => {
-            eprintln!("headroom: notification clicked for {id}");
+            eprintln!("headroom: notification clicked for an Account");
             open_account(id.to_owned());
         }
         None => eprintln!("headroom: notification clicked without an Account: {}", click.id),
@@ -50,36 +50,116 @@ pub fn after_read(notifier: &Mutex<Notifier>, store: &Store, shown: &Snapshot) {
         Ok(s) => s,
         Err(e) => return eprintln!("headroom: notifications skipped: {e}"),
     };
+    // Privacy Mode hides names in banners too; unreadable preferences post nothing identifying.
+    let privacy = store.display_prefs().map_or_else(
+        |e| {
+            eprintln!("headroom: notifications: display preferences unreadable, banners stay private: {e}");
+            true
+        },
+        |p| p.privacy_mode,
+    );
     let alerts = notifier
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .observe(shown, &Rules::from_settings(&settings));
-    if let Err(e) = notify_each(store, alerts, now(), &mut post) {
+    if let Err(e) = notify_each(store, alerts, now(), &mut |a: &Alert| post(a, privacy)) {
         eprintln!("headroom: notifications stopped: {e}");
     }
 }
 
-fn post(a: &Alert) {
+/// The banner's (title, body): the Account name in the body and e-mails anywhere (a provider's
+/// window label can hold one) are hidden while Privacy Mode is on. The Account id rides along
+/// only as the click's routing info, never as shown text.
+pub(crate) fn banner(a: &Alert, privacy: bool) -> (String, String) {
+    let names: Vec<&str> = vec![a.label.as_str(), a.account_id.as_str()];
+    let hide = |t: String| headroom::privacy::redact_text(&t, &names, privacy);
+    (hide(a.title()), hide(a.body()))
+}
+
+fn post(a: &Alert, privacy: bool) {
     // Windows toast tags are at most 64 characters: the id is a hash of the ledger key.
     let mut h = DefaultHasher::new();
     a.key.text().hash(&mut h);
-    let n = rune_notify::Notification::new(format!("headroom-{:016x}", h.finish()), a.title())
-        .body(a.body())
+    let tag = format!("headroom-{:016x}", h.finish());
+    let (title, body) = banner(a, privacy);
+    let n = rune_notify::Notification::new(tag.clone(), title)
+        .body(body)
         .info(ACCOUNT, a.account_id.clone());
     let posted = rune_notify::post(&n);
+    // The log names the tag and the kind, not the ledger key, label or body (they can hold the
+    // Account's name or e-mail).
     eprintln!(
-        "headroom: notification {} ({}): {} / {}",
-        a.key.text(),
+        "headroom: notification {tag} {} ({})",
+        kind_name(a),
         if posted {
             "posted"
         } else {
             "not posted: this process cannot post"
         },
-        a.title(),
-        a.body()
     );
+}
+
+fn kind_name(a: &Alert) -> &'static str {
+    use headroom_core::notify::AlertKind as K;
+    match a.kind {
+        K::Threshold { .. } => "threshold",
+        K::WindowReset { .. } => "window reset",
+        K::LoginBroken => "login broken",
+        K::BurningFast { .. } => "burning fast",
+        K::UseItOrLoseIt { .. } => "use it or lose it",
+    }
 }
 
 fn now() -> UnixTime {
     UnixTime(Local::now().timestamp())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use headroom_core::notify::{AlertKind, LedgerKey};
+    use headroom_core::{Percent, ProviderId};
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    // Requirement (owner decision: Privacy Mode hides names/e-mails in notification banners; review
+    // P1 notices.rs:67): with Privacy Mode on, no banner text holds the Account's name or any
+    // e-mail; off, the body names the Account.
+    #[hegel::test(test_cases = 300)]
+    fn banners_hide_names_under_privacy_mode(tc: TestCase) {
+        let privacy = tc.draw(gs::booleans());
+        let user = tc.draw(gs::text().alphabet("abcdefghij").min_size(3).max_size(8));
+        let label = format!("{user}@example.com");
+        let window = tc.draw(gs::sampled_from(vec!["Weekly".to_owned(), format!("Scope of {label}")]));
+        let pct = Percent::clamped(80.0).expect("finite");
+        let kind = tc.draw(gs::sampled_from(vec![
+            AlertKind::Threshold {
+                window: window.clone(),
+                threshold: pct,
+                percent_used: pct,
+            },
+            AlertKind::WindowReset { window: window.clone() },
+            AlertKind::LoginBroken,
+            AlertKind::BurningFast { window: window.clone() },
+            AlertKind::UseItOrLoseIt {
+                window: window.clone(),
+                percent_left: pct,
+            },
+        ]));
+        let a = Alert {
+            key: LedgerKey::Exact("k".into()),
+            account_id: format!("claude:{label}"),
+            provider: ProviderId::Claude,
+            label: label.clone(),
+            kind,
+        };
+        let (title, body) = banner(&a, privacy);
+        let text = format!("{title} {body}");
+        if privacy {
+            assert!(!text.contains(&user), "{text}");
+            assert!(!text.contains('@'), "{text}");
+        } else {
+            assert!(body.contains(&label), "{body}");
+        }
+    }
 }

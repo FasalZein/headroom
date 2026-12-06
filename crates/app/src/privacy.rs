@@ -44,6 +44,28 @@ pub fn redact(name: &str, active: bool, hide_emails: bool) -> String {
     }
 }
 
+/// Free text that may name an Account (a notice, an error, a notification body, a file path):
+/// while `active`, every occurrence of each of `names` becomes `MASK` and no e-mail survives;
+/// the rest of the text (the useful, non-identifying status) stays. Off, the text is unchanged.
+/// Names shorter than 3 characters are left alone: masking them would eat ordinary letters.
+pub fn redact_text(text: &str, names: &[&str], active: bool) -> String {
+    if !active {
+        return text.to_owned();
+    }
+    let mut out = text.to_owned();
+    let mut names: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.trim().chars().count() >= 3)
+        .collect();
+    // Longer names first, so a name holding a shorter one is masked whole.
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    for n in names {
+        out = out.replace(n, MASK);
+    }
+    strip_emails(&out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +108,31 @@ mod tests {
         let plain = tc.draw(gs::text().max_size(20)).replace('@', "");
         assert_eq!(redact(&plain, false, true), plain);
         assert_eq!(redact(&name, false, false), name);
+    }
+
+    // Requirement (Privacy Mode hides names and e-mails in everything Headroom shows, docs/spec.md;
+    // review P1 view/model.rs:315, notices.rs:67): free text around an Account name keeps its
+    // non-identifying words but loses the name and every e-mail while Privacy Mode is on, and is
+    // unchanged while it is off.
+    #[hegel::test(test_cases = 500)]
+    fn free_text_loses_names_and_emails(tc: TestCase) {
+        let name = tc.draw(
+            gs::text()
+                .alphabet("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                .min_size(3)
+                .max_size(10),
+        );
+        let email = draw_email(&tc);
+        let status = tc.draw(gs::sampled_from(vec![
+            "Couldn't read the login",
+            "Disabled",
+            "Login expired",
+        ]));
+        let text = format!("{status}: /auth/{name}.json for {email} ({name})");
+        let out = redact_text(&text, &[&name, ""], true);
+        assert!(!out.contains(&name), "{text:?} -> {out:?}");
+        assert!(!out.contains('@'), "{text:?} -> {out:?}");
+        assert!(out.starts_with(status), "{text:?} -> {out:?}");
+        assert_eq!(redact_text(&text, &[&name], false), text);
     }
 }

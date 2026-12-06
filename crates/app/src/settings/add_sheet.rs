@@ -38,7 +38,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                     col()
                         .grow(1.0)
                         .child(hairline::label(
-                            format!("{} · {}", r.record.provider.name(), r.record.label),
+                            super::accounts::shown_label(&r.record),
                             ty::BODY,
                             ink.ink,
                         ))

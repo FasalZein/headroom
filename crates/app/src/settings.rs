@@ -97,6 +97,18 @@ pub fn open_page(tx: &mut Tx, page: &str) {
 #[cfg(feature = "test-endpoints")]
 pub fn snap(page: &str) {
     use headroom_core::ProviderId;
+    // `<page>-privacy` renders the page with Privacy Mode on.
+    let (page, privacy) = page.strip_suffix("-privacy").map_or((page, false), |p| (p, true));
+    if privacy {
+        let mut prefs = *lock(&crate::windows::PREFS);
+        prefs.privacy_mode = true;
+        *lock(&crate::windows::PREFS) = prefs;
+        if let Some(store) = lock(&ctx().store).as_ref()
+            && let Err(e) = store.save_display_prefs(&prefs)
+        {
+            eprintln!("headroom: snap privacy: {e}");
+        }
+    }
     if let Some(store) = lock(&ctx().store).as_ref() {
         let seed = [
             (

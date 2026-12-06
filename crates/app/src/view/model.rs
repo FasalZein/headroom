@@ -293,7 +293,12 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
     let notices = b
         .notices
         .iter()
-        .map(|(id, why)| (who(id), headroom::interact::shown_name(why, &input.prefs)))
+        .map(|(id, why)| {
+            (
+                who(id),
+                private_text(why, accounts.iter().find(|a| a.id == *id).copied(), input),
+            )
+        })
         .collect();
     let empty = match b.summary {
         priority::Summary::WaitingForUsage => Some("Waiting for the first readings…"),
@@ -310,8 +315,22 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
     }
 }
 
+/// Provider or file text about Account `a` (an error, a disabled reason, a login path) as the
+/// popup shows it: while Privacy Mode is on, without the Account's name, id or any e-mail, keeping
+/// the status words.
+fn private_text(text: &str, a: Option<&AccountSnapshot>, input: &Input) -> String {
+    let names: Vec<&str> = a.map_or_else(Vec::new, |a| {
+        let mut n = vec![a.label.as_str(), a.id.as_str()];
+        // The part of an id after its Provider key (`codex:<who>`) can be the login name.
+        n.extend(a.id.split_once(':').map(|(_, who)| who));
+        n
+    });
+    headroom::privacy::redact_text(text, &names, input.prefs.privacy_mode)
+}
+
 pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
     let now = input.now;
+    let private = |t: String| private_text(&t, Some(a), input);
     let (report, notice) = match &a.status {
         AccountStatus::Ok(r) => (Some(r), None),
         AccountStatus::Failed(e) => {
@@ -346,10 +365,10 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
                     try_again: false,
                 },
                 ProviderError::UnexpectedResponse { reason, .. } => Notice::Error {
-                    text: format!(
+                    text: private(format!(
                         "Couldn't read usage: unexpected response ({reason}). Retrying {}.",
                         every(input.interval_secs)
-                    ),
+                    )),
                     try_again: true,
                 },
                 ProviderError::Network { provider, .. } => Notice::Error {
@@ -367,14 +386,14 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         AccountStatus::Unreadable(e) => (
             None,
             Some(Notice::Error {
-                text: format!("Couldn't read the login: {e}"),
+                text: private(format!("Couldn't read the login: {e}")),
                 try_again: true,
             }),
         ),
         AccountStatus::Disabled { reason } => (
             None,
             Some(Notice::Error {
-                text: format!("Disabled: {reason}."),
+                text: private(format!("Disabled: {reason}.")),
                 try_again: false,
             }),
         ),

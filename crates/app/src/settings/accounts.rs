@@ -57,17 +57,54 @@ pub(super) fn accounts_tab(s: &State, ink: &Ink) -> El {
     )
 }
 
+/// Privacy Mode (Settings > General): Settings shows no Account names or e-mails either.
+pub(super) fn privacy_on() -> bool {
+    crate::windows::PREFS.lock().is_ok_and(|p| p.privacy_mode)
+}
+
+/// An Account's name as Settings shows it ("Provider · name", masked under Privacy Mode).
+pub(super) fn shown_label(record: &AccountRecord) -> String {
+    format!(
+        "{} · {}",
+        record.provider.name(),
+        headroom::privacy::redact(&record.label, privacy_on(), false)
+    )
+}
+
+/// Free text about `record` (a status or error line) under Privacy Mode: no name, id or e-mail.
+fn shown_detail(text: &str, record: &AccountRecord) -> String {
+    headroom::privacy::redact_text(text, &[record.label.as_str(), record.id.as_str()], privacy_on())
+}
+
+/// The Account's hidden limits (limit menu > Hide), shown again by More > Show hidden limits.
+fn hidden_limits(id: &str) -> Vec<String> {
+    crate::windows::LIMIT_PREFS.lock().map_or_else(
+        |_| Vec::new(),
+        |prefs| {
+            prefs
+                .iter()
+                .filter(|p| p.hidden && p.account.as_str() == id)
+                .map(|p| p.window.clone())
+                .collect()
+        },
+    )
+}
+
 pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
     let id = r.record.id.as_str().to_owned();
-    let name = format!("{} · {}", r.record.provider.name(), r.record.label);
+    let name = shown_label(&r.record);
     let mut text_col = col().grow(1.0).shrink().justify_center().child(
         hairline::label(name.clone(), ty::NAME, ink.ink)
             .single_line()
             .truncate(),
     );
     match (&r.detail, r.login_broken) {
-        (Some(e), true) => text_col = text_col.child(hairline::label(e.clone(), ty::SMALL, ink.crit_t)),
-        (Some(p), false) => text_col = text_col.child(hairline::label(p.clone(), ty::SMALL, ink.muted)),
+        (Some(e), true) => {
+            text_col = text_col.child(hairline::label(shown_detail(e, &r.record), ty::SMALL, ink.crit_t));
+        }
+        (Some(p), false) => {
+            text_col = text_col.child(hairline::label(shown_detail(p, &r.record), ty::SMALL, ink.muted));
+        }
         (None, _) => {}
     }
     let mut line = row()
@@ -99,31 +136,53 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         Some(Editing::Rename(e, _)) | Some(Editing::Remove(e)) => *e == id,
         None => false,
     };
-    // More menu: Rename, Hide or Show (not for an in-app Account), Remove (in-app Accounts only).
+    // More menu: Rename, Hide or Show (every Account: the popup's Hide is undone here), Show hidden
+    // limits (when the limit menu hid any), Remove (in-app Accounts only).
     let (mid, signed, hidden) = (id.clone(), r.record.source == AccountSource::SignedIn, r.record.hidden);
+    let limits_hidden = !hidden_limits(&id).is_empty();
     let more_key = format!("acct-{i}-more");
     let anchor = more_key.clone();
     line = line.child(
         hairline::icon_button(&more_key, headroom::kit::UiIcon::More, "More", ink).on_press_tx(
             move |_: &mut State, tx: &mut Tx| {
-                let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("rename", "Rename…"));
+                let mut menu = rune::PopupMenu::new()
+                    .item(rune::PopupItem::new("rename", "Rename…"))
+                    .item(rune::PopupItem::new("hide", if hidden { "Show" } else { "Hide" }));
+                if limits_hidden {
+                    menu = menu.item(rune::PopupItem::new("show-limits", "Show hidden limits"));
+                }
                 if signed {
                     menu = menu.separator().item(rune::PopupItem::new("remove", "Remove…"));
-                } else {
-                    menu = menu.item(rune::PopupItem::new("hide", if hidden { "Show" } else { "Hide" }));
                 }
                 let id = mid.clone();
                 tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| match picked {
                     Some("rename") => {
+                        // Under Privacy Mode the field starts empty: the old name is not shown.
                         let label = s
                             .rows
                             .iter()
                             .find(|r| r.record.id.as_str() == id)
+                            .filter(|_| !privacy_on())
                             .map(|r| r.record.label.clone())
                             .unwrap_or_default();
                         s.editing = Some(Editing::Rename(id, Box::new(TextEdit::new(label))));
                     }
                     Some("remove") => s.editing = Some(Editing::Remove(id)),
+                    Some("show-limits") => {
+                        let aid = headroom_core::AccountId::new(id.clone());
+                        let windows = hidden_limits(&id);
+                        with_store(s, |st| {
+                            for w in &windows {
+                                st.set_limit_pref(&aid, w, false, false).map_err(|e| e.to_string())?;
+                            }
+                            let prefs = st.limit_prefs().map_err(|e| e.to_string())?;
+                            if let Ok(mut l) = crate::windows::LIMIT_PREFS.lock() {
+                                *l = prefs;
+                            }
+                            Ok(None)
+                        });
+                        crate::settings_changed();
+                    }
                     Some("hide") => {
                         let aid = headroom_core::AccountId::new(id);
                         with_store(s, |st| {
@@ -185,8 +244,8 @@ pub(super) fn editor(s: &State, i: usize, ink: &Ink) -> El {
                 .rows
                 .iter()
                 .find(|r| r.record.id.as_str() == id)
-                .map(|r| format!("{} · {}", r.record.provider.name(), r.record.label))
-                .unwrap_or_else(|| id.clone());
+                .map(|r| shown_label(&r.record))
+                .unwrap_or_else(|| "this account".to_owned());
             col()
                 .key(format!("acct-{i}-confirm"))
                 .w_full()

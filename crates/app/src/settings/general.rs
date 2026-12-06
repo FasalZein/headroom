@@ -168,7 +168,7 @@ pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
         let on = s.pinned.contains(&r.record.id);
         let id = r.record.id.clone();
         // The monogram names the Provider; the chip text is the Account label.
-        let name = r.record.label.clone();
+        let name = headroom::privacy::redact(&r.record.label, super::accounts::privacy_on(), false);
         let chip = headroom::kit::chip(
             &format!("pin-{id}"),
             Some(headroom::kit::provider_badge(r.record.provider, 12.0, ink.ink)),

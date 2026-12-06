@@ -32,9 +32,20 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         limit: limit_action,
         update: crate::updates::ACTIONS,
     };
+    // The top line (sign-in progress, "Codex: added <name>", share outcome) under Privacy Mode: no
+    // Account name or e-mail, also when it was written before the switch went on.
+    let names: Vec<&str> = s
+        .snapshot
+        .iter()
+        .flat_map(|snap| snap.accounts.iter().flat_map(|a| [a.label.as_str(), a.id.as_str()]))
+        .collect();
+    let top = s
+        .sign_in
+        .as_deref()
+        .map(|l| headroom::privacy::redact_text(l, &names, model.prefs.privacy_mode));
     view::popup::<Popup>(
         &model,
-        s.sign_in.as_deref(),
+        top.as_deref(),
         &hairline::Ink::of(dark),
         vibrancy,
         view::list_cap(),

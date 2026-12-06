@@ -171,6 +171,55 @@ fn summary_skips_hidden_limits(tc: TestCase) {
     }
 }
 
+// Requirement (review P1 view/model.rs:315, popup.rs:474; spec:267 "masks every Account name"): with
+// Privacy Mode on, a disabled or unreadable Account's notice and its Priority reason keep the
+// status words but show neither its name nor any e-mail; off, they show the provider's text.
+#[hegel::test(test_cases = 200)]
+fn privacy_mode_redacts_notice_text_but_keeps_the_reason(tc: TestCase) {
+    let privacy = tc.draw(gs::booleans());
+    let disabled = tc.draw(gs::booleans());
+    let name = tc.draw(
+        gs::text()
+            .alphabet("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            .min_size(3)
+            .max_size(8),
+    );
+    let reason = format!("auth file /hub/{name}.json of {name}@corp.io is switched off");
+    let mut a = account("codex:hub", ProviderId::Codex, Vec::new());
+    a.label = name.clone();
+    a.status = if disabled {
+        AccountStatus::Disabled { reason: reason.clone() }
+    } else {
+        AccountStatus::Unreadable(headroom_core::DetectionError {
+            provider: ProviderId::Codex,
+            source: format!("/home/{name}/.codex/auth.json").into(),
+            reason: reason.clone(),
+        })
+    };
+    let snapshot = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: vec![a],
+    };
+    let mut inp = input(&snapshot, &[], &[], false);
+    inp.prefs.privacy_mode = privacy;
+    let m = model(&inp);
+    let notice = match &m.sections[0].accounts[0].notice {
+        Some(super::Notice::Error { text, .. }) => text.clone(),
+        n => panic!("notice {n:?}"),
+    };
+    let why = m
+        .priority
+        .notices
+        .first()
+        .map(|(_, why)| why.clone())
+        .unwrap_or_default();
+    for text in [&notice, &why] {
+        assert!(text.contains("is switched off"), "{text}");
+        assert_eq!(text.contains(&name), !privacy, "{text}");
+        assert_eq!(text.contains('@'), !privacy, "{text}");
+    }
+}
+
 // Requirement (review P1 dashboard/shown.rs:35; spec:265 "Pins are Pinned Accounts"; upstream "Pin and
 // Hide on a unified row act on every account's copy"): with Unify on, a limit hidden on every member
 // leaves the merged card, a member's pin (whole Account or one limit) pins the merged card or its

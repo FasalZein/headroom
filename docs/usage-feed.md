@@ -73,7 +73,7 @@ All times are RFC 3339 in UTC with second precision, such as `2026-12-05T23:06:2
 | `accounts` | array | One entry per Account, grouped by Provider in read order. |
 | `accounts[].id` | string | Stable Account id: `<provider>:<Provider account id>`, or `<provider>:<label>` when the login has no account id. A login that exists but cannot be read has its file path as label, so its id is `<provider>:<login file path>`; that id changes once the login reads again. |
 | `accounts[].provider` | string | Provider key: `codex` (more Providers add keys such as `claude`, `cursor`, `copilot`). |
-| `accounts[].label` | string | The login label, such as the e-mail. |
+| `accounts[].label` | string | The login label, such as the e-mail. Headroom's Privacy Mode does not mask it (nor `id`): the file is private to the current user and for local tools (docs/spec.md, Usage Feed). |
 | `accounts[].source` | string | Account Source: `signed_in`, `detected` or `proxy_hub`. |
 | `accounts[].subscription` | string or null | Subscription name where the Provider reports it. |
 | `accounts[].status` | string | `ok`, `stale` (last read failed, such as a network failure), `backing_off` (HTTP 429), `login_broken`, `unexpected_response` (the Provider's endpoint changed), `disabled` (the login is switched off where it is kept, such as a disabled Proxy Hub auth file). |
