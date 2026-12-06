@@ -220,12 +220,23 @@ fn schema_8_database_with_renewals_migrates_and_drops_them() {
         (300, 30)
     );
     assert_eq!(store.accounts().expect("accounts").len(), 1);
-    // Review chunk B P2 store_files.rs:198: the live tables' rows survive the upgrade with their
-    // values, on the first open and on a second one.
+    // Review chunk B P2 store_files.rs:198 and closure P2 :225: the live tables' rows survive the
+    // upgrade with every stored value, read through the very handle that ran the migration and
+    // again after a reopen. Expected values are the fixture's own literals.
     drop(conn);
+    assert_v8_rows_kept(&store, "migrating open");
     drop(store);
-    for open in ["migrating open", "second open"] {
-        let store = Store::open(&path).expect(open);
+    let reopened = Store::open(&path).expect("second open");
+    assert_v8_rows_kept(&reopened, "second open");
+    reopened
+        .save_settings(&settings)
+        .expect("settings save at the current schema");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The live rows of fixtures/state-v8-renewals.sql, field by field.
+fn assert_v8_rows_kept(store: &Store, open: &str) {
+    {
         assert_eq!(
             store.pending_spends().expect("pending spends"),
             vec![(
@@ -253,14 +264,25 @@ fn schema_8_database_with_renewals_migrates_and_drops_them() {
         let [a] = snap.accounts.as_slice() else {
             panic!("{open}: {snap:?}")
         };
-        assert_eq!((a.id.as_str(), a.label.as_str()), ("codex:acct-1", "me@example.com"));
+        assert_eq!(
+            (a.id.as_str(), a.provider, a.source, a.label.as_str()),
+            (
+                "codex:acct-1",
+                headroom_core::ProviderId::Codex,
+                headroom_core::AccountSource::Detected,
+                "me@example.com"
+            ),
+            "{open}"
+        );
         let headroom_core::AccountStatus::Ok(report) = &a.status else {
             panic!("{open}: {:?}", a.status)
         };
         assert_eq!(report.subscription.as_deref(), Some("Plus"));
         assert_eq!(report.reset_credits, Some(2));
+        assert!(report.balances.is_empty(), "{open}");
         let w = &report.windows[..];
         assert_eq!(w.len(), 1);
+        assert_eq!(w[0].label, "5-hour", "{open}");
         assert_eq!(
             (
                 w[0].id.as_str(),
@@ -271,20 +293,43 @@ fn schema_8_database_with_renewals_migrates_and_drops_them() {
             ("5h", 63.0, Some(UnixTime(1_700_010_000)), Some(18_000)),
             "{open}"
         );
-        let history: Vec<(UnixTime, f64)> = store
+        type Row = (String, String, UnixTime, f64, Option<UnixTime>, Option<u64>);
+        let history: Vec<Row> = store
             .history()
             .expect("history")
             .iter()
-            .map(|s| (s.at, s.percent_used.value()))
+            .map(|s| {
+                (
+                    s.account_id.as_str().to_owned(),
+                    s.window_id.clone(),
+                    s.at,
+                    s.percent_used.value(),
+                    s.resets_at,
+                    s.duration_secs,
+                )
+            })
             .collect();
         assert_eq!(
             history,
-            [(UnixTime(1_700_000_000), 42.0), (UnixTime(1_700_000_100), 63.0)],
+            [
+                (
+                    "codex:acct-1".to_owned(),
+                    "5h".to_owned(),
+                    UnixTime(1_700_000_000),
+                    42.0,
+                    None,
+                    None
+                ),
+                (
+                    "codex:acct-1".to_owned(),
+                    "5h".to_owned(),
+                    UnixTime(1_700_000_100),
+                    63.0,
+                    Some(UnixTime(1_700_010_000)),
+                    None
+                )
+            ],
             "{open}"
         );
-        store
-            .save_settings(&settings)
-            .expect("settings save at the current schema");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

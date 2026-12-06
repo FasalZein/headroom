@@ -11,8 +11,8 @@ use headroom_core::notify::{
     Alert, AlertKind, LedgerKey, Notifier, PaceBucket, Rules, notify_each, pace_bucket, unused_near_reset,
 };
 use headroom_core::{
-    AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderError, ProviderId, Snapshot, Store, UnixTime, UsageReport,
-    UsageWindow,
+    AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderError, ProviderId, Snapshot, Store, UnixTime,
+    UsageReport, UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -465,4 +465,3 @@ fn use_it_or_lose_it_same_across_a_restart_after_a_failed_read(tc: TestCase) {
         oracle_unused(r.percent, Some(r.reset), r.duration, r.at)
     });
 }
-
