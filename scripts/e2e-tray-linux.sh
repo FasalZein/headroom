@@ -35,6 +35,7 @@ fail() { echo "e2e-tray: $*" >&2
     >"$out/windows-at-failure.txt" 2>&1 || true
   import -window root "$out/failure.png" || true; exit 1; }
 
+command -v openbox >/dev/null || fail "openbox is not installed"
 openbox >"$out/openbox.log" 2>&1 &
 pids+=($!)
 # Map, unmap and configure events of every top-level window, for diagnosis.
