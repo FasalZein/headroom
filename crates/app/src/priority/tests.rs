@@ -57,6 +57,59 @@ fn oracle_section(w: &UsageWindow, unified: bool, t: AlertThresholds, uiol: bool
         .then_some(Section::UseItOrLoseIt)
 }
 
+/// The independent rank oracle (docs/dashboard.md, Running Out / Used Up / Use It or Lose It),
+/// computed from the generated input window, never from the board's items: runway at the
+/// current pace first (linear projection; a unified card has none), then least left; used up by
+/// soonest reset; Use It or Lose It by soonest reset.
+fn oracle_key(w: &UsageWindow, unified: bool, section: Section) -> (u8, f64) {
+    let used = w.percent_used.value();
+    match section {
+        Section::RunningOut => match (!unified).then(|| oracle_runway(w)).flatten() {
+            Some(r) => (0, r),
+            None => (1, 100.0 - used),
+        },
+        Section::UsedUp => (2, w.resets_at.map_or(f64::INFINITY, |r| r.0 as f64)),
+        Section::UseItOrLoseIt => (3, w.resets_at.expect("resets").0 as f64),
+    }
+}
+
+/// Seconds left at the current pace: (1 − used) · length ÷ (used ÷ elapsed share), with no pace
+/// under 1% or a minute of the window passed, nothing used, or a projected overrun under 5% used.
+fn oracle_runway(w: &UsageWindow) -> Option<f64> {
+    let length = w.duration_secs.filter(|d| *d > 0)? as f64;
+    let left_secs = (w.resets_at?.0 - NOW) as f64;
+    let elapsed = (1.0 - left_secs / length).clamp(0.0, 1.0);
+    if elapsed < 0.01 || elapsed * length < 60.0 {
+        return None;
+    }
+    let u = w.percent_used.value() / 100.0;
+    if u <= 0.0 || (u / elapsed >= 1.0 && u < 0.05) {
+        return None;
+    }
+    Some(((1.0 - u) * length * elapsed / u).round())
+}
+
+/// A section's expected order: its limits in the user's order, stably sorted by the oracle key.
+fn oracle_order(
+    accounts: &[BoardAccount],
+    t: AlertThresholds,
+    uiol: bool,
+    s: Section,
+    skip_pinned: bool,
+) -> Vec<(String, String)> {
+    let mut v: Vec<((u8, f64), (String, String))> = accounts
+        .iter()
+        .flat_map(|a| {
+            a.limits
+                .iter()
+                .filter(move |w| oracle_section(w, a.unified, t, uiol) == Some(s) && !(skip_pinned && a.pinned))
+                .map(move |w| (oracle_key(w, a.unified, s), (a.id.clone(), w.id.clone())))
+        })
+        .collect();
+    v.sort_by(|x, y| x.0.0.cmp(&y.0.0).then(x.0.1.total_cmp(&y.0.1)));
+    v.into_iter().map(|(_, k)| k).collect()
+}
+
 // Requirement (docs/dashboard.md, Priority; OpenUsage PriorityBoard.make): every limit lands in
 // exactly the section the rules give it; Running Out leaves pinned limits out, Use It or Lose It
 // too; Pinned holds each pinned Account's current limits in order except used-up ones; each
@@ -137,45 +190,25 @@ fn sections_membership_and_order(tc: TestCase) {
         .collect();
     assert_eq!(pinned_got, pinned_want);
 
-    // Order inside each section: by the documented key, ties in input order.
-    let position = |i: &Item| {
-        accounts
-            .iter()
-            .enumerate()
-            .flat_map(|(ai, a)| {
-                a.limits
-                    .iter()
-                    .enumerate()
-                    .map(move |(wi, w)| ((a.id.clone(), w.id.clone()), (ai, wi)))
-            })
-            .find(|(k, _)| *k == key(i))
-            .map(|(_, p)| p)
-            .expect("listed limit comes from the input")
-    };
-    let sort_key = |i: &Item| -> (u8, f64) {
-        match &i.reason {
-            Reason::Low { runway: Some(r), .. } => (0, *r as f64),
-            Reason::Low { runway: None, .. } => (1, 100.0 - i.window.percent_used.value()),
-            Reason::UsedUp { .. } => (2, i.window.resets_at.map_or(f64::INFINITY, |r| r.0 as f64)),
-            Reason::UseItOrLoseIt { .. } => (3, i.window.resets_at.expect("resets").0 as f64),
-        }
-    };
-    for list in [&b.running_out, &b.used_up, &b.use_it_or_lose_it] {
-        for pair in list.windows(2) {
-            let (x, y) = (sort_key(&pair[0]), sort_key(&pair[1]));
-            assert!(x.0 < y.0 || (x.0 == y.0 && x.1 <= y.1), "{x:?} before {y:?}");
-            if x == y {
-                assert!(position(&pair[0]) < position(&pair[1]), "tie keeps the user's order");
-            }
-        }
-        // A unified limit never has a runway.
-        for i in list.iter() {
-            let unified = accounts.iter().any(|a| a.id == i.account && a.unified);
-            if unified && let Reason::Low { runway, .. } = &i.reason {
-                assert_eq!(*runway, None);
-            }
-        }
-    }
+    // Order inside each section: the oracle's ranking of the input, ties in the user's order (review
+    // chunk B P2 priority/tests.rs:155: ranks no longer read the board's own items).
+    let ids = |items: &[Item]| -> Vec<(String, String)> { items.iter().map(key).collect() };
+    assert_eq!(
+        ids(&b.running_out),
+        oracle_order(&accounts, t, uiol, Section::RunningOut, false)
+    );
+    assert_eq!(
+        ids(&b.attention),
+        oracle_order(&accounts, t, uiol, Section::RunningOut, true)
+    );
+    assert_eq!(
+        ids(&b.used_up),
+        oracle_order(&accounts, t, uiol, Section::UsedUp, false)
+    );
+    assert_eq!(
+        ids(&b.use_it_or_lose_it),
+        oracle_order(&accounts, t, uiol, Section::UseItOrLoseIt, true)
+    );
 
     // Needs Attention and waiting: each Account (each member of a unified card).
     let statuses: Vec<(String, ReadStatus)> = accounts
@@ -207,11 +240,14 @@ fn sections_membership_and_order(tc: TestCase) {
         b.shows_clear_row,
         !awaiting && notices.is_empty() && b.running_out.is_empty()
     );
-    let listed = !b.running_out.is_empty() || !b.used_up.is_empty() || !b.use_it_or_lose_it.is_empty();
+    // Listed: any input limit (pinned or not) that a section's rules take.
+    let listed = accounts
+        .iter()
+        .any(|a| a.limits.iter().any(|w| oracle_section(w, a.unified, t, uiol).is_some()));
     let has_current = accounts
         .iter()
         .any(|a| a.limits.iter().any(|w| w.is_current(UnixTime(NOW))));
-    let summary = if listed || b.running_out.iter().any(|i| i.pinned) {
+    let summary = if listed {
         Summary::Listed
     } else if !notices.is_empty() {
         Summary::Unavailable
@@ -222,15 +258,7 @@ fn sections_membership_and_order(tc: TestCase) {
     } else {
         Summary::NoReportedLimits
     };
-    // Pinned Use It or Lose It items count as listed too (they are on the ranked list).
-    if b.summary == Summary::Listed && summary != Summary::Listed {
-        assert!(
-            accounts.iter().any(|a| a.pinned),
-            "listed only through a pinned Use It or Lose It limit"
-        );
-    } else {
-        assert_eq!(b.summary, summary);
-    }
+    assert_eq!(b.summary, summary);
 }
 
 // Requirement (docs/dashboard.md, Running Out): what runs out sooner at the current pace ranks
@@ -255,4 +283,40 @@ fn runway_is_the_linear_projection(tc: TestCase) {
     let want = (1.0 - used / 100.0) * length as f64 / ((used / 100.0) / e);
     let got = runway(&w, UnixTime(NOW)).expect("a pace") as f64;
     assert!((got - want).abs() <= 1.0, "{got} vs {want}");
+}
+
+// Requirement (docs/dashboard.md, Running Out: "what runs out sooner at the current pace ranks
+// first"): a limit with more left that burns fast ranks above one with less left that burns
+// slowly; the left-percent order is reversed by construction.
+#[hegel::test(test_cases = 300)]
+fn a_faster_rate_outranks_less_left(tc: TestCase) {
+    let length = 7 * 86_400u64;
+    let a = tc.draw(gs::floats::<f64>().min_value(80.0).max_value(95.0));
+    let b = tc.draw(gs::floats::<f64>().min_value(70.0).max_value(a - 5.0));
+    // Slow: 95% of A's window has passed. B's elapsed share stays under the bound where B's runway
+    // equals A's: (1 − b)·e_b/b < (1 − a)·0.95/a.
+    let (ua, ub) = (a / 100.0, b / 100.0);
+    let bound = (1.0 - ua) * 0.95 * ub / ((1.0 - ub) * ua);
+    let eb = tc.draw(gs::floats::<f64>().min_value(0.02).max_value(0.9 * bound));
+    let win = |id: &str, used: f64, elapsed: f64| UsageWindow {
+        id: id.into(),
+        label: id.into(),
+        percent_used: Percent::clamped(used).expect("finite"),
+        resets_at: Some(UnixTime(NOW + ((1.0 - elapsed) * length as f64) as i64)),
+        duration_secs: Some(length),
+    };
+    let acct = |id: &str, w: UsageWindow| BoardAccount {
+        id: id.into(),
+        limits: vec![w],
+        pinned: false,
+        unified: false,
+        members: Vec::new(),
+        status: ReadStatus::Current,
+    };
+    // User's order: the slow one (less left) first, so a sort by left alone keeps it first.
+    let accounts = [acct("slow", win("a", a, 0.95)), acct("fast", win("b", b, eb))];
+    let t = AlertThresholds::new(50, 99).expect("valid");
+    let board = board(&accounts, UnixTime(NOW), t, false);
+    let order: Vec<&str> = board.running_out.iter().map(|i| i.account.as_str()).collect();
+    assert_eq!(order, ["fast", "slow"], "a={a} b={b} e_b={eb}");
 }
