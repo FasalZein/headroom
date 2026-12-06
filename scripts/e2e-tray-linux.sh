@@ -95,12 +95,18 @@ for _ in $(seq 10); do
   sleep 2
 done
 # Click the item in the host window (top-left of the display); the host calls Activate(x, y).
-# Geometry is read just before each click, as the window resizes with the title.
+# Geometry is read just before each click, as the window resizes with the title. xwininfo's
+# absolute position, not xdotool getwindowgeometry: under openbox xdotool adds the frame offset
+# twice (CI run 47630274155 reported y=40 for a client drawn at y~20, and the click fell below it).
 host=$(xdotool search --name '^sni-host$' | head -1)
 [[ -n $host ]] || fail "no sni-host window"
 before=$(xwininfo -root -children | grep -c '^ *0x' || true)
 for attempt in 1 2 3; do
-  eval "$(xdotool getwindowgeometry --shell "$host")"
+  info=$(xwininfo -id "$host")
+  X=$(sed -n 's/.*Absolute upper-left X: *\(-*[0-9]*\)/\1/p' <<<"$info")
+  Y=$(sed -n 's/.*Absolute upper-left Y: *\(-*[0-9]*\)/\1/p' <<<"$info")
+  WIDTH=$(sed -n 's/.*Width: *\([0-9]*\)/\1/p' <<<"$info")
+  HEIGHT=$(sed -n 's/.*Height: *\([0-9]*\)/\1/p' <<<"$info")
   echo "click $attempt at $((X + 12)),$((Y + HEIGHT / 2)) (host $X,$Y ${WIDTH}x$HEIGHT)" | tee -a "$out/dbus.txt"
   xdotool mousemove --sync $((X + 12)) $((Y + HEIGHT / 2)) click 1
   for _ in $(seq 8); do grep -q 'sni-host: Activate' "$out/sni-host.log" && break; sleep 0.25; done
