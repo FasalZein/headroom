@@ -113,6 +113,15 @@ row_click() {
   "$TMPDIR/hr-click" "$((x + 200))" "$((y + 28 + 71 + 101 + 1 + 24 + 24 + 29 + 35 + 31 * $1 + 16))"
   sleep 1.5
 }
+# Clicks range segment <n> (0: 24 hours, 1: 7 days, 2: 30 days): 3 × 72 pt left of the 90 pt
+# Refresh slot, 16 pt gap, 24 pt inset.
+range_click() {
+  local b x y w h
+  b=$(osascript -e "$(P) to get {position, size} of window 1")
+  IFS=', ' read -r x y w h <<< "$b"
+  "$TMPDIR/hr-click" "$((x + w - 24 - 90 - 16 - 2 - (2 - $1) * 72 - 36))" "$((y + 28 + 35))"
+  sleep 1
+}
 windows() { osascript -e "$(P) to count windows"; }
 shoot() { # <png>
   local id
@@ -155,10 +164,13 @@ state() { # <name> <mode>
     sleep 1; stop
     t0=$(date +%s)
     for w in $(sqlite3 "$db" "SELECT DISTINCT window_id FROM usage_history"); do
-      for d in 6 5 4 3 2 1; do
+      for d in 25 21 17 13 10 6 5 4 3 2 1; do
         for h in 2 9 15; do
-          sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - d * 86400 + h * 3600)), $(( 84 - d * 13 + h )), NULL)"
+          sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - d * 86400 + h * 3600)), $(( (84 - d * 13 + h + 400) % 100 )), $((t0 - (d / 7) * 604800)))"
         done
+      done
+      for m in 20 15 10 5 2; do
+        sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - m * 3600)), $(( 80 - m * 3 )), $((t0 + 3 * 86400)))"
       done
     done
     sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v+3d +%F)', 'monthly')"
@@ -166,7 +178,9 @@ state() { # <name> <mode>
     shoot "$out/dashboard-history-$2.png"
     row_click 1; shoot "$out/dashboard-drawer-$2.png"
     osascript -e 'tell application "System Events" to key code 53'; sleep 1
-    shoot "$out/dashboard-drawer-closed-$2.png" ;;
+    shoot "$out/dashboard-drawer-closed-$2.png"
+    range_click 0; shoot "$out/dashboard-range-24h-$2.png"
+    range_click 2; shoot "$out/dashboard-range-30d-$2.png" ;;
   popup-button)
     [ "$2" = light ] || return 0
     control '{"status":200,"used":42,"weekly":88}'

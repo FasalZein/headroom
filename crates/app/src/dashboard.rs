@@ -10,7 +10,7 @@
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use headroom::calendar::{self, Mark};
 use headroom::hairline::{self, Ink, label, space, ty};
-use headroom::history::{self, Projection};
+use headroom::history::{self, Projection, Range};
 use headroom::limits::{self, Level, WARN_AT};
 use headroom::metrics::{self, StatusCounts};
 use headroom_core::renewal::CivilDate;
@@ -34,6 +34,9 @@ const COL_RENEWS: f32 = 110.0;
 /// "Last 7 days": 7 bars 5 wide, 2 apart.
 const COL_HIST: f32 = 64.0;
 const DRAWER_W: f32 = 460.0;
+/// Range segment width and the Refresh slot (the e2e clicks segments from the right edge).
+const SEG_W: f32 = 72.0;
+const REFRESH_W: f32 = 90.0;
 const CHART_W: f32 = DRAWER_W - 2.0 * SECTION;
 const CHART_H: f32 = 140.0;
 const LANE_NAME_W: f32 = 150.0;
@@ -59,6 +62,8 @@ pub struct Input<'a> {
     pub history: &'a [HistorySample],
     /// The limit row whose drawer is open: Account id and Usage Window index.
     pub selected: Option<(&'a str, usize)>,
+    /// The sparklines' range.
+    pub range: Range,
 }
 
 pub struct Actions {
@@ -66,6 +71,7 @@ pub struct Actions {
     pub sign_in: fn(ProviderId),
     /// Opens the drawer for (Account id, Usage Window index), or closes it.
     pub select: fn(Option<(String, usize)>),
+    pub set_range: fn(Range),
 }
 
 /// One line of a rail list: name left, figure right.
@@ -264,6 +270,31 @@ fn header_el<S: 'static>(input: &Input, rail: Option<&Rail>, ink: &Ink, actions:
     } else {
         "↻ Refresh"
     };
+    let mut seg = row()
+        .key("dash-range")
+        .h(28.0)
+        .px(2.0)
+        .py(2.0)
+        .radius(space::RADIUS_CONTROL)
+        .fill(ink.btn);
+    for r in Range::ALL {
+        let on = r == input.range;
+        let set = actions.set_range;
+        let mut s = row()
+            .key(format!("dash-range-{}", r.name()))
+            .w(SEG_W)
+            .h(24.0)
+            .radius(5.0)
+            .center()
+            .role("button")
+            .label(r.name())
+            .child(label(r.name(), ty::SMALL, if on { ink.ink } else { ink.muted }).single_line())
+            .on_press_tx(move |_: &mut S, _: &mut Tx| set(r));
+        if on {
+            s = s.fill(ink.raised);
+        }
+        seg = seg.child(s);
+    }
     row()
         .key("dash-header")
         .w_full()
@@ -272,10 +303,11 @@ fn header_el<S: 'static>(input: &Input, rail: Option<&Rail>, ink: &Ink, actions:
         .gap(space::INSET)
         .items_center()
         .child(text_col)
-        .child(press::<S>(
+        .child(seg)
+        .child(row().w(REFRESH_W).justify_end().child(press::<S>(
             hairline::button_sm("dash-refresh", refresh, ink),
             actions.refresh,
-        ))
+        )))
 }
 
 fn pace_color(pace: &str, ink: &Ink) -> rune::Color {
@@ -326,7 +358,7 @@ fn samples<'a>(input: &'a Input, account: &'a str, window: &'a str) -> impl Iter
         .filter(move |s| s.account_id.as_str() == account && s.window_id == window)
 }
 
-fn sparkline(key: &str, peaks: &[Option<f64>; 7], ink: &Ink) -> El {
+fn sparkline(key: &str, peaks: &[Option<f64>], resets: &[usize], ink: &Ink) -> El {
     let mut r = row().key(key.to_owned()).w(COL_HIST).h(16.0).gap(2.0).items_end();
     for (i, p) in peaks.iter().enumerate() {
         let (h, color) = match p {
@@ -339,6 +371,18 @@ fn sparkline(key: &str, peaks: &[Option<f64>; 7], ink: &Ink) -> El {
             ),
             None => (1.0, ink.track),
         };
+        if resets.contains(&i) {
+            // A Window Reset in this span: a hairline before the bar.
+            r = r.child(
+                row()
+                    .key(format!("{key}-r{i}"))
+                    .w(1.0)
+                    .h(16.0)
+                    .ml(-1.5)
+                    .mr(-0.5)
+                    .fill(ink.ink.alpha(0.3)),
+            );
+        }
         r = r.child(row().key(format!("{key}-{i}")).w(5.0).h(h).radius(1.0).fill(color));
     }
     r
@@ -353,16 +397,21 @@ fn limit_el<S: 'static>(
     actions: &Actions,
 ) -> El {
     let key = &format!("dash-acct-{account}-w{i}");
-    let peaks = window_of(input, account, i)
-        .zip(day_starts(input.today))
-        .map(|(w, starts)| {
-            history::daily_peaks(
-                samples(input, account, &w.id).map(|s| (s.at.0, s.percent_used.value())),
-                &starts,
-            )
-        });
-    let hist = match peaks {
-        Some(p) if p.iter().any(Option::is_some) => sparkline(&format!("{key}-hist"), &p, ink),
+    let series = window_of(input, account, i).map(|w| {
+        let s: Vec<history::Sample> = samples(input, account, &w.id)
+            .map(|s| (s.at.0, s.percent_used.value(), s.resets_at.map(|t| t.0)))
+            .collect();
+        let now = input.now.0;
+        let (buckets, resets) = history::downsample(&s, now - input.range.secs(), now + 1, 7);
+        let peaks = match (input.range, day_starts(input.today)) {
+            // 7 days: one bar per local day (docs/design.md, daily peaks).
+            (Range::Week, Some(starts)) => history::daily_peaks(s.iter().map(|x| (x.0, x.1)), &starts).to_vec(),
+            _ => buckets,
+        };
+        (peaks, resets)
+    });
+    let hist = match series {
+        Some((p, r)) if p.iter().any(Option::is_some) => sparkline(&format!("{key}-hist"), &p, &r, ink),
         _ => row().w(COL_HIST),
     };
     let selected = input.selected == Some((account, i));
@@ -533,7 +582,7 @@ fn account_el<S: 'static>(input: &Input, provider: ProviderId, a: &AccountView, 
     c
 }
 
-fn column_head(ink: &Ink) -> El {
+fn column_head(range: Range, ink: &Ink) -> El {
     let h = |s: &str| label(s.to_owned(), ty::SMALL, ink.muted).single_line();
     row()
         .key("dash-cols")
@@ -544,7 +593,7 @@ fn column_head(ink: &Ink) -> El {
         .child(h("Limit").grow(1.0))
         .child(h("Used").w(COL_BAR + COL_PCT + space::ROW_GAP))
         .child(h("Pace").w(COL_PACE).pl(space::ROW_GAP))
-        .child(h("Last 7 days").w(COL_HIST))
+        .child(h(&format!("Last {}", range.name())).w(COL_HIST + 20.0).mr(-20.0))
         .child(h("Refills").w(COL_REFILL).align(Align::End))
         .child(h("Renews").w(COL_RENEWS).align(Align::End))
 }
@@ -606,7 +655,7 @@ fn table<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
                 .key("dash-all-limits")
                 .pb(6.0),
         )
-        .child(column_head(ink))
+        .child(column_head(input.range, ink))
         .child(hairline::hairline("dash-cols-hair", ink));
     match m.header {
         Header::FirstFetch => c = c.child(skeleton_rows(ink)),

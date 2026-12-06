@@ -81,10 +81,12 @@ struct Popup {
     renewals: Vec<(String, headroom_core::CivilDate)>,
     /// Each Account's Renewal Date schedule (state store), for the calendar's repeats.
     schedules: Vec<(String, headroom_core::RenewalSchedule)>,
-    /// Usage history samples of the last 8 days (state store), for the Dashboard charts.
+    /// Usage history samples of the last 31 days (state store), for the Dashboard charts.
     history: Vec<headroom_core::store::HistorySample>,
     /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
     dash_selected: Option<(String, usize)>,
+    /// The Dashboard's history range.
+    dash_range: headroom::history::Range,
     /// JetBrains Mono registered (first poll).
     fonts_added: bool,
 }
@@ -148,6 +150,7 @@ fn init() -> Popup {
         schedules: Vec::new(),
         history: Vec::new(),
         dash_selected: None,
+        dash_range: headroom::history::Range::default(),
         fonts_added: false,
     }
 }
@@ -267,11 +270,13 @@ fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         h24: headroom::clock::uses_24h(),
         history: &s.history,
         selected: s.dash_selected.as_ref().map(|(a, i)| (a.as_str(), *i)),
+        range: s.dash_range,
     };
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),
         sign_in,
         select: |sel| ctx().app.update(move |s, _| s.dash_selected = sel),
+        set_range: |r| ctx().app.update(move |s, _| s.dash_range = r),
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
 }
@@ -755,8 +760,8 @@ fn publish(built: Built) {
                 eprintln!("headroom: {e}");
                 Vec::new()
             });
-        // The charts look back 7 local days at most.
-        let since = snapshot.taken_at.0 - 8 * 86_400;
+        // The charts look back 30 days at most (the longest range).
+        let since = snapshot.taken_at.0 - 31 * 86_400;
         history = match store.history() {
             Ok(h) => h.into_iter().filter(|s| s.at.0 >= since).collect(),
             Err(e) => {

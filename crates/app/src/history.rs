@@ -19,6 +19,67 @@ pub fn daily_peaks(samples: impl IntoIterator<Item = (i64, f64)>, day_starts: &[
     out
 }
 
+/// The Dashboard's history range (docs/design.md: 24 hours / 7 days / 30 days; none beyond 90).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Range {
+    Day,
+    #[default]
+    Week,
+    Month,
+}
+
+impl Range {
+    pub const ALL: [Range; 3] = [Range::Day, Range::Week, Range::Month];
+
+    pub fn secs(self) -> i64 {
+        match self {
+            Range::Day => 86_400,
+            Range::Week => 7 * 86_400,
+            Range::Month => 30 * 86_400,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Range::Day => "24 hours",
+            Range::Week => "7 days",
+            Range::Month => "30 days",
+        }
+    }
+}
+
+/// One history sample: time, percent used, the Window Reset it was read with.
+pub type Sample = (i64, f64, Option<i64>);
+
+/// `buckets` equal spans from `from` to `to`: each one's peak (None when it has no sample).
+/// A Window Reset inside a bucket (a sample whose reset differs from the one before it) does not
+/// hide the peak before it: `resets` lists the bucket index of every such sample.
+pub fn downsample(samples: &[Sample], from: i64, to: i64, buckets: usize) -> (Vec<Option<f64>>, Vec<usize>) {
+    let mut peaks = vec![None; buckets];
+    let mut resets = Vec::new();
+    if buckets == 0 || to <= from {
+        return (peaks, resets);
+    }
+    let mut sorted: Vec<&Sample> = samples.iter().collect();
+    sorted.sort_by_key(|s| s.0);
+    let span = (to - from) as i128;
+    let mut prev: Option<Option<i64>> = None;
+    for (at, pct, reset) in sorted {
+        if *at < from || *at >= to {
+            prev = Some(*reset);
+            continue;
+        }
+        let b = (((*at - from) as i128 * buckets as i128) / span) as usize;
+        let peak: &mut Option<f64> = &mut peaks[b];
+        *peak = Some(peak.map_or(*pct, |p: f64| p.max(*pct)));
+        if prev.is_some_and(|p| p != *reset) && !resets.contains(&b) {
+            resets.push(b);
+        }
+        prev = Some(*reset);
+    }
+    (peaks, resets)
+}
+
 /// One marker on an Account's refill lane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneEvent {
@@ -206,6 +267,40 @@ mod tests {
         }
         let diamonds = ev.iter().filter(|e| e.mark == Mark::Renewal).count();
         assert_eq!(diamonds, usize::from(renewal.is_some_and(|r| from <= r && r < to)));
+    }
+
+    // Requirement (#25, ranges): downsampling a series keeps each bucket's maximum and marks the
+    // bucket of every Window Reset point, for arbitrary series.
+    #[hegel::test(test_cases = 500)]
+    fn downsample_keeps_bucket_maxima_and_reset_points(tc: TestCase) {
+        let range = tc.draw(gs::sampled_from(Range::ALL.to_vec()));
+        let to = 2_000_000_000i64;
+        let from = to - range.secs();
+        let buckets = tc.draw(gs::integers::<usize>().min_value(1).max_value(48));
+        let samples: Vec<Sample> = tc.draw(gs::vecs(gs::tuples3(
+            gs::integers::<i64>().min_value(from - 3600).max_value(to + 3600),
+            gs::floats::<f64>().min_value(0.0).max_value(100.0),
+            gs::optional(gs::sampled_from(vec![to - 5, to + 10, to + 99])),
+        )));
+        let (peaks, resets) = downsample(&samples, from, to, buckets);
+        assert_eq!(peaks.len(), buckets);
+        let bucket = |at: i64| (((at - from) as i128 * buckets as i128) / (to - from) as i128) as usize;
+        for (b, peak) in peaks.iter().enumerate() {
+            let want = samples
+                .iter()
+                .filter(|s| s.0 >= from && s.0 < to && bucket(s.0) == b)
+                .map(|s| s.1)
+                .reduce(f64::max);
+            assert_eq!(*peak, want, "bucket {b}");
+        }
+        let mut sorted = samples.clone();
+        sorted.sort_by_key(|s| s.0);
+        for w in sorted.windows(2) {
+            if w[1].0 >= from && w[1].0 < to && w[0].2 != w[1].2 {
+                assert!(resets.contains(&bucket(w[1].0)), "reset at {} not marked", w[1].0);
+            }
+        }
+        assert!(resets.iter().all(|b| *b < buckets));
     }
 
     // Requirement (#25, Burn chart): at the current rate the window runs out at the projected
