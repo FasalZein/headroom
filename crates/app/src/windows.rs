@@ -147,6 +147,7 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         pinned: &pinned,
         sign_in: &SIGN_IN,
         credit_owners: &proxies,
+        width: cx.window_size().0,
     };
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),

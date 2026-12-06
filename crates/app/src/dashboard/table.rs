@@ -189,18 +189,18 @@ pub(super) fn limit_el<S: 'static>(
             Toggle::Amount,
             flip,
         ))
-        .child(
+        .children((!input.narrow()).then(|| {
             label(
                 l.pace.clone().unwrap_or_default(),
                 ty::BODY,
                 pace_color(l.pace.as_deref().unwrap_or(""), ink),
             )
-            .key(format!("{key}-pace"))
+            .key(format!("{key}-pace-words"))
             .w(COL_PACE)
             .pl(space::ROW_GAP)
-            .single_line(),
-        )
-        .child(hist)
+            .single_line()
+        }))
+        .children((!input.narrow()).then_some(hist))
         .child(flips::<S>(
             label(reset.unwrap_or_default(), ty::FIGURE, ink.muted)
                 .key(format!("{key}-reset"))
@@ -335,7 +335,7 @@ pub(super) fn account_el<S: 'static>(
     c
 }
 
-pub(super) fn column_head(range: Range, amount: headroom_core::display::AmountDisplay, ink: &Ink) -> El {
+pub(super) fn column_head(range: Range, amount: headroom_core::display::AmountDisplay, narrow: bool, ink: &Ink) -> El {
     let h = |s: &str| label(s.to_owned(), ty::SMALL, ink.muted).single_line();
     row()
         .key("dash-cols")
@@ -351,8 +351,8 @@ pub(super) fn column_head(range: Range, amount: headroom_core::display::AmountDi
             })
             .w(COL_BAR + COL_PCT + space::ROW_GAP),
         )
-        .child(h("Pace").w(COL_PACE).pl(space::ROW_GAP))
-        .child(h(&format!("Last {}", range.name())).w(COL_HIST + 20.0).mr(-20.0))
+        .children((!narrow).then(|| h("Pace").w(COL_PACE).pl(space::ROW_GAP)))
+        .children((!narrow).then(|| h(&format!("Last {}", range.name())).w(COL_HIST + 20.0).mr(-20.0)))
         .child(h("Refills").w(COL_REFILL).align(Align::End))
 }
 
@@ -420,7 +420,7 @@ pub(super) fn table<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> 
                 .child(row().w(1.0).h(10.0).fill(ink.ink.alpha(0.55)))
                 .child(label("Even pace", ty::SMALL, ink.muted).pl(6.0).single_line()),
         )
-        .child(column_head(input.range, input.prefs.amount, ink))
+        .child(column_head(input.range, input.prefs.amount, input.narrow(), ink))
         .child(hairline::hairline("dash-cols-hair", ink));
     match m.header {
         Header::FirstFetch => c = c.child(skeleton_rows(ink)),
@@ -469,6 +469,7 @@ mod stale_tests {
         snapshot: Snapshot,
         history: history::Index,
         selected: bool,
+        width: f32,
     }
 
     const NOW: i64 = 1_800_000_000;
@@ -487,6 +488,7 @@ mod stale_tests {
             pinned: &[],
             sign_in: &[],
             credit_owners: &[],
+            width: s.width,
         };
         let actions = Actions {
             refresh: || {},
@@ -557,6 +559,7 @@ mod stale_tests {
             snapshot,
             history: history::Index::default(),
             selected,
+            width: 1180.0,
         }
     }
 
@@ -572,6 +575,21 @@ mod stale_tests {
             .filter(|c| c.path.starts_with(&e.path) && c.text.is_some())
             .find_map(|c| c.text);
         (text, e.help.clone())
+    }
+
+    /// docs/design.md: minimum 960 × 600. With the drawer open below the default width the table
+    /// keeps Limit, Left and Refills and drops Pace and history (review chunk C, table.rs:172).
+    #[test]
+    fn an_open_drawer_below_the_default_width_drops_pace_and_history() {
+        for (width, selected, narrow) in [(960.0, true, true), (960.0, false, false), (1180.0, true, false)] {
+            let mut st = stale_state(selected);
+            st.width = width;
+            let mut rt = rune::Runtime::new(st, view, (width, 600.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let has = |k: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(k) && !e.exiting);
+            assert_eq!(has("dash-acct-codex:a-w0-pace-words"), !narrow, "{width} drawer {selected}");
+            assert!(has("dash-acct-codex:a-w0-reset") && has("dash-acct-codex:a-w0-label"));
+        }
     }
 
     #[test]

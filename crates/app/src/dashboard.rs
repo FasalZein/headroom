@@ -81,6 +81,18 @@ pub struct Input<'a> {
     /// Merged Accounts' credit owners: (merged id, each owner as its own AccountView, decorated
     /// with its spend state). The drawer shows one Reset Credit panel per owner.
     pub credit_owners: &'a [(String, Vec<AccountView>)],
+    /// The window's width in points (`Cx::window_size`): below the default width an open drawer
+    /// leaves the table too little room for every column.
+    pub width: f32,
+}
+
+impl Input<'_> {
+    /// The table drops its Pace and history columns: the drawer is open and the window is
+    /// narrower than the default 1180 (at the 960 × 600 minimum the limit names and refills
+    /// otherwise crop away).
+    pub fn narrow(&self) -> bool {
+        self.selected.is_some() && self.width < SIZE.0
+    }
 }
 
 /// The Accounts whose Reset Credit panels the drawer for `id` shows: the owners of a merged
