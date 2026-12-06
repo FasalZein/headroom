@@ -71,6 +71,11 @@ impl World {
         };
         let (next, effect) = step(self.state.take(), event);
         self.state = next;
+        // Review chunk B closure P2 reset_spend.rs:235: "spent" or "refused" shows only once the
+        // pending spend's record is gone, so it never comes back as a held spend.
+        if matches!(self.state, Some(Spend::Done | Spend::Refused { .. })) {
+            assert_eq!(self.stored, None, "a finished spend whose record was not cleared");
+        }
         if let Some(want) = must_send {
             assert_eq!(
                 effect,
@@ -388,4 +393,80 @@ fn a_cancelled_listing_read_never_shows_its_answer(tc: TestCase) {
             selected: None
         })
     );
+}
+
+/// The event the app sends after `Effect::Clear` when deleting the pending spend failed.
+fn clear_failed() -> SpendEvent {
+    SpendEvent::ClearFailed {
+        reason: "database is locked".into(),
+    }
+}
+
+// Requirement (review chunk B closure P2 reset_spend.rs:235): a settled spend whose pending record
+// could not be deleted never shows as finished (spent/refused) while that record is still stored,
+// and no later Try again resends the spend: it only retries the delete, under the same key.
+#[hegel::test(test_cases = 500)]
+fn a_failed_clear_never_shows_finished_or_resends(tc: TestCase) {
+    let o = offer(&tc);
+    let (s, _) = step(None, SpendEvent::UseCredit { request: 1 });
+    let (s, _) = step(
+        s,
+        SpendEvent::Listed {
+            request: 1,
+            result: Ok(vec![o.clone()]),
+        },
+    );
+    let (s, _) = step(s, SpendEvent::Select(0));
+    let key = SpendKey::new("k-settled").unwrap();
+    let (s, e) = step(s, SpendEvent::Confirm { fresh: key.clone() });
+    assert_eq!(
+        e,
+        Effect::Send(Pending {
+            key: key.clone(),
+            offer: o
+        })
+    );
+    let answer = if tc.draw(gs::booleans()) {
+        Answer::Done
+    } else {
+        Answer::Refused("cooldown".into())
+    };
+    let (mut s, e) = step(s, SpendEvent::Answer(answer));
+    assert_eq!(e, Effect::Clear(key.clone()));
+    // The record stays stored until a delete succeeds.
+    let mut stored = true;
+    let mut pending_clear = true;
+    for _ in 0..tc.draw(gs::integers::<usize>().max_value(8)) {
+        let event = if pending_clear {
+            pending_clear = false;
+            if tc.draw(gs::booleans()) {
+                stored = false;
+                SpendEvent::Cleared
+            } else {
+                clear_failed()
+            }
+        } else {
+            match tc.draw(gs::integers::<u8>().max_value(3)) {
+                0 => SpendEvent::Retry,
+                1 => SpendEvent::Cancel,
+                2 => SpendEvent::Confirm {
+                    fresh: SpendKey::new("k-new").unwrap(),
+                },
+                _ => SpendEvent::Collapse,
+            }
+        };
+        let (next, effect) = step(s, event);
+        s = next;
+        if matches!(s, Some(Spend::Done | Spend::Refused { .. })) {
+            assert!(!stored, "shown as finished while its record is still stored");
+        }
+        match effect {
+            Effect::Send(p) => assert!(!stored || p.key != key, "a settled spend was sent again: {p:?}"),
+            Effect::Clear(k) => {
+                assert_eq!(k, key, "a delete for another key");
+                pending_clear = true;
+            }
+            _ => {}
+        }
+    }
 }

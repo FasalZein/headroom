@@ -182,7 +182,7 @@ fn escape_target<'a>(all: &'a [Entry], shown: &[String]) -> Option<&'a str> {
             shown.contains(&e.id)
                 && !matches!(
                     e.state,
-                    Spend::Spending { .. } | Spend::Settling { .. } | Spend::Held { .. }
+                    Spend::Spending { .. } | Spend::Settling { .. } | Spend::Uncleared { .. } | Spend::Held { .. }
                 )
         })
         .max_by_key(|e| e.opened)
@@ -211,7 +211,9 @@ fn focus_key(id: &str) -> Option<String> {
     match state(id) {
         Some(Spend::Armed { selected: Some(_), .. }) => Some(format!("acct-{id}-cancel")),
         Some(Spend::Armed { selected: None, .. }) => Some(format!("acct-{id}-use-0")),
-        Some(Spend::Failed { .. } | Spend::Held { .. }) => Some(format!("acct-{id}-try-again")),
+        Some(Spend::Failed { .. } | Spend::Uncleared { .. } | Spend::Held { .. }) => {
+            Some(format!("acct-{id}-try-again"))
+        }
         _ => None,
     }
 }
@@ -232,12 +234,15 @@ fn run(id: &str, effect: Effect) {
                     (h.read_again)();
                     break;
                 }
-                Effect::Clear(key) => {
-                    if let Err(e) = (h.clear_pending)(&id, key) {
+                // A failed delete is not a clean finish: the record stays and Try again retries
+                // only the delete (review chunk B closure P2 reset_spend.rs:235).
+                Effect::Clear(key) => match (h.clear_pending)(&id, key) {
+                    Ok(()) => SpendEvent::Cleared,
+                    Err(e) => {
                         eprintln!("headroom: clearing the pending spend of {id}: {e}");
+                        SpendEvent::ClearFailed { reason: e }
                     }
-                    SpendEvent::Cleared
-                }
+                },
                 Effect::List { request } => SpendEvent::Listed {
                     request: *request,
                     result: list(&id),
@@ -367,6 +372,21 @@ pub fn decorate(model: &mut Model) {
                     error: format!(
                         "Not confirmed ({reason}). The reset may have gone through; Try again sends the same request, so it cannot spend twice."
                     ),
+                },
+                Spend::Uncleared {
+                    pending,
+                    refused,
+                    reason,
+                } => SpendView::Failed {
+                    question: q(&pending.offer),
+                    error: match refused {
+                        None => format!(
+                            "Reset credit spent, but its record could not be cleared ({reason}). Try again clears it; nothing is sent again."
+                        ),
+                        Some(r) => format!(
+                            "Reset refused ({r}), but its record could not be cleared ({reason}). Try again clears it; nothing is sent again."
+                        ),
+                    },
                 },
                 Spend::Held { pending } => SpendView::Held {
                     text: format!(

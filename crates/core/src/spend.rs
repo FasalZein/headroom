@@ -146,6 +146,14 @@ pub enum Spend {
         pending: Pending,
         refused: Option<String>,
     },
+    /// A settled answer arrived for `pending`, but deleting its stored pending spend failed
+    /// (`reason`): not shown as finished, since the record would come back as a held spend. Try
+    /// again retries only the delete; nothing is sent again.
+    Uncleared {
+        pending: Pending,
+        refused: Option<String>,
+        reason: String,
+    },
     Done,
     Refused {
         reason: String,
@@ -187,8 +195,10 @@ pub enum SpendEvent {
     Retry,
     /// A pending spend found in the store (at launch).
     Restored(Pending),
-    /// The caller finished `Effect::Clear` (deleted, or failed to delete, the pending spend).
+    /// The caller finished `Effect::Clear`: the pending spend is deleted (or was not that key's).
     Cleared,
+    /// The caller's `Effect::Clear` failed: the pending spend is still stored.
+    ClearFailed { reason: String },
 }
 
 /// What the caller does after a step.
@@ -300,6 +310,21 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
             }),
             E::Cleared,
         ) => (Some(Refused { reason }), Effect::ReadAgain),
+        (Some(Settling { pending, refused }), E::ClearFailed { reason }) => (
+            Some(Uncleared {
+                pending,
+                refused,
+                reason,
+            }),
+            Effect::None,
+        ),
+        (Some(Uncleared { pending, refused, .. }), E::Retry) => (
+            Some(Settling {
+                pending: pending.clone(),
+                refused,
+            }),
+            Effect::Clear(pending.key),
+        ),
         (Some(Spending { pending }), E::Answer(Answer::Unsettled(reason))) => {
             (Some(Failed { pending, reason }), Effect::ReadAgain)
         }
