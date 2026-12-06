@@ -273,9 +273,11 @@ ubuntu-latest for every push and pull request.
   herdr's `settled` for 336 status × body cases. Cancel on Failed keeps the key (`Held`: "a previous reset may have gone
   through", Try again only, no Use credit); launch restores it. Hegel property `never_a_second_key_while_a_spend_is_unsettled`
   keeps its own oracle (what the fake Provider applied and which settled answers it delivered; never the code's Clear);
-  mutants it catches are listed in ~/.pi/artifacts/headroom/t27c/mutants-property.txt. Use credit lists the credits first
-  (GET, reads only) and the panel names one kind: Claude grants per kind (herdr claudeKind/chooseGrant: session = 5-hour,
-  weekly, fable, full), chips pick the kind when there are several; Codex credits are one kind (full). Providers `spend`:
+  mutants it catches are listed in ~/.pi/artifacts/headroom/t27c/mutants-property.txt. Expanding "N reset credits ▸" lists the
+  credits (GET, reads only) one row each (kind, expiry, Use; `Spend::Armed.selected` None = list only, Some = that row's
+  confirm step): Claude one row per reset left on a grant usable now and not paused (herdr claudeKind: session = 5-hour,
+  weekly, fable, full; the spend names that grant_id), Codex one row per available credit, kind full (its credit_id).
+  The collapsed count is the read's count, which also counts paused / not-usable-now Claude grants. Providers `spend`:
   Claude GET profile `organization.uuid` + usage cedar_ember → POST /api/organizations/{org}/reset_rate_limits {program:
   cedar_ember, grant_id, request_id}; Codex GET wham/rate-limit-reset-credits → POST …/consume {credit_id,
   redeem_request_id}. Differential reference: `node scripts/herdr-spend-reference.mjs` →

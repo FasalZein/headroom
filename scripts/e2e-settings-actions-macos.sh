@@ -5,7 +5,7 @@
 # RUNE_CREDENTIALS=memory, RUNE_LOGIN_ITEM=memory: no real login, keychain item or login item.
 # Steps: API-key sign-in (OpenRouter) · drag OpenRouter above Codex · thresholds 50/90 fire at 55% ·
 # Renewal Date in 2 days → renewal reminder, kept after restart, Clear · 1 min interval → reads 60 s
-# apart · Tightest limit live · Appearance Light then Dark live · Hide Codex (popup/feed/tray, kept
+# apart · Appearance Light then Dark live · Hide Codex (popup/feed/tray, kept
 # after restart) and Show · Remove OpenRouter. Screenshots per step into <out-dir>.
 # Needs Accessibility and Screen Recording for the terminal.
 #   scripts/e2e-settings-actions-macos.sh <out-dir>
@@ -122,10 +122,10 @@ q "delete from notification_ledger where event_key like 'renewal%'"
 click_at 360 64; click_at 597 176; click_at 657 176; sleep 4   # a save → a new read
 [ "$(q "select count(*) from notification_ledger where event_key like 'renewal%'")" = 0 ] || fail "reminder after Clear"
 ok "cleared Renewal Date: no reminder on the next read"
-# 5. General: 1 min, Tightest limit, then Appearance Light and Dark (applied live).
-click_at 448 64; click_at 434 131; set_at=$(date +%s); click_at 520 221; sleep 3
-[ "$(q "select refresh_interval_secs || ' ' || tray_mode from settings")" = "60 tightest_limit" ] || fail "general $(q "select refresh_interval_secs, tray_mode from settings")"
-grep -q "tray mode TightestLimit, items \[Tightest\]" "$tmp/app.log" && ok "tray mode applied live"
+# 5. General: 1 min, then Appearance Light and Dark (applied live). Pins (the Menu bar chips) are
+# checked by scripts/e2e-tray-pins-macos.sh.
+click_at 448 64; click_at 434 131; set_at=$(date +%s); sleep 3
+[ "$(q "select refresh_interval_secs from settings")" = 60 ] || fail "general $(q "select refresh_interval_secs from settings")"
 click_at 612 311; sleep 2; shot 08-appearance-light
 [ "$(q "select appearance from settings")" = light ] || fail "appearance"
 click_at 662 311; sleep 2; shot 09-appearance-dark

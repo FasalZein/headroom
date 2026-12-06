@@ -6,8 +6,8 @@
 #
 #   scripts/e2e-scheduler-macos.sh <out-dir> [scenario...]   (default: all six)
 #
-# Scenarios: follow (1-minute interval, Tightest limit mode, the server's percent changes each
-# minute), pinned (default Pinned providers mode), backoff (429 with Retry-After: 600), login (401,
+# Scenarios: follow (1-minute interval, no Pinned Account: the tightest limit, the server's percent
+# changes each minute), pinned (the Codex Account pinned), backoff (429 with Retry-After: 600), login (401,
 # then Refresh now from the tray menu), popup5 (popup opened 5 times in 10 seconds), fail (500, then
 # a changed response shape, then 200). Takes about 12 minutes. Needs Accessibility and Screen
 # Recording permission for the terminal. Tokens in the fake logins are not real tokens.
@@ -33,8 +33,9 @@ b64() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '='; }
 jwt() { printf '%s.%s.sig' "$(b64 '{"alg":"none"}')" "$(b64 "$1")"; }
 log() { echo "$(date +%T) $*" | tee -a "$out/e2e.log"; }
 
-# setup <name> <port> <interval secs> <tray mode key> [pinned JSON]: fake server, fake login, stored
-# settings. Scenarios other than "pinned" pin Codex alone, so menu bar item 1 is the Codex item.
+# setup <name> <port> <interval secs> [pin]: fake server, fake login, stored settings; with "pin" the
+# Codex Account (codex:acct-<name>) is a Pinned Account (accounts.pin, migration 9; its row is
+# written before the first read, which keeps it). The tray has one item either way.
 setup() {
   local d=$tmp/$1 now
   now=$(date +%s)
@@ -55,8 +56,14 @@ EOF
   wait "$p" 2>/dev/null || true
   sqlite3 "$d/root/data/io.github.fasalzein.headroom/state.sqlite3" \
     "INSERT OR REPLACE INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-       linux_popup_corner, tray_mode, pinned_providers)
-     VALUES (1, $3, '[80.0,95.0]', 3, 0, 'top_right', '$4', ${5:-NULL});"
+       linux_popup_corner)
+     VALUES (1, $3, '[80.0,95.0]', 3, 0, 'top_right');"
+  if [ "${4:-}" = pin ]; then
+    sqlite3 "$d/root/data/io.github.fasalzein.headroom/state.sqlite3" \
+      "INSERT INTO accounts (id, provider, source, label, hidden, pin)
+       VALUES ('codex:acct-$1', 'codex', 'detected', 'e2e@example.com', 0, 1)
+       ON CONFLICT (id) DO UPDATE SET pin = 1;"
+  fi
 }
 
 # launch <name> <port>: starts the app; its pid goes to $tmp/<name>/pid.
@@ -201,12 +208,12 @@ scenarios=("$@")
 jobs_=()
 for s in "${scenarios[@]}"; do
   case $s in
-    follow) setup follow 8781 60 tightest_limit ;;
-    pinned) setup pinned 8782 60 pinned_providers ;;
-    backoff) setup backoff 8783 60 pinned_providers "'[\"codex\"]'" ;;
-    login) setup login 8784 60 pinned_providers "'[\"codex\"]'" ;;
-    popup5) setup popup5 8785 300 pinned_providers "'[\"codex\"]'" ;;
-    fail) setup fail 8786 60 pinned_providers "'[\"codex\"]'" ;;
+    follow) setup follow 8781 60 ;;
+    pinned) setup pinned 8782 60 pin ;;
+    backoff) setup backoff 8783 60 pin ;;
+    login) setup login 8784 60 pin ;;
+    popup5) setup popup5 8785 300 pin ;;
+    fail) setup fail 8786 60 pin ;;
     *) echo "unknown scenario $s" >&2; exit 2 ;;
   esac
 done
