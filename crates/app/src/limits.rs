@@ -89,9 +89,10 @@ pub fn countdown(secs: i64) -> String {
     }
 }
 
-/// The Window Reset label: a countdown under 24 h, weekday + 24 h time under 7 days, the date
-/// beyond. None once the reset has passed (the window then shows no percent).
-pub fn reset_label<Tz: TimeZone>(reset: UnixTime, now: UnixTime, tz: &Tz) -> Option<String>
+/// The Window Reset label: a countdown under 24 h, weekday + time under 7 days ("Thu 09:00", or
+/// "Thu 9:00am" on a 12-hour clock), the date beyond. None once the reset has passed (the window
+/// then shows no percent).
+pub fn reset_label<Tz: TimeZone>(reset: UnixTime, now: UnixTime, tz: &Tz, h24: bool) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,
 {
@@ -104,7 +105,7 @@ where
     }
     let at = DateTime::from_timestamp(reset.0, 0)?.with_timezone(tz);
     Some(if left < 7 * 86_400 {
-        at.format("%a %H:%M").to_string()
+        at.format(if h24 { "%a %H:%M" } else { "%a %-I:%M%P" }).to_string()
     } else {
         at.format("%b %-d").to_string()
     })
@@ -197,7 +198,8 @@ mod tests {
         let left = tc.draw(gs::integers::<i64>().min_value(-86_400).max_value(400 * 86_400));
         let offset_min = tc.draw(gs::integers::<i32>().min_value(-14 * 60).max_value(14 * 60));
         let tz = FixedOffset::east_opt(offset_min * 60).expect("within ±14h");
-        let label = reset_label(UnixTime(now + left), UnixTime(now), &tz);
+        let h24 = tc.draw(gs::booleans());
+        let label = reset_label(UnixTime(now + left), UnixTime(now), &tz, h24);
         if left <= 0 {
             assert_eq!(label, None);
             return;
@@ -220,7 +222,13 @@ mod tests {
         } else if left < 7 * 86_400 {
             let weekday =
                 ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][at.weekday().num_days_from_monday() as usize];
-            assert_eq!(label, format!("{weekday} {:02}:{:02}", at.hour(), at.minute()));
+            if h24 {
+                assert_eq!(label, format!("{weekday} {:02}:{:02}", at.hour(), at.minute()));
+            } else {
+                let (pm, h12) = at.hour12();
+                let half = if pm { "pm" } else { "am" };
+                assert_eq!(label, format!("{weekday} {h12}:{:02}{half}", at.minute()));
+            }
         } else {
             let month = [
                 "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",

@@ -1,14 +1,15 @@
 //! The tray popup (docs/design.md, Tray popup): a pure model built from the Snapshot, then drawn
 //! with the shared Hairline components.
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 use headroom::hairline::{self, Ink, Limit, label, space, ty};
 use headroom::limits::{self, Pace, WARN_AT};
+use headroom_core::renewal::CivilDate;
 use headroom_core::{
     AccountId, AccountSnapshot, AccountSource, AccountStatus, Balance, ProviderError, ProviderId, Snapshot, UnixTime,
     UsageReport,
 };
-use rune::{El, SystemMaterial, Tx, col, row};
+use rune::{El, ScrollSpec, SystemMaterial, Transition, Tx, col, row};
 
 /// The Snapshot with Account `id` moved to the front (a clicked notification opens the popup at
 /// it; the popup still groups by Provider).
@@ -61,11 +62,21 @@ pub struct Input<'a> {
     pub snapshot: Option<&'a Snapshot>,
     pub last_ok: &'a [LastOk],
     pub retry_at: &'a dyn Fn(&str) -> Option<UnixTime>,
+    /// When a login-broken Account's login stopped working.
+    pub broken_since: &'a dyn Fn(&str) -> Option<UnixTime>,
     pub reading: bool,
     pub interval_secs: u64,
     /// Provider order for the sections.
     pub order: &'a [ProviderId],
     pub now: UnixTime,
+    /// Each Account's next Renewal Date.
+    pub renewals: &'a [(String, CivilDate)],
+    /// Today in the local zone, for "Renews Dec 19 · 13d".
+    pub today: CivilDate,
+    /// 24-hour clock (system setting).
+    pub h24: bool,
+    /// Providers whose sign-in Headroom can start (tray menu Add account).
+    pub sign_in: &'a [ProviderId],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,9 +84,9 @@ pub enum Header {
     /// No saved data yet: skeleton rows.
     FirstFetch,
     NoAccounts,
-    /// Every Account's last read got no answer.
+    /// Every Account's last read got no answer; `since`: the newest values shown.
     Offline {
-        since: Option<UnixTime>,
+        since: Option<String>,
     },
     Limits {
         over: usize,
@@ -85,8 +96,13 @@ pub enum Header {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
-    /// The login no longer works; `fix` says what to do.
-    LoginExpired { fix: String },
+    /// The login no longer works: "Login expired 3h ago", `fix` says what to do, `sign_in` offers
+    /// Headroom's own sign-in for the Provider.
+    LoginExpired {
+        ago: Option<String>,
+        fix: String,
+        sign_in: Option<ProviderId>,
+    },
     /// The read failed; `try_again` offers Refresh now.
     Error { text: String, try_again: bool },
 }
@@ -97,6 +113,8 @@ pub struct AccountView {
     pub label: String,
     pub plan: Option<String>,
     pub source: &'static str,
+    /// "Renews Dec 19 · 13d".
+    pub renews: Option<String>,
     pub notice: Option<Notice>,
     pub limits: Vec<Limit>,
     pub balances: Vec<String>,
@@ -114,6 +132,8 @@ pub struct Model {
     pub header: Header,
     pub sections: Vec<Section>,
     pub footer: String,
+    /// The refresh interval, for "Retrying every minute".
+    pub interval_secs: u64,
 }
 
 fn source_name(s: AccountSource) -> &'static str {
@@ -133,11 +153,65 @@ fn every(secs: u64) -> String {
     }
 }
 
-fn clock(t: UnixTime) -> String {
+fn clock(t: UnixTime, h24: bool) -> String {
     match DateTime::from_timestamp(t.0, 0) {
-        Some(t) => t.with_timezone(&Local).format("%H:%M").to_string(),
+        Some(t) => t
+            .with_timezone(&Local)
+            .format(if h24 { "%H:%M" } else { "%-I:%M%P" })
+            .to_string(),
         None => t.0.to_string(),
     }
+}
+
+fn naive(d: CivilDate) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(d.year(), u32::from(d.month()), u32::from(d.day()))
+}
+
+/// "Renews Dec 19 · 13d" ("· today" on the day).
+pub fn renews_label(next: CivilDate, today: CivilDate) -> Option<String> {
+    let (n, t) = (naive(next)?, naive(today)?);
+    let days = (n - t).num_days();
+    let when = if days == 0 {
+        "today".to_owned()
+    } else {
+        format!("{days}d")
+    };
+    Some(format!("Renews {} · {when}", n.format("%b %-d")))
+}
+
+/// Today in the local zone.
+pub fn today() -> CivilDate {
+    use chrono::Datelike;
+    let d = Local::now().date_naive();
+    match CivilDate::new(d.year(), d.month() as u8, d.day() as u8) {
+        Ok(c) => c,
+        Err(e) => unreachable!("chrono gave a valid date {d}: {e}"),
+    }
+}
+
+/// Each Account's next Renewal Date on or after `today`, from the state store.
+pub fn next_renewals(store: &headroom_core::Store, today: CivilDate) -> Vec<(String, CivilDate)> {
+    match store.renewals() {
+        Ok(rs) => rs
+            .into_iter()
+            .filter_map(|r| Some((r.account_id.as_str().to_owned(), r.schedule.next_on_or_after(today)?)))
+            .collect(),
+        Err(e) => {
+            eprintln!("headroom: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// The Provider list's height cap: min(720, screen height − 40) less the header and footer.
+pub fn list_cap() -> f32 {
+    static CAP: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let screen = rune::displays()
+            .first()
+            .map_or(900.0, |d| d.size.1 as f32 / d.scale as f32);
+        720f32.min(screen - 40.0) - 150.0
+    })
 }
 
 fn balance_line(b: &Balance) -> String {
@@ -147,7 +221,7 @@ fn balance_line(b: &Balance) -> String {
     }
 }
 
-fn limits_of(report: &UsageReport, now: UnixTime, stale: bool) -> Vec<Limit> {
+fn limits_of(report: &UsageReport, now: UnixTime, stale: bool, h24: bool) -> Vec<Limit> {
     report
         .windows
         .iter()
@@ -159,7 +233,7 @@ fn limits_of(report: &UsageReport, now: UnixTime, stale: bool) -> Vec<Limit> {
                 label: w.label.clone(),
                 percent,
                 elapsed,
-                reset: w.resets_at.and_then(|r| limits::reset_label(r, now, &Local)),
+                reset: w.resets_at.and_then(|r| limits::reset_label(r, now, &Local, h24)),
                 pace: percent.zip(elapsed).map(|(p, e)| Pace::of(p, e).text()),
                 stale,
             }
@@ -174,19 +248,28 @@ fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         AccountStatus::Failed(e) => {
             let notice = match e {
                 ProviderError::LoginBroken { provider, .. } => Notice::LoginExpired {
+                    ago: (input.broken_since)(&a.id).map(|t| {
+                        if now.0 - t.0 < 60 {
+                            "just now".to_owned()
+                        } else {
+                            format!("{} ago", limits::countdown(now.0 - t.0))
+                        }
+                    }),
                     fix: match a.source {
                         AccountSource::Detected => format!("Sign in again in {}.", provider.local_tool()),
                         AccountSource::ProxyHub => {
                             "Sign in again on the Proxy Hub, or connect it again if its management key changed.".into()
                         }
-                        _ => format!("Sign in again from the tray menu: Add account: {}.", provider.name()),
+                        _ => "Sign in again.".to_owned(),
                     },
+                    sign_in: (a.source != AccountSource::ProxyHub && input.sign_in.contains(provider))
+                        .then_some(*provider),
                 },
                 ProviderError::BackingOff { .. } => Notice::Error {
                     text: match (input.retry_at)(&a.id) {
                         Some(t) if t.0 > now.0 => format!(
                             "Couldn't read usage: rate limited. Trying again at {} (in {}).",
-                            clock(t),
+                            clock(t, input.h24),
                             limits::countdown(t.0 - now.0)
                         ),
                         _ => "Couldn't read usage: rate limited. Trying again soon.".into(),
@@ -233,8 +316,13 @@ fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         label: a.label.clone(),
         plan: report.and_then(|r| r.subscription.clone()),
         source: source_name(a.source),
+        renews: input
+            .renewals
+            .iter()
+            .find(|(id, _)| *id == a.id)
+            .and_then(|(_, d)| renews_label(*d, input.today)),
         notice,
-        limits: report.map(|r| limits_of(r, now, stale)).unwrap_or_default(),
+        limits: report.map(|r| limits_of(r, now, stale, input.h24)).unwrap_or_default(),
         balances: report
             .map(|r| r.balances.iter().map(balance_line).collect())
             .unwrap_or_default(),
@@ -253,19 +341,22 @@ pub fn model(input: &Input) -> Model {
             None => String::new(),
         }
     };
+    let done = |header| Model {
+        header,
+        sections: Vec::new(),
+        footer: footer.clone(),
+        interval_secs: input.interval_secs,
+    };
     let Some(snapshot) = input.snapshot else {
-        return Model {
-            header: Header::FirstFetch,
-            sections: Vec::new(),
-            footer,
-        };
+        return done(Header::FirstFetch);
     };
     if snapshot.is_empty() {
-        return Model {
-            header: Header::NoAccounts,
-            sections: Vec::new(),
-            footer,
-        };
+        // An empty Snapshot while a read runs is not yet an answer: keep the first-fetch skeleton.
+        return done(if input.reading && input.last_ok.is_empty() {
+            Header::FirstFetch
+        } else {
+            Header::NoAccounts
+        });
     }
     let mut providers: Vec<ProviderId> = input
         .order
@@ -296,7 +387,12 @@ pub fn model(input: &Input) -> Model {
         .all(|a| matches!(a.status, AccountStatus::Failed(ProviderError::Network { .. })));
     let header = if offline {
         Header::Offline {
-            since: input.last_ok.iter().map(|l| l.taken_at).max(),
+            since: input
+                .last_ok
+                .iter()
+                .map(|l| l.taken_at)
+                .max()
+                .map(|t| clock(t, input.h24)),
         }
     } else {
         let fresh = || {
@@ -330,21 +426,21 @@ pub fn model(input: &Input) -> Model {
         header,
         sections,
         footer,
+        interval_secs: input.interval_secs,
     }
 }
 
 /// Actions the popup's controls run.
 pub struct Actions {
     pub refresh: fn(),
+    /// Starts Headroom's sign-in for a Provider (the tray menu's Add account).
+    pub sign_in: fn(ProviderId),
     pub dashboard: fn(),
     pub settings: fn(),
 }
 
 fn press<S: 'static>(el: El, f: fn()) -> El {
-    el.on_press_tx(move |_: &mut S, tx: &mut Tx| {
-        f();
-        let _ = tx;
-    })
+    el.on_press_tx(move |_: &mut S, _: &mut Tx| f())
 }
 
 fn close_after<S: 'static>(el: El, f: fn()) -> El {
@@ -367,8 +463,8 @@ fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &
         Header::Offline { since } => (
             "Offline".to_owned(),
             match since {
-                Some(t) => format!("Showing values from {}.", clock(*t)),
-                None => "No saved values yet.".to_owned(),
+                Some(t) => format!("Showing values from {t}. Retrying {}.", every(m.interval_secs)),
+                None => format!("No saved values yet. Retrying {}.", every(m.interval_secs)),
             },
         ),
         Header::Limits { over, next_refill } => (
@@ -380,14 +476,15 @@ fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &
             next_refill.clone().unwrap_or_default(),
         ),
     };
-    let refresh_label = if matches!(m.header, Header::Offline { .. }) {
-        "Retry now"
+    let refresh = if matches!(m.header, Header::Offline { .. }) {
+        hairline::button_sm("refresh", "Retry now", ink)
     } else {
-        "Refresh"
+        hairline::icon_button("refresh", "↻", "Refresh now", ink)
     };
     let mut text_col = col()
         .key("summary")
         .grow(1.0)
+        .shrink()
         .gap(2.0)
         .child(label(title, ty::SUMMARY, ink.ink).key("summary-title"));
     if !sub.is_empty() {
@@ -404,50 +501,69 @@ fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &
         .pb(12.0)
         .gap(space::ITEM)
         .child(text_col)
-        .child(press::<S>(
-            hairline::button_sm("refresh", refresh_label, ink),
-            actions.refresh,
-        ))
+        .child(press::<S>(refresh, actions.refresh))
 }
 
 fn notice_el<S: 'static>(key: &str, n: &Notice, ink: &Ink, actions: &Actions) -> El {
-    let (line, button) = match n {
-        Notice::LoginExpired { fix } => (format!("⚠ Login expired. {fix}"), None),
-        Notice::Error { text, try_again } => (text.clone(), try_again.then_some("Try again")),
-    };
-    let mut r = row()
+    let r = row()
         .key(key.to_owned())
         .w_full()
         .gap(space::ITEM)
         .items_center()
-        .py(2.0)
-        .child(label(line, ty::SMALL, ink.crit_t).grow(1.0).wrap());
-    if let Some(b) = button {
-        r = r.child(press::<S>(
-            hairline::button_sm(&format!("{key}-retry"), b, ink),
-            actions.refresh,
-        ));
+        .py(2.0);
+    match n {
+        Notice::LoginExpired { ago, fix, sign_in } => {
+            let line = match ago {
+                Some(ago) => format!("⚠ Login expired {ago}. {fix}"),
+                None => format!("⚠ Login expired. {fix}"),
+            };
+            let r = r.child(label(line, ty::SMALL, ink.crit_t).grow(1.0).shrink().wrap());
+            match *sign_in {
+                Some(p) => {
+                    let f = actions.sign_in;
+                    r.child(
+                        hairline::button_sm(&format!("{key}-sign-in"), "Sign in", ink).on_press_tx(
+                            move |_: &mut S, tx: &mut Tx| {
+                                tx.close_window();
+                                f(p);
+                            },
+                        ),
+                    )
+                }
+                None => r,
+            }
+        }
+        Notice::Error { text, try_again } => {
+            let r = r.child(label(text.clone(), ty::SMALL, ink.crit_t).grow(1.0).shrink().wrap());
+            if *try_again {
+                r.child(press::<S>(
+                    hairline::button_sm(&format!("{key}-retry"), "Try again", ink),
+                    actions.refresh,
+                ))
+            } else {
+                r
+            }
+        }
     }
-    r
 }
 
 fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actions) -> El {
     let k = &a.id;
     let mut name = row()
         .grow(1.0)
+        .shrink()
         .gap(6.0)
         .items_center()
         .child(label(a.label.clone(), ty::NAME, ink.ink).single_line().truncate());
-    if let Some(plan) = &a.plan {
-        name = name.child(label(plan.clone(), ty::SMALL, ink.muted).single_line());
-    }
-    let badge = row()
-        .px(6.0)
-        .h(16.0)
-        .radius(8.0)
-        .fill(ink.btn)
-        .items_center()
-        .child(label(a.source, ty::MICRO, ink.muted).single_line());
+    let detail = match &a.plan {
+        Some(plan) => format!("{plan} · {}", a.source),
+        None => a.source.to_owned(),
+    };
+    name = name.child(
+        label(detail, ty::SMALL, ink.muted)
+            .key(format!("acct-{k}-detail"))
+            .single_line(),
+    );
     let mut c = col().key(format!("acct-{k}")).w_full().gap(0.0).child(
         row()
             .key(format!("acct-{k}-head"))
@@ -456,7 +572,11 @@ fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actions) -> El {
             .items_center()
             .gap(space::ITEM)
             .child(name)
-            .child(badge),
+            .children(a.renews.clone().map(|r| {
+                label(r, ty::SMALL, ink.muted)
+                    .key(format!("acct-{k}-renews"))
+                    .single_line()
+            })),
     );
     if let Some(n) = &a.notice {
         c = c.child(notice_el::<S>(&format!("acct-{k}-notice"), n, ink, actions));
@@ -506,9 +626,23 @@ fn first_fetch_el(ink: &Ink) -> El {
 }
 
 /// The whole popup. `vibrancy`: the popup sits over the macOS popover material (`pop` fill);
-/// otherwise it is opaque `bg`.
-pub fn popup<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, vibrancy: bool, actions: &Actions) -> El {
-    let mut root = col().key("popup").w_full();
+/// otherwise it is opaque `bg`. The Provider list scrolls past `max_list_h`; header and footer
+/// stay put.
+pub fn popup<S: 'static>(
+    m: &Model,
+    sign_in: Option<&str>,
+    ink: &Ink,
+    vibrancy: bool,
+    max_list_h: f32,
+    actions: &Actions,
+) -> El {
+    let mut root = col()
+        .key("popup")
+        .w_full()
+        .radius(space::RADIUS_POPUP)
+        .border(0.5, ink.hair)
+        // Opens with a fade (Rune makes it instant under Reduce Motion); closes with none.
+        .transition(Transition::opacity());
     root = if vibrancy {
         root.system_material(SystemMaterial::Popover).fill(ink.pop)
     } else {
@@ -522,8 +656,13 @@ pub fn popup<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, vibrancy: 
             .child(hairline::hairline("hair-top", ink))
             .child(first_fetch_el(ink));
     }
+    let mut list = col()
+        .key("providers")
+        .w_full()
+        .max_h(max_list_h)
+        .scroll(ScrollSpec::default());
     for s in &m.sections {
-        root = root.child(hairline::hairline(&format!("hair-{}", s.provider.key()), ink));
+        list = list.child(hairline::hairline(&format!("hair-{}", s.provider.key()), ink));
         let mut sec = col()
             .key(format!("prov-{}", s.provider.key()))
             .w_full()
@@ -531,16 +670,24 @@ pub fn popup<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, vibrancy: 
             .pt(12.0)
             .pb(12.0)
             .gap(space::ITEM)
-            .child(label(s.provider.name(), ty::PROVIDER, ink.ink).key(format!("prov-{}-name", s.provider.key())));
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(hairline::monogram(s.provider.name(), ink))
+                    .child(
+                        label(s.provider.name(), ty::PROVIDER, ink.ink).key(format!("prov-{}-name", s.provider.key())),
+                    ),
+            );
         for (i, a) in s.accounts.iter().enumerate() {
             if i > 0 {
                 sec = sec.child(hairline::hairline(&format!("hair-{}", a.id), ink));
             }
             sec = sec.child(account_el::<S>(a, ink, actions));
         }
-        root = root.child(sec);
+        list = list.child(sec);
     }
-    root.child(hairline::hairline("hair-foot", ink)).child(
+    root.child(list).child(hairline::hairline("hair-foot", ink)).child(
         row()
             .key("footer")
             .w_full()
@@ -567,6 +714,7 @@ pub fn popup<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, vibrancy: 
 #[cfg(test)]
 mod tests {
     use super::{Input, model};
+    use headroom_core::renewal::CivilDate;
     use headroom_core::{
         AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderId, Snapshot, UnixTime, UsageReport,
         UsageWindow,
@@ -625,6 +773,11 @@ mod tests {
             interval_secs: 300,
             order: &[ProviderId::Codex],
             now: UnixTime(now),
+            broken_since: &|_| None,
+            renewals: &[],
+            today: CivilDate::new(2026, 12, 6).expect("valid"),
+            h24: true,
+            sign_in: &[],
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());

@@ -59,7 +59,7 @@ fn no_read_while_login_broken_or_while_reading(tc: TestCase) {
         let s = step(state, event);
         if s.read {
             match (state, event) {
-                (Lifecycle::LoginBroken { login: broken }, Event::Due { trigger, login, .. }) => assert!(
+                (Lifecycle::LoginBroken { login: broken, .. }, Event::Due { trigger, login, .. }) => assert!(
                     trigger == Trigger::RefreshNow || login != broken,
                     "read while login broken: {state:?} {event:?}"
                 ),
@@ -335,4 +335,31 @@ fn rounds_isolate_failures_and_popup_opens_send_at_most_one_read(tc: TestCase) {
     assert!(matches!(good_snap.status, AccountStatus::Ok(_)), "{good_snap:?}");
     assert!(last.generation > first.generation);
     assert!(http.requests().is_empty());
+}
+
+// Requirement (#21, "Login expired · Nh ago"): a read that ends login-broken records when it ended,
+// and that time stays while later refreshes leave the login broken.
+#[hegel::test(test_cases = 500)]
+fn login_broken_records_when_it_broke(tc: TestCase) {
+    let login = LoginFingerprint::from_raw(tc.draw(gs::integers::<u64>()));
+    let at = UnixTime(tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40)));
+    let broke = step(
+        Lifecycle::Reading { strikes: 0, login },
+        Event::Finished {
+            outcome: Outcome::LoginBroken,
+            now: at,
+        },
+    );
+    assert_eq!(broke.next, Lifecycle::LoginBroken { login, since: at });
+    let later = UnixTime(at.0 + tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 30)));
+    let trigger = tc.draw(gs::sampled_from(vec![Trigger::Scheduled, Trigger::PopupOpen]));
+    let kept = step(
+        broke.next,
+        Event::Due {
+            trigger,
+            now: later,
+            login,
+        },
+    );
+    assert_eq!(kept.next, Lifecycle::LoginBroken { login, since: at });
 }

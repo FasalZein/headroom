@@ -123,8 +123,20 @@ pub mod ty {
     pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
     pub const BUTTON: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
     pub const MICRO: TextStyle = TextStyle::new(11.0, 400.0).lh(14.0);
-    pub const FIGURE: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).mono().tracking(-0.12);
-    pub const FIGURE_CRIT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).mono().tracking(-0.12);
+    use rune::Family;
+    /// JetBrains Mono, registered at launch from `FONTS`; Rune falls back to the sans face if it
+    /// is missing.
+    pub const FIGURES_FACE: Family = Family::Named("JetBrains Mono");
+    pub const FIGURE: TextStyle = TextStyle::new(12.0, 400.0)
+        .lh(16.0)
+        .family(FIGURES_FACE)
+        .tracking(-0.12)
+        .features("'tnum' 1");
+    pub const FIGURE_CRIT: TextStyle = TextStyle::new(12.0, 500.0)
+        .lh(16.0)
+        .family(FIGURES_FACE)
+        .tracking(-0.12)
+        .features("'tnum' 1");
 }
 
 /// Spacing and size steps (docs/design.md, Spacing, Radii).
@@ -142,6 +154,12 @@ pub mod space {
     pub const COL_PERCENT: f32 = 34.0;
     pub const COL_RESET: f32 = 70.0;
 }
+
+/// JetBrains Mono Regular and Medium (SIL OFL 1.1, crates/app/fonts/OFL.txt), v2.304.
+pub const FONTS: [&[u8]; 2] = [
+    include_bytes!("../fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../fonts/JetBrainsMono-Medium.ttf"),
+];
 
 /// Opacity of a stale row (login expired, offline, read failed).
 pub const STALE: f32 = 0.45;
@@ -198,7 +216,9 @@ pub fn usage_bar(key: &str, limit: &Limit, ink: &Ink) -> El {
                 .w_frac(fill)
                 .h_full()
                 .radius(space::RADIUS_BAR)
-                .fill(ink.bar(limit.level())),
+                .fill(ink.bar(limit.level()))
+                // New values tween 240 ms ease-out; the first paint lands at once.
+                .frame_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT)),
         );
     let mut bar = col()
         .key(format!("{key}-bar"))
@@ -293,6 +313,37 @@ pub fn button_sm(key: &str, label: &str, ink: &Ink) -> El {
         .role("button")
         .label(label.to_owned())
         .child(text(label.to_owned()).font(ty::BUTTON).color(ink.ink).single_line())
+}
+
+/// A 26 pt square icon button with an accessible label: `muted` glyph, `btn` fill on hover.
+pub fn icon_button(key: &str, glyph: &str, a11y: &str, ink: &Ink) -> El {
+    row()
+        .key(key.to_owned())
+        .size(26.0, 26.0)
+        .radius(space::RADIUS_CONTROL)
+        .center()
+        .role("button")
+        .label(a11y.to_owned())
+        .child(
+            text(glyph.to_owned())
+                .font(TextStyle::new(16.0, 400.0))
+                .color(ink.muted),
+        )
+}
+
+/// A Provider mark: a 14 pt outlined rounded square with the name's initials in `ink` (neutral
+/// monograms instead of brand logos, which need a licence).
+pub fn monogram(name: &str, ink: &Ink) -> El {
+    let initials: String = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect();
+    row().size(14.0, 14.0).radius(3.5).border(1.2, ink.ink).center().child(
+        text(initials)
+            .font(TextStyle::new(if name.contains(' ') { 6.5 } else { 8.5 }, 700.0))
+            .color(ink.ink),
+    )
 }
 
 /// A skeleton block in the row shapes (first fetch).

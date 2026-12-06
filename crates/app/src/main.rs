@@ -71,6 +71,12 @@ struct Popup {
     last_ok: Vec<view::LastOk>,
     /// The Account a clicked notification is about: listed first in its Provider.
     focus: Option<String>,
+    /// Login-broken Accounts with the time their login stopped working.
+    broken_since: Vec<(String, UnixTime)>,
+    /// Each Account's next Renewal Date (state store).
+    renewals: Vec<(String, headroom_core::CivilDate)>,
+    /// JetBrains Mono registered (first poll).
+    fonts_added: bool,
 }
 
 /// What the tray item shows.
@@ -127,11 +133,20 @@ fn init() -> Popup {
         next_due: None,
         interval,
         focus: None,
+        broken_since: Vec::new(),
+        renewals: Vec::new(),
+        fonts_added: false,
     }
 }
 
 /// The scheduler's timer: a Rune poll wake-up per refresh interval, no timer thread.
 fn poll(s: &mut Popup, _: f64, tx: &mut Tx) -> bool {
+    if !s.fonts_added {
+        s.fonts_added = true;
+        for font in hairline::FONTS {
+            eprintln!("headroom: font families {:?}", tx.add_font(font));
+        }
+    }
     let now = Instant::now();
     let due = match s.next_due {
         None => true,
@@ -196,17 +211,24 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         }
     });
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
+    let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let model = view::model(&view::Input {
         snapshot: shown.as_ref(),
         last_ok: &s.last_ok,
         retry_at: &retry_at,
+        broken_since: &broken_since,
         reading: s.reading > 0,
         interval_secs: s.interval.as_secs(),
         order: &PROVIDERS,
         now: now(),
+        renewals: &s.renewals,
+        today: view::today(),
+        h24: headroom::clock::uses_24h(),
+        sign_in: &SIGN_IN,
     });
     let actions = view::Actions {
         refresh: || start_round(Trigger::RefreshNow),
+        sign_in,
         // The Dashboard (#24) and Settings windows are separate tickets; until they land the
         // buttons close the popup and say so in the log.
         dashboard: || eprintln!("headroom: Dashboard requested; the Dashboard window is not built yet"),
@@ -217,8 +239,29 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         s.sign_in.as_deref(),
         &hairline::Ink::of(dark),
         vibrancy,
+        view::list_cap(),
         &actions,
     )
+}
+
+/// Providers whose sign-in the tray menu starts; the popup's Sign in runs the same flow.
+const SIGN_IN: [ProviderId; 5] = [
+    ProviderId::Claude,
+    ProviderId::Codex,
+    ProviderId::Cursor,
+    ProviderId::Copilot,
+    ProviderId::Grok,
+];
+
+fn sign_in(p: ProviderId) {
+    match p {
+        ProviderId::Claude => add_claude_account(),
+        ProviderId::Codex => add_codex_account(),
+        ProviderId::Cursor => sign_in_cursor(),
+        ProviderId::Copilot => sign_in_copilot(),
+        ProviderId::Grok => grok_sign_in::sign_in_grok(),
+        other => eprintln!("headroom: {}: no in-app sign-in", other.name()),
+    }
 }
 
 /// Light or dark, and whether the popup sits over macOS vibrancy. Test-endpoint builds take
@@ -596,6 +639,7 @@ fn publish(built: Built) {
     }
     write_feed(&snapshot);
     let mut hidden = Vec::new();
+    let mut renewals = Vec::new();
     if let Some(store) = lock(&c.store).as_ref() {
         match store.record_read(&snapshot) {
             Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
@@ -603,14 +647,19 @@ fn publish(built: Built) {
         }
         hidden = hidden_ids(store);
         notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
+        renewals = view::next_renewals(store, view::today());
     }
-    let retry_at: Vec<(String, UnixTime)> = {
+    type Times = Vec<(String, UnixTime)>;
+    let (retry_at, broken_since): (Times, Times) = {
         let engine = lock(&c.engine);
-        snapshot
-            .accounts
-            .iter()
-            .filter_map(|a| engine.retry_at(&a.id).map(|t| (a.id.clone(), t)))
-            .collect()
+        let at = |f: &dyn Fn(&str) -> Option<UnixTime>| {
+            snapshot
+                .accounts
+                .iter()
+                .filter_map(|a| f(&a.id).map(|t| (a.id.clone(), t)))
+                .collect()
+        };
+        (at(&|id| engine.retry_at(id)), at(&|id| engine.login_broken_since(id)))
     };
     let shown = view::without_hidden(&snapshot, &hidden);
     for (target, tray) in lock(&c.trays).iter() {
@@ -624,6 +673,8 @@ fn publish(built: Built) {
         s.reading = s.reading.saturating_sub(1);
         s.hidden = hidden;
         s.retry_at = retry_at;
+        s.broken_since = broken_since;
+        s.renewals = renewals;
     });
 }
 

@@ -126,10 +126,16 @@ ubuntu-latest for every push and pull request.
   colour roles light/dark, `ty` type roles, `space` steps, `Limit` + `limit_row`/`usage_bar` (the one limit row:
   label 88 · bar · % 34 · reset 70), `button_sm`, `hairline`, `skeleton`) and `headroom::limits` (pure: `Level`
   80/95 thresholds, `Pace`, `elapsed_share`, `countdown`, `reset_label`; Hegel properties in the module). The popup
-  is `crates/app/src/view.rs`: `model()` (pure) then `popup()`. JetBrains Mono is not bundled yet (figures use
-  Rune's mono face). Test-endpoints builds take `HEADROOM_APPEARANCE=light|dark` (opaque popup) for screenshots.
-- `scripts/e2e-popup-macos.sh <out-dir>`: designed popup states in light and dark against the fake Codex server
-  (control.json `delay` and `primary_reset_in` added), then Escape / outside-click close checks.
+  is `crates/app/src/view.rs`: `model()` (pure) then `popup()`. Figures use JetBrains Mono v2.304 (crates/app/fonts,
+  OFL; `hairline::FONTS`, registered with `Tx::add_font` on the first poll; `Family::Named("JetBrains Mono")`).
+  Provider marks are neutral monograms (`hairline::monogram`), no brand logos. `headroom::clock::uses_24h()`: macOS
+  AppleICUForce24/12HourTime, else the AppleLocale region (`rg=` override first). The popup's Sign in runs the tray
+  menu's sign-in (`main.rs` `sign_in`). Test-endpoints builds take `HEADROOM_APPEARANCE=light|dark` (opaque popup).
+- Refresh `Lifecycle::LoginBroken { since }` is set by `step` when the 401/403 read finishes (`Engine::login_broken_since`).
+- `scripts/e2e-popup-macos.sh <out-dir> [state ...]`: designed popup states in light and dark against the fake Codex
+  server (control.json `delay`, `primary_reset_in`), captured with `screencapture -l <window id>` (scripts/window-id.swift)
+  so other windows cannot cover the popup; then Escape and outside-click (scripts/click.swift) close checks. A popup
+  open reads again only when the last read is over 30 s old (`POPUP_FRESH_SECS`): reopening sooner shows the old values.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 

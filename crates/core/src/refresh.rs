@@ -66,7 +66,7 @@ pub enum Lifecycle {
     },
     /// HTTP 401/403 or an expired Detected Account token: no read until the login changes or the
     /// user chooses Refresh now.
-    LoginBroken { login: LoginFingerprint },
+    LoginBroken { login: LoginFingerprint, since: UnixTime },
     /// The answer no longer matched what the Provider module expects; read again on the next
     /// scheduled refresh.
     UnexpectedResponse { last_read: UnixTime },
@@ -154,7 +154,7 @@ pub fn step(state: Lifecycle, event: Event) -> Step {
                         start(strikes)
                     }
                 }
-                Lifecycle::LoginBroken { login: broken } => {
+                Lifecycle::LoginBroken { login: broken, .. } => {
                     if trigger == Trigger::RefreshNow || login != broken {
                         start(0)
                     } else {
@@ -171,7 +171,7 @@ pub fn step(state: Lifecycle, event: Event) -> Step {
             let next = match outcome {
                 Outcome::Read | Outcome::Network => Lifecycle::Idle { last_read: Some(now) },
                 Outcome::UnexpectedResponse => Lifecycle::UnexpectedResponse { last_read: now },
-                Outcome::LoginBroken => Lifecycle::LoginBroken { login },
+                Outcome::LoginBroken => Lifecycle::LoginBroken { login, since: now },
                 Outcome::RateLimited { retry_after_secs } => {
                     let strikes = strikes.saturating_add(1);
                     let wait = i64::try_from(backoff_secs(strikes, retry_after_secs)).unwrap_or(i64::MAX);
@@ -228,6 +228,14 @@ impl Engine {
     pub fn retry_at(&self, id: &str) -> Option<UnixTime> {
         match self.lifecycle(id) {
             Lifecycle::BackingOff { until, .. } => Some(until),
+            _ => None,
+        }
+    }
+
+    /// When a login-broken Account's login stopped working (the read that got 401/403 finished).
+    pub fn login_broken_since(&self, id: &str) -> Option<UnixTime> {
+        match self.lifecycle(id) {
+            Lifecycle::LoginBroken { since, .. } => Some(since),
             _ => None,
         }
     }
