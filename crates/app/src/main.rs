@@ -432,7 +432,7 @@ fn appearance(system_dark: bool) -> (bool, bool) {
 }
 
 /// The Reset Credit worker's view of the app (reset_spend). The store lock is held only to copy
-/// or write rows, never across a network call.
+/// or write rows, never across a network call or a keychain read.
 fn spend_hooks() -> reset_spend::Hooks {
     fn with_store<T>(f: impl FnOnce(&Store) -> Result<T, headroom_core::StoreError>) -> Result<T, String> {
         match lock(&ctx().store).as_ref() {
@@ -451,7 +451,8 @@ fn spend_hooks() -> reset_spend::Hooks {
         read_again: || start_round(Trigger::RefreshNow),
         login: |id| {
             let records = with_store(Store::accounts)?;
-            let hub = with_store(|s| Ok(headroom_core::proxy_hub::configured(s, &system_store())))?;
+            // The hub URL under the store lock; its key from the keychain after the lock is dropped.
+            let hub = with_store(Store::proxy_hub).and_then(|h| headroom_core::proxy_hub::with_key(h, &system_store()));
             let http = DirectTransport::new();
             reset_spend::resolve(id, &claude(), &codex(), &records, hub, &system_store(), &http, now())
         },

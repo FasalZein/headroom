@@ -480,7 +480,7 @@ pub struct Actions {
     pub retry_credit: fn(&str),
     pub select_credit: fn(&str, usize),
     /// Escape: cancels an open Reset Credit panel; false when none is open (the popup closes).
-    pub escape: fn() -> bool,
+    pub escape: fn(&[String]) -> bool,
 }
 
 fn press_id<S: 'static>(el: El, f: fn(&str), id: &str) -> El {
@@ -867,8 +867,20 @@ pub fn popup<S: 'static>(
     root = root
         .on_escape({
             let escape = actions.escape;
+            // The Accounts whose panel is on screen and can be cancelled.
+            let shown: Vec<String> = m
+                .sections
+                .iter()
+                .flat_map(|s| &s.accounts)
+                .filter(|a| {
+                    a.spend
+                        .as_ref()
+                        .is_some_and(|s| !matches!(s, SpendView::Resetting { .. } | SpendView::Held { .. }))
+                })
+                .map(|a| a.id.clone())
+                .collect();
             move |_: &mut S, tx: &mut Tx| {
-                if !escape() {
+                if !escape(&shown) {
                     tx.close_window();
                 }
             }

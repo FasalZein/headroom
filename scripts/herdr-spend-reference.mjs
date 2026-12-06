@@ -35,11 +35,12 @@ for (const job of jobs) {
 const claudeBodies = ["reset", "already_used", "not_limited", "ineligible", "no_grant", "unknown_grant", "not_next_grant", "cooldown", "paused", "low_priority_active", "reset_unconfirmed", "stamp_indeterminate", "weird"]
   .map((result) => ({ result })).concat([{ result: "unavailable", reason: "cooldown" }, { result: "unavailable", reason: "no_grant" }, {}, null]);
 const codexBodies = ["reset", "already_redeemed", "nothing_to_reset", "no_credit", "weird"].map((code) => ({ code })).concat([{}, null]);
-const statuses = [200, 201, 400, 401, 403, 404, 409, 429, 500, 503];
+const statuses = [200, 201, 204, 299, 400, 401, 403, 404, 408, 409, 422, 429, 500, 503];
 const outcomes = [];
 for (const status of statuses) {
-  for (const body of claudeBodies) outcomes.push({ provider: "claude", status, body, result: R.answerOutcome(status, body, R.claudeOutcome).result });
-  for (const body of codexBodies) outcomes.push({ provider: "codex", status, body, result: R.answerOutcome(status, body, R.codexOutcome).result });
+  // settled: herdr clears the held key (lib/spend.js finishSpend) only on a settled answer.
+  for (const body of claudeBodies) { const o = R.answerOutcome(status, body, R.claudeOutcome); outcomes.push({ provider: "claude", status, body, result: o.result, settled: o.settled }); }
+  for (const body of codexBodies) { const o = R.answerOutcome(status, body, R.codexOutcome); outcomes.push({ provider: "codex", status, body, result: o.result, settled: o.settled }); }
 }
 
 const now = 1_800_000_000;

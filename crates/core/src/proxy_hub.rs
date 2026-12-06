@@ -585,7 +585,13 @@ pub fn save(store: &Store, hub: &HubUrl, listed: &[HubAccount]) -> Result<(), Co
 
 /// The connected hub and its management key, if a hub is connected.
 pub fn configured(store: &Store, secrets: &dyn SecretStore) -> Result<Option<(HubUrl, Secret)>, String> {
-    let Some(hub) = store.proxy_hub().map_err(|e| e.to_string())? else {
+    with_key(store.proxy_hub().map_err(|e| e.to_string())?, secrets)
+}
+
+/// `hub` (the store's `proxy_hub()`, read by the caller) with its management key from `secrets`:
+/// lets a caller drop its store lock before the keychain read.
+pub fn with_key(hub: Option<HubUrl>, secrets: &dyn SecretStore) -> Result<Option<(HubUrl, Secret)>, String> {
+    let Some(hub) = hub else {
         return Ok(None);
     };
     let key = secrets

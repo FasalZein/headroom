@@ -13,7 +13,7 @@ answer back; "primary_reset_in" (seconds, default 3 h) sets the first window's W
 Reset Credits (ticket #27): "credits" (count) adds rate_limit_reset_credits to wham/usage and
 answers GET .../wham/rate-limit-reset-credits with that many credits; each POST .../consume appends
 its JSON body to <dir>/spends.log (a key already spent answers already_redeemed and spends nothing) and answers by the next entry of "consume" (one per call, the
-last repeats): "ok" (code reset; one credit fewer), "refuse" (code no_credit), "fail" (HTTP 503)
+last repeats): "ok" (code reset; one credit fewer), "refuse" (code no_credit), "fail" (HTTP 503), "unauth" (HTTP 401: an expired token)
 or "delay:<s>" (holds the answer back, then ok)."""
 import json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,6 +70,8 @@ class H(BaseHTTPRequestHandler):
             log.write(f"{int(time.time())} POST {self.path} {how}\n")
         if how == "fail":
             self.send_json(503, {"error": "unavailable"})
+        elif how == "unauth":
+            self.send_json(401, {"error": "unauthorized"})
         elif how == "refuse":
             self.send_json(200, {"code": "no_credit"})
         elif how == "again":

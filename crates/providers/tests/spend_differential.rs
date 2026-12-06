@@ -2,7 +2,7 @@
 //! Codex credit choice against herdr's usage-limits mod on the same inputs
 //! (fixtures/spend/herdr.json from scripts/herdr-spend-reference.mjs).
 
-use headroom_core::spend::{Answer, CreditKind, Offer, Pending, SpendKey};
+use headroom_core::spend::{Answer, CreditKind, Effect, Offer, Pending, Spend, SpendEvent, SpendKey, step};
 use headroom_core::{HttpRequest, HttpResponse, HttpTransport, Secret, TransportError, UnixTime};
 use headroom_providers::spend::{self, CLAUDE_BASE_URL, CODEX_BASE_URL};
 use serde_json::Value;
@@ -72,18 +72,13 @@ impl HttpTransport for One {
     }
 }
 
-fn class(a: &Answer) -> &'static str {
-    match a {
-        Answer::Done => "used",
-        Answer::Refused(_) => "refused",
-        Answer::NoAnswer(_) => "noanswer",
-    }
-}
-
-// Requirement (spec #65, ticket #27 differential): every status and answer body lands in the same
-// class as herdr's (herdr "used" = done, "noanswer" = may have spent, retry; anything else refused).
+// Requirement (spec #64, #65, line 238; review-spend-closure P1 1): for every status and answer
+// body, Headroom clears the stored key exactly when herdr's answerOutcome calls the answer settled
+// (a 2xx with a final result; herdr lib/spend.js finishSpend keeps the key otherwise), a settled
+// answer is done exactly when herdr's result is "used", and an unsettled 401/403 tells the user to
+// sign in again.
 #[test]
-fn spend_answers_match_herdr() {
+fn spend_answers_and_settled_match_herdr() {
     let token = Secret::new("t");
     let key = SpendKey::new("k").unwrap();
     for case in reference()["outcomes"].as_array().unwrap() {
@@ -92,7 +87,7 @@ fn spend_answers_match_herdr() {
             HttpResponse::json(case["status"].as_u64().unwrap() as u16, body),
             Mutex::new(0),
         );
-        let p = |org: Option<&str>| Pending {
+        let pending = |org: Option<&str>| Pending {
             key: key.clone(),
             offer: Offer {
                 kind: CreditKind::Full,
@@ -102,16 +97,32 @@ fn spend_answers_match_herdr() {
                 ends_at: None,
             },
         };
+        let p = match case["provider"].as_str().unwrap() {
+            "claude" => pending(Some("o")),
+            _ => pending(None),
+        };
         let answer = match case["provider"].as_str().unwrap() {
-            "claude" => spend::claude::spend("http://x", &token, &p(Some("o")), &http),
-            _ => spend::codex::spend("http://x", &token, None, &p(None), &http),
+            "claude" => spend::claude::spend("http://x", &token, &p, &http),
+            _ => spend::codex::spend("http://x", &token, None, &p, &http),
         };
-        let want = match case["result"].as_str().unwrap() {
-            r @ ("used" | "noanswer") => r,
-            _ => "refused",
-        };
-        assert_eq!(class(&answer), want, "{case} -> {answer:?}");
         assert_eq!(*http.1.lock().unwrap(), 1, "one spend sends one request");
+        let settled = case["settled"].as_bool().unwrap();
+        let (_, effect) = step(
+            Some(Spend::Spending { pending: p.clone() }),
+            SpendEvent::Answer(answer.clone()),
+        );
+        assert_eq!(
+            effect == Effect::Clear,
+            settled,
+            "clear decision for {case} -> {answer:?}"
+        );
+        if settled {
+            let used = case["result"] == "used";
+            assert_eq!(answer == Answer::Done, used, "{case} -> {answer:?}");
+        }
+        if case["result"] == "signin" {
+            assert!(format!("{answer:?}").contains("sign in again"), "{case} -> {answer:?}");
+        }
     }
 }
 

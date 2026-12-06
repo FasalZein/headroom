@@ -64,7 +64,11 @@ static HOOKS: OnceLock<Hooks> = OnceLock::new();
 struct Entry {
     id: String,
     state: Spend,
+    /// When Use credit last opened this Account's panel (a counter): Escape takes the newest.
+    opened: u64,
 }
+
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static SPENDS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
@@ -96,6 +100,7 @@ fn apply(id: &str, event: SpendEvent) -> Effect {
         (None, Some(s)) => all.push(Entry {
             id: id.to_owned(),
             state: s,
+            opened: 0,
         }),
         (None, None) => {}
     }
@@ -129,6 +134,10 @@ fn restore_stored(id: &str) {
 pub fn use_credit(id: &str) {
     restore_stored(id);
     let effect = apply(id, SpendEvent::UseCredit);
+    let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if let Some(e) = lock().iter_mut().find(|e| e.id == id) {
+        e.opened = n;
+    }
     run(id, effect);
 }
 
@@ -144,12 +153,10 @@ pub fn cancel(id: &str) {
     run(id, effect);
 }
 
-/// Escape in the popup: cancels the open panel. False when no panel takes it (the popup closes).
-pub fn escape() -> bool {
-    let open = lock()
-        .iter()
-        .find(|e| !matches!(e.state, Spend::Spending { .. } | Spend::Held { .. }))
-        .map(|e| e.id.clone());
+/// Escape in the popup: cancels the newest open panel among the Accounts on screen (`shown`).
+/// False when none takes it (the popup closes).
+pub fn escape(shown: &[String]) -> bool {
+    let open = escape_target(&lock(), shown).map(str::to_owned);
     match open {
         Some(id) => {
             cancel(&id);
@@ -157,6 +164,15 @@ pub fn escape() -> bool {
         }
         None => false,
     }
+}
+
+/// The panel Escape cancels: the newest opened among `shown` that is not sending or holding a
+/// spend that may have gone through.
+fn escape_target<'a>(all: &'a [Entry], shown: &[String]) -> Option<&'a str> {
+    all.iter()
+        .filter(|e| shown.contains(&e.id) && !matches!(e.state, Spend::Spending { .. } | Spend::Held { .. }))
+        .max_by_key(|e| e.opened)
+        .map(|e| e.id.as_str())
 }
 
 /// Reset now: a stored pending spend is sent again; otherwise a fresh key for the chosen credit.
@@ -211,7 +227,7 @@ fn run(id: &str, effect: Effect) {
                 Effect::List => SpendEvent::Listed(list(&id)),
                 Effect::Send(p) => SpendEvent::Answer(match (h.store_pending)(&id, p) {
                     // Nothing was sent: Failed, and Try again stores and sends the same spend.
-                    Err(e) => Answer::NoAnswer(format!("not sent, the spend could not be stored ({e})")),
+                    Err(e) => Answer::Unsettled(format!("not sent, the spend could not be stored ({e})")),
                     Ok(()) => {
                         eprintln!("headroom: spending a Reset Credit on {id} (key {})", p.key.as_str());
                         send(&id, p)
@@ -257,7 +273,7 @@ fn send(id: &str, p: &Pending) -> Answer {
     let login = match (h.login)(id) {
         Ok(l) => l,
         // Nothing was sent; the pending spend stays stored for Try again.
-        Err(e) => return Answer::NoAnswer(e),
+        Err(e) => return Answer::Unsettled(e),
     };
     let inner = (h.http)();
     with_transport(&login, inner.as_ref(), |token, http| match &login.spender {
@@ -435,4 +451,42 @@ pub fn resolve(
         spender: spender(d.provider_account_id)?,
         route: Route::Direct { token: d.access_token },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, state: Spend, opened: u64) -> Entry {
+        Entry {
+            id: id.into(),
+            state,
+            opened,
+        }
+    }
+
+    // Requirement (docs/design.md "Escape cancels"; review-spend-closure P2): Escape cancels the
+    // panel on screen, the newest one opened, never a hidden Account's leftover result or a
+    // panel holding a spend that may have gone through.
+    #[test]
+    fn escape_cancels_the_newest_panel_on_screen() {
+        let armed = || Spend::Armed {
+            offers: Vec::new(),
+            selected: 0,
+        };
+        let all = [
+            entry("codex:hidden", Spend::Done, 9),
+            entry("claude:a", armed(), 1),
+            entry("codex:b", armed(), 2),
+            entry("codex:held", Spend::Listing, 0),
+        ];
+        let shown = ["claude:a".to_owned(), "codex:b".to_owned()];
+        assert_eq!(escape_target(&all, &shown), Some("codex:b"));
+        assert_eq!(escape_target(&all, &shown[..1]), Some("claude:a"));
+        assert_eq!(
+            escape_target(&all[..1], &shown),
+            None,
+            "a hidden Account's result took Escape"
+        );
+    }
 }

@@ -14,7 +14,7 @@ pub const CODEX_BASE_URL: &str = "https://chatgpt.com";
 fn send(http: &dyn HttpTransport, request: &HttpRequest) -> Result<HttpResponse, Answer> {
     http.send(request).map_err(|e| {
         eprintln!("headroom: {} {}: {}", method(request), request.url, e.reason);
-        Answer::NoAnswer(if e.reason.contains("timeout") {
+        Answer::Unsettled(if e.reason.contains("timeout") {
             "no answer in time".into()
         } else {
             "no answer (network error)".into()
@@ -29,22 +29,27 @@ fn method(r: &HttpRequest) -> &'static str {
     }
 }
 
-/// herdr lib/resets.js statusOutcome: no answer, 429 and 5xx may have spent (retry with the same
-/// key); 401/403 is a broken login; any other status goes to the body mapper, and an unreadable
-/// body on a non-2xx status is a refusal.
+/// herdr lib/resets.js answerOutcome: only a 2xx whose body maps to a final result is settled
+/// (Done or Refused). Everything else is Unsettled and keeps the stored key: no answer, 429, 5xx,
+/// 401/403 (sign in again, then Try again with the same key), any other non-2xx whatever its body
+/// says, and a 2xx with an unknown or unconfirmed result.
 fn outcome(status: u16, body: &[u8], map: fn(&Value) -> Option<Answer>) -> Answer {
     if status == 429 || status >= 500 {
-        return Answer::NoAnswer(format!("HTTP {status}"));
+        return Answer::Unsettled(format!("HTTP {status}"));
     }
     if status == 401 || status == 403 {
-        return Answer::Refused("the login was refused; sign in again".into());
+        return Answer::Unsettled(format!(
+            "HTTP {status}, the login was refused: sign in again, then Try again"
+        ));
     }
     let doc: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let ok = (200..300).contains(&status);
-    match map(&doc) {
-        Some(Answer::NoAnswer(_)) | None if !ok => Answer::Refused(format!("HTTP {status}")),
-        Some(a) => a,
-        None => Answer::NoAnswer(format!("HTTP {status} with an unknown answer")),
+    match (map(&doc), (200..300).contains(&status)) {
+        (Some(a @ (Answer::Done | Answer::Refused(_))), true) => a,
+        (Some(Answer::Unsettled(r)), true) => Answer::Unsettled(r),
+        (None, true) => Answer::Unsettled(format!("HTTP {status} with an unknown answer")),
+        (Some(Answer::Refused(r) | Answer::Unsettled(r)), false) => Answer::Unsettled(format!("HTTP {status}: {r}")),
+        (Some(Answer::Done), false) => Answer::Unsettled(format!("HTTP {status} with a reset answer")),
+        (None, false) => Answer::Unsettled(format!("HTTP {status}")),
     }
 }
 
@@ -52,9 +57,9 @@ fn get_json(http: &dyn HttpTransport, request: &HttpRequest) -> Result<Value, An
     let r = send(http, request)?;
     match r.status {
         200..=299 => serde_json::from_slice(&r.body)
-            .map_err(|e| Answer::NoAnswer(format!("GET {}: body is not JSON: {e}", request.url))),
+            .map_err(|e| Answer::Unsettled(format!("GET {}: body is not JSON: {e}", request.url))),
         401 | 403 => Err(Answer::Refused("the login was refused; sign in again".into())),
-        s => Err(Answer::NoAnswer(format!("GET {} answered HTTP {s}", request.url))),
+        s => Err(Answer::Unsettled(format!("GET {} answered HTTP {s}", request.url))),
     }
 }
 
@@ -233,7 +238,7 @@ pub mod claude {
         };
         Some(match key {
             "reset" | "already_used" => Answer::Done,
-            "reset_unconfirmed" | "stamp_indeterminate" => Answer::NoAnswer(format!("Claude answered {key}")),
+            "reset_unconfirmed" | "stamp_indeterminate" => Answer::Unsettled(format!("Claude answered {key}")),
             "not_limited" => Answer::Refused("nothing to reset: no limit is reached".into()),
             "cooldown" | "paused" | "low_priority_active" => Answer::Refused("Reset Credits are cooling down".into()),
             "ineligible" | "no_grant" | "unknown_grant" => Answer::Refused("the Reset Credit is gone".into()),
@@ -243,7 +248,8 @@ pub mod claude {
 
     pub fn spend(base: &str, token: &Secret, p: &Pending, http: &dyn HttpTransport) -> Answer {
         match spend_request(base, token, p) {
-            Err(e) => Answer::Refused(e),
+            // Nothing was sent (no organization): the stored key stays for Try again.
+            Err(e) => Answer::Unsettled(e),
             Ok(r) => match send(http, &r) {
                 Ok(resp) => outcome(resp.status, &resp.body, map_answer),
                 Err(a) => a,

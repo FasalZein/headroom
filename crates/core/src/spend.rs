@@ -103,16 +103,19 @@ pub struct Pending {
     pub offer: Offer,
 }
 
-/// How a spend request (or the read that lists the Reset Credits) ended.
+/// How a spend request (or the read that lists the Reset Credits) ended. Only a *settled* answer
+/// (herdr lib/resets.js answerOutcome: a 2xx with a final result) ends a spend; every other answer
+/// leaves its key stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// The Provider applied the reset (or had already applied this key).
+    /// Settled: a 2xx saying the reset was applied (or this key already was).
     Done,
-    /// The Provider answered and will not reset (no credit, cooldown, login broken, …): final.
+    /// Settled: a 2xx with any other final result (no credit, cooldown, not limited, …).
     Refused(String),
-    /// No usable answer (network, timeout, 429, 5xx, an unknown body): the spend may or may not
-    /// have happened; only a retry with the same key is safe.
-    NoAnswer(String),
+    /// Not settled: no answer, a timeout, 429, 5xx, any non-2xx (401/403 included, whatever its
+    /// body says) or a 2xx with an unknown or unconfirmed result. The spend may or may not have
+    /// happened; only a retry with the same key is safe.
+    Unsettled(String),
 }
 
 /// The spend lifecycle of one Account. No spend (`None` in [`step`]) shows "Use credit".
@@ -137,7 +140,8 @@ pub enum Spend {
     Refused {
         reason: String,
     },
-    /// No answer: the reset may have gone through. Try again sends the same request.
+    /// Not settled: the reset may have gone through. `reason` is shown ("sign in again" for a
+    /// refused login); Try again sends the same request.
     Failed {
         pending: Pending,
         reason: String,
@@ -178,9 +182,9 @@ pub enum Effect {
     /// Store `pending` for the Account, then send its spend request. Nothing is sent when the
     /// store write fails.
     Send(Pending),
-    /// A final answer: delete the Account's stored pending spend, then read the Account again.
+    /// A settled answer: delete the Account's stored pending spend, then read the Account again.
     Clear,
-    /// A failure that may have spent: read the Account again (its credits) and keep the pending.
+    /// An unsettled answer: read the Account again (its credits) and keep the pending spend.
     ReadAgain,
 }
 
@@ -212,7 +216,7 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
             }),
             Effect::None,
         ),
-        (Some(Listing), E::Listed(Err(Answer::Refused(reason) | Answer::NoAnswer(reason)))) => {
+        (Some(Listing), E::Listed(Err(Answer::Refused(reason) | Answer::Unsettled(reason)))) => {
             (Some(Unavailable { reason }), Effect::None)
         }
         (Some(Armed { offers, .. }), E::Select(i)) if i < offers.len() => {
@@ -231,7 +235,7 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
         (Some(Failed { pending, .. }), E::Cancel) => (Some(Held { pending }), Effect::ReadAgain),
         (Some(Spending { .. }), E::Answer(Answer::Done)) => (Some(Done), Effect::Clear),
         (Some(Spending { .. }), E::Answer(Answer::Refused(reason))) => (Some(Refused { reason }), Effect::Clear),
-        (Some(Spending { pending }), E::Answer(Answer::NoAnswer(reason))) => {
+        (Some(Spending { pending }), E::Answer(Answer::Unsettled(reason))) => {
             (Some(Failed { pending, reason }), Effect::ReadAgain)
         }
         (state, _) => (state, Effect::None),

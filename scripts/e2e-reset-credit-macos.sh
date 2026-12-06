@@ -3,7 +3,8 @@
 # server only (never a real spend endpoint): the credit row, the confirm panel, Cancel (nothing
 # sent), Escape (cancels the panel), Reset now with a first answer held past the 20 s transport
 # timeout (Failed), Cancel (the stored spend stays: Try again, no Use credit), a restart (the stored
-# spend comes back), Try again (the same redeem_request_id; the fake spends a key once), Done with the
+# spend comes back), Try again answered HTTP 401 (not settled: the key stays, "sign in again"), Try
+# again (the same redeem_request_id; the fake spends a key once), Done with the
 # Account read again and the stored spend cleared, and a refusal. Captures the popup window per state in light and dark (HEADROOM_APPEARANCE).
 #
 #   scripts/e2e-reset-credit-macos.sh <out-dir>     (CODEX_MODES= runs only the Claude part)
@@ -130,7 +131,7 @@ escape() { # a click on the header text first gives the popup key focus (other r
 for mode in ${CODEX_MODES-light dark}; do
   export ROOT="$tmp/root-$mode"
   # Escape cancels the panel (the popup stays open) and sends nothing.
-  control '{"status":200,"used":91,"weekly":40,"credits":2,"consume":["delay:25","ok"]}'
+  control '{"status":200,"used":91,"weekly":40,"credits":2,"consume":["delay:25","unauth","ok"]}'
   start "$mode"; open_popup
   shoot "$out/credit-row-$mode.png"
   press_until use primary; shoot "$out/confirm-$mode.png"
@@ -150,10 +151,17 @@ for mode in ${CODEX_MODES-light dark}; do
   # Quit and start again: the stored spend comes back and Try again sends the same key.
   stop; sleep 1; start "$mode"; open_popup 2
   shoot "$out/held-after-restart-$mode.png"
+  # Try again gets HTTP 401 (the token expired meanwhile): not settled, so the key stays stored and
+  # the panel says to sign in again, with Try again.
+  press primary 3; shoot "$out/signin-$mode.png"
+  python3 scripts/find-button.py "$out/signin-$mode.png" ok >/dev/null 2>&1 && fail "HTTP 401 ended the spend (OK shown)"
+  python3 scripts/find-button.py "$out/signin-$mode.png" primary >/dev/null || fail "no Try again after HTTP 401"
+  [ "$(sqlite3 "$ROOT/data/io.github.fasalzein.headroom/state.sqlite3" 'SELECT count(*) FROM pending_spend')" = 1 ] \
+    || fail "HTTP 401 deleted the stored spend"
   press_until primary ok 4; sleep 2; shoot "$out/done-$mode.png"
   echo "e2e: $mode spend requests:"; cat "$tmp/srv/spends.log"
   keys=$(python3 -c 'import json,sys; print(len({json.loads(l)["body"]["redeem_request_id"] for l in open(sys.argv[1])}))' "$tmp/srv/spends.log")
-  [ "$(spend_posts)" = 2 ] && [ "$keys" = 1 ] || fail "expected 2 POSTs with 1 key across Cancel and a restart, got $(spend_posts) with $keys"
+  [ "$(spend_posts)" = 3 ] && [ "$keys" = 1 ] || fail "expected 3 POSTs with 1 key across Cancel, a restart and a 401, got $(spend_posts) with $keys"
   grep -q '"answer": "again"' "$tmp/srv/spends.log" || fail "the retry was not recognised as the same spend"
   usage_after_last_post || fail "the Account was not read again after the spend"
   echo "e2e: $mode usage read again after the spend"

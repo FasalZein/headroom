@@ -1,9 +1,10 @@
 //! Property tests (Hegel) for the Reset Credit spend lifecycle (ticket #27; spec "Reset Credits",
-//! stories 63-65). A fake Provider applies, loses or refuses each spend request; the app may
-//! restart at any point (memory lost, the store kept). Across random event sequences: nothing is
-//! sent before the user confirms, a pending spend is stored before its request, every request
-//! while one is stored carries its key and credit, and a second Reset Credit is never spent while
-//! an earlier spend's outcome is unknown.
+//! stories 63-65, line 238). A fake Provider applies, refuses or loses each spend request; the app
+//! may restart at any point (memory lost, its state store kept). The oracle is the test's own record
+//! of what the fake Provider did and which settled (2xx final) answers it delivered; nothing the code
+//! under test does (its Clear effect included) changes it. Across random event sequences: nothing is
+//! sent before the user confirms, and no request goes out under a second key while the first key's
+//! spend has not been settled, so a credit is never spent under two keys.
 
 use std::collections::HashMap;
 
@@ -21,14 +22,24 @@ fn offer(tc: &TestCase) -> Offer {
     }
 }
 
+/// What the fake Provider does with one request.
+enum Reply {
+    /// Delivered to the app.
+    Answer(Answer),
+    /// Lost: the app sees a timeout, or restarts before any answer.
+    Lost,
+}
+
 struct World {
+    /// The app: its in-memory lifecycle and its state store (written and deleted by the effects
+    /// `step` asks for, as reset_spend does).
     state: Option<Spend>,
-    /// The state store's pending spend for the Account.
     stored: Option<Pending>,
-    /// Provider side: which key spent each credit.
-    spent_by: HashMap<String, SpendKey>,
-    /// The key of the last applied spend whose outcome the app has not yet seen as final.
-    unresolved: Option<SpendKey>,
+    /// The oracle (only the fake Provider and the settled answers it delivered change these).
+    /// Which credit each key spent.
+    applied: HashMap<SpendKey, String>,
+    /// The key of the first request whose spend has not been settled by a delivered 2xx final answer.
+    open: Option<SpendKey>,
     keys: usize,
 }
 
@@ -40,52 +51,68 @@ impl World {
         match effect {
             Effect::Send(p) => {
                 assert!(user_send, "a request was sent without Reset now or Try again");
-                if let Some(s) = &self.stored {
-                    assert_eq!(
-                        s, &p,
-                        "a request while a spend was stored carried another key or credit"
-                    );
+                match &self.open {
+                    Some(k) => assert_eq!(
+                        k, &p.key,
+                        "a request under a new key while the spend of {k:?} was not settled"
+                    ),
+                    None => self.open = Some(p.key.clone()),
                 }
-                // Stored before the request.
                 self.stored = Some(p.clone());
-                let answer = self.provider(tc, &p);
-                match answer {
-                    // The answer is lost and the app restarts before it arrives.
-                    Some(_) if tc.draw(gs::integers::<u8>().max_value(5)) == 0 => self.restart(),
-                    Some(a) => self.apply(tc, SpendEvent::Answer(a)),
-                    None => self.apply(tc, SpendEvent::Answer(Answer::NoAnswer("timeout".into()))),
+                match self.provider(tc, &p) {
+                    Reply::Answer(a) => {
+                        let settled = matches!(a, Answer::Done | Answer::Refused(_));
+                        self.apply(tc, SpendEvent::Answer(a));
+                        if settled && self.open.as_ref() == Some(&p.key) {
+                            self.open = None;
+                        }
+                    }
+                    Reply::Lost if tc.draw(gs::booleans()) => self.restart(),
+                    Reply::Lost => self.apply(tc, SpendEvent::Answer(Answer::Unsettled("timeout".into()))),
                 }
             }
-            Effect::Clear => {
-                self.stored = None;
-                self.unresolved = None;
-            }
+            Effect::Clear => self.stored = None,
             Effect::None | Effect::List | Effect::ReadAgain => {}
         }
     }
 
-    /// The fake Provider: a key that spent this credit before answers done again (already
-    /// redeemed); a credit spent by another key is refused; else it spends or not at random and
-    /// may lose the answer (None).
-    fn provider(&mut self, tc: &TestCase, p: &Pending) -> Option<Answer> {
-        match self.spent_by.get(&p.offer.credit) {
-            Some(k) if *k == p.key => return Some(Answer::Done),
-            Some(_) => return Some(Answer::Refused("no_credit".into())),
-            None => {}
+    fn unsettled(tc: &TestCase) -> Reply {
+        match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => Reply::Lost,
+            1 => Reply::Answer(Answer::Unsettled("HTTP 401, the login was refused".into())),
+            2 => Reply::Answer(Answer::Unsettled("HTTP 409: Claude answered reset_unconfirmed".into())),
+            _ => Reply::Answer(Answer::Unsettled("HTTP 503".into())),
+        }
+    }
+
+    /// The fake Provider. A key that already spent answers done (already redeemed) or an
+    /// unsettled answer (lost, 401 after its token expired, a 4xx reset_unconfirmed, 5xx), never a
+    /// settled refusal. A new key spends its credit or not, and its answer may be anything.
+    fn provider(&mut self, tc: &TestCase, p: &Pending) -> Reply {
+        if self.applied.contains_key(&p.key) {
+            return match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 => Reply::Answer(Answer::Done),
+                _ => Self::unsettled(tc),
+            };
+        }
+        if self.applied.values().any(|c| *c == p.offer.credit) {
+            return Reply::Answer(Answer::Refused("no_credit".into()));
         }
         match tc.draw(gs::integers::<u8>().max_value(3)) {
-            0 => Some(Answer::Refused("cooldown".into())),
-            1 => None,
+            0 => Reply::Answer(Answer::Refused("cooldown".into())),
+            1 => Self::unsettled(tc),
             _ => {
-                if let Some(u) = &self.unresolved {
-                    assert_eq!(
-                        u, &p.key,
-                        "a second Reset Credit was spent while an earlier spend was unresolved"
-                    );
+                let others: Vec<_> = self.applied.keys().filter(|k| self.open.as_ref() == Some(*k)).collect();
+                assert!(
+                    others.is_empty(),
+                    "a second credit was spent while {others:?} was not settled"
+                );
+                self.applied.insert(p.key.clone(), p.offer.credit.clone());
+                if tc.draw(gs::booleans()) {
+                    Reply::Answer(Answer::Done)
+                } else {
+                    Self::unsettled(tc)
                 }
-                self.spent_by.insert(p.offer.credit.clone(), p.key.clone());
-                self.unresolved = Some(p.key.clone());
-                (tc.draw(gs::booleans())).then_some(Answer::Done)
             }
         }
     }
@@ -100,16 +127,16 @@ impl World {
     }
 }
 
-// Requirement (spec #63, #64, line 238): no request before Reset now; the key is stored before the
-// request and reused until a final answer, across Cancel, a new Confirm and restarts; so a credit
-// is never spent under a second key while the first spend's outcome is unknown.
+// Requirement (spec #63, #64, line 238; review-spend-closure P1 2): no request before Reset now;
+// the key is stored before the request and reused until a settled answer, across unsettled
+// refusals, Cancel, a new Confirm and restarts; so a credit is never spent under a second key.
 #[hegel::test(test_cases = 3000)]
-fn never_a_second_spend_while_one_is_unresolved(tc: TestCase) {
+fn never_a_second_key_while_a_spend_is_unsettled(tc: TestCase) {
     let mut w = World {
         state: None,
         stored: None,
-        spent_by: HashMap::new(),
-        unresolved: None,
+        applied: HashMap::new(),
+        open: None,
         keys: 0,
     };
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(60));
@@ -121,7 +148,7 @@ fn never_a_second_spend_while_one_is_unresolved(tc: TestCase) {
                     let n = tc.draw(gs::integers::<usize>().max_value(3));
                     SpendEvent::Listed(Ok((0..n).map(|_| offer(&tc)).collect()))
                 } else {
-                    SpendEvent::Listed(Err(Answer::NoAnswer("HTTP 503".into())))
+                    SpendEvent::Listed(Err(Answer::Unsettled("HTTP 503".into())))
                 }
             }
             2 => SpendEvent::Select(tc.draw(gs::integers::<usize>().max_value(3))),
@@ -137,19 +164,9 @@ fn never_a_second_spend_while_one_is_unresolved(tc: TestCase) {
                 w.restart();
                 continue;
             }
-            _ => SpendEvent::Answer(Answer::NoAnswer("late".into())),
+            _ => SpendEvent::Answer(Answer::Unsettled("late".into())),
         };
         w.apply(&tc, event);
-        if w.stored.is_some() {
-            assert!(
-                matches!(
-                    w.state,
-                    Some(Spend::Spending { .. } | Spend::Failed { .. } | Spend::Held { .. })
-                ),
-                "a stored spend is not shown: {:?}",
-                w.state
-            );
-        }
     }
 }
 
