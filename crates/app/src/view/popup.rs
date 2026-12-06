@@ -143,6 +143,7 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                 if !rune::popup_menu_supported() {
                     return pin(&id, !pinned);
                 }
+                eprintln!("headroom: account menu open");
                 let entries = headroom::interact::account_menu(menu);
                 let id = id.clone();
                 tx.popup_menu(
@@ -502,6 +503,7 @@ fn limit_menu_el<S: 'static>(
 ) -> El {
     let (account, window, pinned) = (account.to_owned(), l.window_id.clone(), l.pinned);
     row.on_secondary_press(move |_: &mut S, at, tx| {
+        eprintln!("headroom: limit menu open");
         let entries = headroom::interact::limit_menu(pinned);
         if !rune::popup_menu_supported() {
             return on_pick(&account, &window, headroom::interact::LimitAction::Pin(!pinned));

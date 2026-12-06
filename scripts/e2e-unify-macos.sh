@@ -112,20 +112,22 @@ start
 open_popup
 click_until 117 60 130 "headroom: tab all_usage"
 shoot unify-0-separate.png
-# Right-click down the list; only where the Codex header's menu opened, pick its 3rd item (Unify).
+# Right-click down the list; where the Codex header's menu opened, pick its 3rd item (Unify); where
+# another menu opened, Escape closes it (an Escape with no menu would close the popup).
 unified=
 for dy in $(seq $((tab_y + 30)) 8 600); do
   ensure_open
   read -r x y w h < <("$bin/window-bounds" "$app")
   [ "$dy" -lt "$((h - 40))" ] || break
   before=$(logged 'provider menu open codex')
+  opened=$(logged 'menu open')
   "$bin/rclick" "$((x + 60))" "$((y + dy))"
   sleep 1
   if [ "$(logged 'provider menu open codex')" -gt "$before" ]; then
     for _ in 1 2 3; do "$bin/key" "$app" 125; sleep 0.2; done
     "$bin/key" "$app" 36; sleep 1.5
     [ "$(logged 'provider menu codex Unify(true)')" -gt 0 ] && { unified=1; echo "e2e: unified from y $dy"; break; }
-  else
+  elif [ "$(logged 'menu open')" -gt "$opened" ]; then
     "$bin/key" "$app" 53; sleep 0.5
   fi
 done
