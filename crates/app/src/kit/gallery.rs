@@ -25,6 +25,9 @@ pub const PROVIDERS: [ProviderId; 12] = [
     ProviderId::Devin,
 ];
 
+/// Width of one state column.
+const CELL: f32 = 112.0;
+
 fn line(label: &str, ink: &Ink, items: Vec<El>) -> El {
     let mut r = row().gap(12.0).items_center().min_h(34.0);
     r = r.child(
@@ -41,7 +44,7 @@ fn line(label: &str, ink: &Ink, items: Vec<El>) -> El {
 }
 
 fn looks(f: impl Fn(Look) -> El) -> Vec<El> {
-    Look::ALL.iter().map(|l| f(*l)).collect()
+    Look::ALL.iter().map(|l| row().w(CELL).child(f(*l))).collect()
 }
 
 /// One half of the gallery in one appearance.
@@ -54,7 +57,7 @@ pub fn sheet(dark: bool) -> El {
         ink,
         Look::ALL
             .iter()
-            .map(|l| text(l.name()).font(ty::MICRO).color(ink.muted).w(84.0))
+            .map(|l| text(l.name()).font(ty::MICRO).color(ink.muted).w(CELL))
             .collect(),
     );
     let limit = |label: &str, p: f64| Limit {
@@ -67,7 +70,7 @@ pub fn sheet(dark: bool) -> El {
         thresholds: AlertThresholds::DEFAULT,
     };
     col()
-        .w(620.0)
+        .w(720.0)
         .padding(24.0)
         .gap(6.0)
         .fill(ink.bg)
@@ -187,7 +190,7 @@ pub fn sheet(dark: bool) -> El {
         .child(line(
             "Stepper",
             ink,
-            looks(|l| stepper(&format!("{k}t{l:?}"), "80%", l, ink, |_, e| e).w(84.0)),
+            looks(|l| stepper(&format!("{k}t{l:?}"), "80%", l, ink, |_, e| e)),
         ))
         .child(line(
             "Field",
