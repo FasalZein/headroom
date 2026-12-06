@@ -8,11 +8,36 @@ use headroom::hairline::{self, Ink, space};
 use headroom_core::ProviderId;
 use rune::{Cx, El, col, row};
 
-/// What one shared card shows.
+/// What a shared picture shows.
+pub(crate) enum Body {
+    /// One Account card (account menu > Share screenshot).
+    Account { provider: ProviderId, account: AccountView },
+    /// The Priority tab (its footer copy button).
+    Priority(view::Priority),
+}
+
 pub(crate) struct Card {
-    pub provider: ProviderId,
-    pub account: AccountView,
+    pub body: Body,
     pub dark: bool,
+}
+
+/// The Priority tab with every e-mail removed from its texts.
+pub(crate) fn card_priority(p: &view::Priority) -> view::Priority {
+    let strip = headroom::privacy::strip_emails;
+    let mut p = p.clone();
+    for r in p
+        .sections
+        .iter_mut()
+        .flat_map(|s| s.rows.iter_mut())
+        .chain(p.used_up.iter_mut())
+    {
+        r.who = strip(&r.who);
+    }
+    for (who, why) in &mut p.notices {
+        *who = strip(who);
+        *why = strip(why);
+    }
+    p
 }
 
 /// The card's account with every e-mail removed from its texts and no live panels.
@@ -48,27 +73,27 @@ const NOOP: view::Actions = view::Actions {
     account: |_, _| {},
     provider: |_, _| {},
     tab: |_| {},
+    copy_priority: || {},
     limit: |_, _, _| {},
     update: crate::updates::ACTIONS,
 };
 
 fn card_view(c: &Card, _: &mut Cx<Card>) -> El {
     let ink = Ink::of(c.dark);
-    col()
-        .key("share-card")
-        .w(360.0)
-        .fill(ink.bg)
-        .px(space::INSET)
-        .py(12.0)
-        .gap(space::ITEM)
-        .child(
-            row()
-                .gap(6.0)
-                .items_center()
-                .child(headroom::kit::provider_badge(c.provider, 14.0, ink.ink))
-                .child(hairline::label(c.provider.name(), hairline::ty::PROVIDER, ink.ink)),
-        )
-        .child(view::account_el::<Card>(&c.account, &ink, &NOOP))
+    let card = col().key("share-card").w(360.0).fill(ink.bg).py(12.0).gap(space::ITEM);
+    match &c.body {
+        Body::Account { provider, account } => card
+            .px(space::INSET)
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(headroom::kit::provider_badge(*provider, 14.0, ink.ink))
+                    .child(hairline::label(provider.name(), hairline::ty::PROVIDER, ink.ink)),
+            )
+            .child(view::account_el::<Card>(account, &ink, &NOOP)),
+        Body::Priority(p) => card.child(view::priority_el::<Card>(p, &ink, &NOOP)),
+    }
 }
 
 /// Renders the card at 2x: (width, height, tightly packed RGBA8).
@@ -151,6 +176,38 @@ mod tests {
         };
         let c = card_account(&a);
         let text = format!("{} {:?} {:?}", c.label, c.plan, c.balances);
+        assert!(!text.contains('@'), "{text}");
+        // The Priority picture: rows and notices hold no e-mail either.
+        let row = view::PriorityRow {
+            key: "pri-1".into(),
+            account_id: "claude:x".into(),
+            who: format!("Claude {name} me@example.com"),
+            limit: headroom::hairline::Limit {
+                window_id: "w".into(),
+                pinned: false,
+                label: "Weekly".into(),
+                percent: Some(90.0),
+                elapsed: None,
+                reset: None,
+                pace: None,
+                stale: false,
+                amount: None,
+                amount_tip: None,
+                reset_tip: None,
+                thresholds: headroom_core::AlertThresholds::DEFAULT,
+            },
+        };
+        let p = view::Priority {
+            sections: vec![view::PrioritySection {
+                title: "Running out",
+                rows: vec![row.clone()],
+            }],
+            all_clear: false,
+            notices: vec![(format!("Codex x@y.io {name}"), "login a@b.c expired".into())],
+            used_up: vec![row],
+            empty: None,
+        };
+        let text = format!("{:?}", card_priority(&p));
         assert!(!text.contains('@'), "{text}");
     }
 }

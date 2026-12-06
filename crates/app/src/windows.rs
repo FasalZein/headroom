@@ -29,6 +29,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         account: account_action,
         provider: provider_action,
         tab: show_tab,
+        copy_priority: share_priority,
         limit: limit_action,
         update: crate::updates::ACTIONS,
     };
@@ -381,25 +382,47 @@ pub(crate) fn share_account(id: &str) {
             return;
         };
         let card = crate::share::Card {
-            provider,
-            account: crate::share::card_account(&account),
+            body: crate::share::Body::Account {
+                provider,
+                account: crate::share::card_account(&account),
+            },
             dark: false,
         };
-        std::thread::spawn(move || {
-            let result =
-                crate::share::render(card).and_then(|(w, h, rgba)| crate::share::copy(w, h, rgba).map(|()| (w, h)));
-            let line = match result {
-                Ok((w, h)) => {
-                    eprintln!("headroom: share card copied {w}x{h}");
-                    "Card copied to the clipboard.".to_owned()
-                }
-                Err(e) => {
-                    eprintln!("headroom: {e}");
-                    e
-                }
-            };
-            ctx().app.update(move |s, _| s.sign_in = Some(line));
+        copy_card(card);
+    });
+}
+
+/// The Priority footer's copy button: the Priority tab as a PNG on the clipboard (e-mails left out).
+pub(crate) fn share_priority() {
+    ctx().app.update(|s, _| {
+        let shown = s
+            .snapshot
+            .as_ref()
+            .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
+        let model = model_of(s, shown.as_ref());
+        copy_card(crate::share::Card {
+            body: crate::share::Body::Priority(crate::share::card_priority(&model.priority)),
+            dark: false,
         });
+    });
+}
+
+/// Renders a share card on a worker, copies it and shows the outcome at the top of the popup.
+fn copy_card(card: crate::share::Card) {
+    std::thread::spawn(move || {
+        let result =
+            crate::share::render(card).and_then(|(w, h, rgba)| crate::share::copy(w, h, rgba).map(|()| (w, h)));
+        let line = match result {
+            Ok((w, h)) => {
+                eprintln!("headroom: share card copied {w}x{h}");
+                "Card copied to the clipboard.".to_owned()
+            }
+            Err(e) => {
+                eprintln!("headroom: {e}");
+                e
+            }
+        };
+        ctx().app.update(move |s, _| s.sign_in = Some(line));
     });
 }
 
@@ -449,11 +472,15 @@ pub(crate) fn snap_share(path: &std::path::Path) {
         limit_prefs: &[],
     });
     let account = model.sections[0].accounts[0].clone();
-    let card = crate::share::Card {
-        provider: ProviderId::Claude,
-        account: crate::share::card_account(&account),
-        dark: false,
+    let body = if std::env::var("HEADROOM_SNAP_SHARE_PRIORITY").is_ok() {
+        crate::share::Body::Priority(crate::share::card_priority(&model.priority))
+    } else {
+        crate::share::Body::Account {
+            provider: ProviderId::Claude,
+            account: crate::share::card_account(&account),
+        }
     };
+    let card = crate::share::Card { body, dark: false };
     match crate::share::render(card) {
         Ok((w, h, rgba)) => match rune::render::write_png(path, w, h, &rgba) {
             Ok(()) => println!("share card {w}x{h} -> {}", path.display()),
@@ -749,6 +776,7 @@ pub(crate) fn snap_popup(state: &str) {
             account: |_, _| {},
             provider: |_, _| {},
             tab: |_| {},
+            copy_priority: || {},
             limit: |_, _, _| {},
             update: crate::updates::ACTIONS,
         };

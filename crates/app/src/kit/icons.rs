@@ -40,10 +40,11 @@ pub enum UiIcon {
     Warning,
     Info,
     External,
+    Copy,
 }
 
 impl UiIcon {
-    pub const ALL: [UiIcon; 16] = [
+    pub const ALL: [UiIcon; 17] = [
         UiIcon::Refresh,
         UiIcon::Settings,
         UiIcon::Accounts,
@@ -60,6 +61,7 @@ impl UiIcon {
         UiIcon::Warning,
         UiIcon::Info,
         UiIcon::External,
+        UiIcon::Copy,
     ];
 
     pub fn vector(self) -> &'static Icon {
@@ -81,6 +83,7 @@ impl UiIcon {
             UiIcon::Warning => &g::WARNING,
             UiIcon::Info => &g::INFO,
             UiIcon::External => &g::ARROW_RIGHT,
+            UiIcon::Copy => &g::COPY,
         }
     }
 }

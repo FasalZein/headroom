@@ -214,6 +214,8 @@ pub struct Actions {
     pub provider: fn(ProviderId, headroom::interact::ProviderAction),
     /// A limit menu pick: Account id, window id.
     pub limit: fn(&str, &str, headroom::interact::LimitAction),
+    /// The Priority footer's copy button: the tab as a PNG on the clipboard.
+    pub copy_priority: fn(),
     /// The segmented control: show this tab now.
     pub tab: fn(headroom_core::display::DefaultTab),
     pub update: UpdateActions,

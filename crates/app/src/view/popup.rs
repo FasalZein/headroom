@@ -359,6 +359,21 @@ pub fn popup<S: 'static>(
                 ),
                 actions.settings,
             ))
+            .children(
+                (m.tab == headroom_core::display::DefaultTab::Priority && !m.sections.is_empty()).then(|| {
+                    headroom::kit::icon_button(
+                        "copy-priority",
+                        headroom::kit::UiIcon::Copy,
+                        "Copy as picture",
+                        headroom::kit::Look::Rest,
+                        ink,
+                    )
+                    .on_press_tx({
+                        let copy = actions.copy_priority;
+                        move |_: &mut S, _: &mut Tx| copy()
+                    })
+                }),
+            )
             .child(footer_menu::<S>(m.prefs.privacy_mode, ink, actions.flip)),
     )
 }
@@ -418,7 +433,7 @@ fn tabs_el<S: 'static>(
 }
 
 /// The Priority tab: one titled block per section, each row "Provider Account" over its limit row.
-fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions) -> El {
+pub(crate) fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions) -> El {
     let mut c = col().key("priority").w_full().px(space::INSET).pb(8.0);
     let rows = |mut c: El, rows: &[PriorityRow]| {
         for r in rows {
