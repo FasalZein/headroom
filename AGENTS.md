@@ -177,13 +177,19 @@ ubuntu-latest for every push and pull request.
 - Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true`; that one variable switches on
   `sign-macos` and `sign-windows` (Authenticode via signtool, re-packages the .msi around the signed .exe). Secrets
   are listed at the top of release.yml. Neither has ever run: the first signed release is its first test.
-- Linux: job `build-linux` (matrix: x64 on ubuntu-24.04; arm64 left out because its binary NEEDs libxkbcommon.so.0) builds in the pinned
-  manylinux_2_28 image (glibc 2.28), then `scripts/package-linux.sh <binary> <version> <x64|arm64> <dist>` makes
+- Linux: job `build-linux` (matrix: x64 on ubuntu-24.04, arm64 on ubuntu-24.04-arm) builds in the pinned
+  manylinux_2_28 image (glibc 2.28); arm64 links with rust-lld (`-fuse-ld=lld` through the toolchain's `gcc-ld`),
+  as rustc does by default on x86_64, because GNU ld keeps libxkbcommon.so.0 NEEDED where LLD's --as-needed drops
+  it. Then `scripts/package-linux.sh <binary> <version> <x64|arm64> <dist>` makes
   `Headroom-<v>-linux-<arch>.{AppImage,tar.gz}` + SHA256SUMS (headroom.desktop, 256 px icon from
   `scripts/icon-png.py`, the same placeholder art as icon.swift; appimagetool 1.9.1 and type2 runtime 20251108,
   pinned by sha256 in release.yml). The Check step fails the job when the binary NEEDs anything beyond glibc and
   libgcc_s or a glibc symbol newer than 2.28, and runs `--version` from the .tar.gz and the AppImage
   (`APPIMAGE_EXTRACT_AND_RUN=1`, no FUSE) in almalinux:8-minimal with no display. Artifacts `dist-linux-<arch>`.
+- Linux tray end-to-end: job `e2e-tray-linux` (both arches, not a publish gate) runs `scripts/e2e-tray-linux.sh
+  <AppImage> <out>`: Xvfb, openbox, a private session bus and `scripts/sni-host.py` (a minimal StatusNotifierWatcher
+  and host drawn with Tk); it checks the registered item over D-Bus, clicks it, checks the popup at the top-right
+  corner and uploads screenshots and logs as `e2e-tray-linux-<arch>`.
 - Linux signing (detached GPG `.asc`, job `sign-linux`) is off unless `HEADROOM_LINUX_SIGNING` is `true`; it has
   never run.
 - Signing is off unless repository variable `HEADROOM_MACOS_SIGNING` is `true`; that one variable switches on
