@@ -108,7 +108,7 @@ press_until() { # <button> <expect> [wait]
     ensure_open
     id=$("$bin/window-id" "$app")
     [ -n "$id" ] || continue
-    screencapture -x -o -l "$id" "$tmp/check.png"
+    screencapture -x -o -l "$id" "$tmp/check.png" || { sleep 0.5; continue; }
     [ -n "$pressed" ] && python3 scripts/find-button.py "$tmp/check.png" "$2" >/dev/null 2>&1 && return
     if python3 scripts/find-button.py "$tmp/check.png" "$1" >/dev/null 2>&1; then
       press "$1" "${3:-0.8}"
@@ -129,7 +129,8 @@ expand() { # <n>
     ensure_open
     id=$("$bin/window-id" "$app")
     [ -n "$id" ] || continue
-    screencapture -x -o -l "$id" "$tmp/check.png"
+    # A window that has just appeared may not be capturable yet.
+    screencapture -x -o -l "$id" "$tmp/check.png" || { sleep 0.5; continue; }
     [ "$(uses "$tmp/check.png")" = $(( $1 + 1 )) ] && return
     press toggle 0.3
     w=($("$bin/window-id" "$app" --origin))

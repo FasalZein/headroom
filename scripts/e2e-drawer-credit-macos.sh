@@ -62,7 +62,7 @@ ROW=332; TOGGLE="800 720"
 # Points in the Dashboard window: the drawer's right padding (no row under it: no hover fill) and the
 # column inside the drawer's right-aligned buttons, below the window header.
 PAD_X=1170; BTN_X=1150; BTN_MIN_Y=120
-scroll_down() { local id x y w h; read -r id x y w h < <(win); "$bin/scroll" "$((x + PAD_X))" "$((y + 400))" -800; sleep 0.8; }
+scroll_down() { local id x y w h; read -r id x y w h < <(win); front; "$bin/scroll" "$((x + PAD_X))" "$((y + 400))" -20; sleep 0.8; }
 uses() { python3 scripts/find-button.py "$out/$1.png" uses $BTN_X $BTN_MIN_Y; }
 press_shot() { # <kind> <png name>: finds the button in the screenshot and clicks it (window points)
   local xy id x y w h
