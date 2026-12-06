@@ -279,7 +279,7 @@ pub fn popup<S: 'static>(
         .max_h(max_list_h)
         .scroll(ScrollSpec::default());
     if has_rows && m.tab == headroom_core::display::DefaultTab::Priority {
-        list = list.child(priority_el::<S>(&m.priority, ink, actions));
+        list = list.child(priority_el::<S>(&m.priority, ink, actions, true));
     }
     for s in m
         .sections
@@ -446,7 +446,9 @@ fn tabs_el<S: 'static>(
 }
 
 /// The Priority tab: one titled block per section, each row "Provider Account" over its limit row.
-pub(crate) fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions) -> El {
+/// The Priority tab. `fix`: Needs attention offers "Fix in All usage" (the popup; a shared
+/// picture leaves the button out).
+pub(crate) fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions, fix: bool) -> El {
     let mut c = col().key("priority").w_full().px(space::INSET).pb(8.0);
     let rows = |mut c: El, rows: &[PriorityRow]| {
         for r in rows {
@@ -488,12 +490,14 @@ pub(crate) fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions
         }
         // All usage holds each Account's notice with its Sign in / Try again action.
         let tab = actions.tab;
-        c = c.child(
-            row().pt(4.0).child(
-                hairline::button_sm("pri-note-fix", "Fix in All usage", ink)
-                    .on_press(move |_: &mut S| tab(headroom_core::display::DefaultTab::AllUsage)),
-            ),
-        );
+        if fix {
+            c = c.child(
+                row().pt(4.0).child(
+                    hairline::button_sm("pri-note-fix", "Fix in All usage", ink)
+                        .on_press(move |_: &mut S| tab(headroom_core::display::DefaultTab::AllUsage)),
+                ),
+            );
+        }
     }
     if !p.used_up.is_empty() {
         c = rows(c.child(headroom::kit::section_header("Used up", ink)), &p.used_up);

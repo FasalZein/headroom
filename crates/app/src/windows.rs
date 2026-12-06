@@ -5,14 +5,10 @@ use super::*;
 pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, vibrancy) = appearance(cx.system_dark());
     hairline::focus_ring(cx, &hairline::Ink::of(dark));
-    let listed = s.snapshot.as_ref().map(|snap| {
-        let shown = in_user_order(view::without_hidden(snap, &s.hidden));
-        match &s.focus {
-            Some(id) => view::focused_first(shown, id),
-            None => shown,
-        }
-    });
+    let listed = popup_listed(s);
     let model = popup_model(s, listed.as_ref());
+    #[cfg(feature = "test-endpoints")]
+    log_popup_for_tests(&model);
     let actions = view::Actions {
         refresh: || start_round(Trigger::RefreshNow),
         sign_in,
@@ -43,7 +39,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         .sign_in
         .as_deref()
         .or(s.shares.line.as_deref())
-        .map(|l| headroom::privacy::redact_text(l, &names, model.prefs.privacy_mode));
+        .map(|l| headroom::privacy::top_line(l, &names, model.prefs.privacy_mode));
     view::popup::<Popup>(
         &model,
         top.as_deref(),
@@ -61,6 +57,54 @@ fn menu_layer(s: &Popup, dashboard: bool, dark: bool) -> Option<El> {
     let (from_dashboard, req) = s.menu.as_ref()?;
     (*from_dashboard == dashboard)
         .then(|| hairline::fallback_menu(req, &hairline::Ink::of(dark), |s: &mut Popup| s.menu = None))
+}
+
+/// The popup's listed Snapshot: no hidden Account, in the user's order, a clicked notification's
+/// Account first.
+pub(super) fn popup_listed(s: &Popup) -> Option<Snapshot> {
+    s.snapshot.as_ref().map(|snap| {
+        let shown = in_user_order(view::without_hidden(snap, &s.hidden));
+        match &s.focus {
+            Some(id) => view::focused_first(shown, id),
+            None => shown,
+        }
+    })
+}
+
+/// A notification click, after `open_popup` reset the tab: the popup shows All usage (the Account
+/// need not be on Priority) with that Account first (spec: "opens the popup ... at the relevant
+/// Account").
+pub(super) fn at_account(s: &mut Popup, id: String) {
+    s.focus = Some(id);
+    s.tab = Some(headroom_core::display::DefaultTab::AllUsage);
+}
+
+/// Test builds: one log line whenever what the popup shows changes (tab, first Account, cards per
+/// Provider, Needs attention count), for e2e scripts (Rune exposes no Accessibility tree here).
+#[cfg(feature = "test-endpoints")]
+fn log_popup_for_tests(m: &view::Model) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let first = m
+        .sections
+        .first()
+        .and_then(|s| s.accounts.first())
+        .map_or("-", |a| a.id.as_str());
+    let cards: Vec<String> = m
+        .sections
+        .iter()
+        .map(|s| format!("{}:{}", s.provider.key(), s.accounts.len()))
+        .collect();
+    let line = format!(
+        "headroom: test popup tab={} first={first} cards={} notices={}",
+        m.tab.key(),
+        cards.join(","),
+        m.priority.notices.len()
+    );
+    let mut last = lock(&LAST);
+    if *last != line {
+        eprintln!("{line}");
+        *last = line;
+    }
 }
 
 /// The Reset Credit panel's actions, in the popup and in the Dashboard drawer.

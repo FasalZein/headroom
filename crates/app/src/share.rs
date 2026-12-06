@@ -75,7 +75,7 @@ pub(crate) fn card_account(a: &AccountView) -> AccountView {
     a
 }
 
-const NOOP: view::Actions = view::Actions {
+pub(crate) const NOOP: view::Actions = view::Actions {
     refresh: || {},
     sign_in: |_| {},
     dashboard: || {},
@@ -113,7 +113,7 @@ fn card_view(c: &Card, _: &mut Cx<Card>) -> El {
                     .child(hairline::label(provider.name(), hairline::ty::PROVIDER, ink.ink)),
             )
             .child(view::account_el::<Card>(account, &ink, &NOOP)),
-        Body::Priority(p) => card.child(view::priority_el::<Card>(p, &ink, &NOOP)),
+        Body::Priority(p) => card.child(view::priority_el::<Card>(p, &ink, &NOOP, false)),
     }
 }
 
@@ -287,6 +287,30 @@ mod tests {
     use super::*;
     use hegel::TestCase;
     use hegel::generators as gs;
+
+    // Requirement (owner 2026-12-06: the shared Priority PNG has no Fix button): a shared Priority
+    // picture with Needs attention notices draws them but no "Fix in All usage" button.
+    #[test]
+    fn a_shared_priority_picture_has_no_fix_button() {
+        let p = view::Priority {
+            sections: Vec::new(),
+            all_clear: false,
+            notices: vec![("Codex".into(), "login expired".into())],
+            used_up: Vec::new(),
+            empty: Some("No account could be read."),
+        };
+        let card = Card {
+            body: Body::Priority(p),
+            dark: false,
+        };
+        let mut rt = rune::Runtime::new(card, card_view, (360.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        assert!(rt.presented("pri-note-0").is_some(), "the notice is drawn");
+        assert!(
+            rt.presented("pri-note-fix").is_none(),
+            "no Fix button in a shared picture"
+        );
+    }
 
     fn limit(label: String) -> headroom::hairline::Limit {
         headroom::hairline::Limit {

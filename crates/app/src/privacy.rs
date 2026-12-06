@@ -66,6 +66,17 @@ pub fn redact_text(text: &str, names: &[&str], active: bool) -> String {
     strip_emails(&out)
 }
 
+/// The popup's top line (sign-in progress and outcome, share outcome) under Privacy Mode: as
+/// `redact_text`, and the name after a sign-in's "<Provider>: added " is masked whatever it is
+/// (a new Account's label need not be in any Snapshot yet).
+pub fn top_line(line: &str, names: &[&str], active: bool) -> String {
+    const ADDED: &str = ": added ";
+    match line.find(ADDED) {
+        Some(i) if active => format!("{}{ADDED}{MASK}", redact_text(&line[..i], names, true)),
+        _ => redact_text(line, names, active),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +119,23 @@ mod tests {
         let plain = tc.draw(gs::text().max_size(20)).replace('@', "");
         assert_eq!(redact(&plain, false, true), plain);
         assert_eq!(redact(&name, false, false), name);
+    }
+
+    // Requirement (owner 2026-12-06: mask "Codex: added <name>" always under Privacy Mode): a sign-in's
+    // added line keeps the Provider and hides any name, known or not; off, it is unchanged.
+    #[hegel::test(test_cases = 300)]
+    fn added_lines_hide_any_name(tc: TestCase) {
+        let provider = tc.draw(gs::sampled_from(vec!["Codex", "Grok", "GitHub Copilot"]));
+        let name = tc.draw(
+            gs::text()
+                .alphabet("abcdefghijklmnopqrstuvwxyz ")
+                .min_size(1)
+                .max_size(12),
+        );
+        let line = format!("{provider}: added {name}");
+        let out = top_line(&line, &[], true);
+        assert_eq!(out, format!("{provider}: added {MASK}"));
+        assert_eq!(top_line(&line, &[], false), line);
     }
 
     // Requirement (Privacy Mode hides names and e-mails in everything Headroom shows, docs/spec.md;

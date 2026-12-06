@@ -473,13 +473,9 @@ fn main() {
     build_tray(ui_thread::UiThread::at_launch());
     notices::install(move |id| {
         let c = ctx();
-        c.app.update(move |s, _| s.focus = Some(id));
         open_popup(&c.app, tray_rect(), scale, None);
-        // The Account may not be on Priority at all: a notification opens All usage, with the
-        // Account first (spec: "opens the popup ... at the relevant Account"). After open_popup,
-        // which resets the tab to the Default Tab for ordinary opens.
-        c.app
-            .update(|s, _| s.tab = Some(headroom_core::display::DefaultTab::AllUsage));
+        // After open_popup, which resets the tab to the Default Tab for ordinary opens.
+        c.app.update(move |s, _| at_account(s, id));
     });
     // Test builds: open the Dashboard at launch (dark-mode e2e runs, where the opaque test popup
     // never fades in).
@@ -536,6 +532,53 @@ fn settings_changed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, Percent, UsageReport, UsageWindow};
+
+    // Requirement (review P1 windows.rs:611; spec "Clicking a notification opens the popup ... at the
+    // relevant Account"): after a notification click the popup shows All usage with that Account
+    // first, whatever the Default Tab and wherever the Account stood.
+    #[hegel::test(test_cases = 200)]
+    fn a_notification_opens_all_usage_at_its_account(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let providers = [ProviderId::Claude, ProviderId::Codex, ProviderId::Cursor];
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(5));
+        let accounts: Vec<AccountSnapshot> = (0..n)
+            .map(|i| {
+                let provider = providers[tc.draw(gs::integers::<usize>().min_value(0).max_value(2))];
+                AccountSnapshot {
+                    id: format!("{}:a{i}", provider.key()),
+                    provider,
+                    source: AccountSource::Detected,
+                    label: format!("a{i}"),
+                    status: AccountStatus::Ok(UsageReport {
+                        reset_credits: None,
+                        subscription: None,
+                        balances: Vec::new(),
+                        windows: vec![UsageWindow {
+                            id: "w".into(),
+                            label: "Weekly".into(),
+                            percent_used: Percent::clamped(10.0).expect("finite"),
+                            resets_at: None,
+                            duration_secs: None,
+                        }],
+                    }),
+                }
+            })
+            .collect();
+        let pick = accounts[tc.draw(gs::integers::<usize>().min_value(0).max_value(n - 1))]
+            .id
+            .clone();
+        let mut s = init();
+        s.snapshot = Some(headroom_core::Snapshot {
+            taken_at: UnixTime(1_800_000_000),
+            accounts,
+        });
+        s.tab = None; // what open_popup leaves
+        at_account(&mut s, pick.clone());
+        let model = popup_model(&s, popup_listed(&s).as_ref());
+        assert_eq!(model.tab, headroom_core::display::DefaultTab::AllUsage);
+        assert_eq!(model.sections[0].accounts[0].id, pick);
+    }
 
     // Requirement (#19, Linux popup): after the popup opens, a blur closes it only when a focus came
     // before it; a blur while it was never focused (X11 map without focus) keeps it open.

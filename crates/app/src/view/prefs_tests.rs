@@ -171,6 +171,41 @@ fn summary_skips_hidden_limits(tc: TestCase) {
     }
 }
 
+static TAB_PICKS: std::sync::Mutex<Vec<headroom_core::display::DefaultTab>> = std::sync::Mutex::new(Vec::new());
+
+fn priority_view(p: &super::Priority, _: &mut rune::Cx<super::Priority>) -> rune::El {
+    let mut actions = crate::share::NOOP;
+    actions.tab = |t| TAB_PICKS.lock().expect("picks").push(t);
+    super::priority_el::<super::Priority>(p, &headroom::hairline::Ink::of(false), &actions, true)
+}
+
+// Requirement (review P1 view/popup.rs:474; design.md "Login expired ... Sign in"): when no account
+// could be read, Priority still draws its Needs attention notices, and "Fix in All usage" switches
+// the popup to All usage, where each notice has its Sign in / Try again action.
+#[test]
+fn fix_button_opens_all_usage_even_when_nothing_could_be_read() {
+    let p = super::Priority {
+        sections: Vec::new(),
+        all_clear: false,
+        notices: vec![("Codex".into(), "login expired".into())],
+        used_up: Vec::new(),
+        empty: Some("No account could be read."),
+    };
+    let mut rt = rune::Runtime::new(p, priority_view, (360.0, 800.0), rune::Env::new(false, 1.0));
+    rt.frame(0.0);
+    assert!(rt.presented("pri-empty").is_some());
+    assert!(
+        rt.presented("pri-note-0").is_some(),
+        "the notice shows under the placeholder"
+    );
+    TAB_PICKS.lock().expect("picks").clear();
+    rt.click("pri-note-fix");
+    assert_eq!(
+        *TAB_PICKS.lock().expect("picks"),
+        vec![headroom_core::display::DefaultTab::AllUsage]
+    );
+}
+
 // Requirement (review P1 dashboard/table.rs:243; design.md:154 focus returns to the row): a selection
 // kept by window id resolves, after other limits are hidden, to the same limit's new row, or to
 // nothing when that limit itself was hidden.
