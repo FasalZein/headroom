@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod grok_sign_in;
+mod notices;
 mod place;
 mod view;
 
@@ -68,6 +69,8 @@ struct Popup {
     interval: Duration,
     /// Each Account's last successful reading, shown dimmed while its reads fail.
     last_ok: Vec<view::LastOk>,
+    /// The Account a clicked notification is about: listed first in its Provider.
+    focus: Option<String>,
 }
 
 /// What the tray item shows.
@@ -87,6 +90,8 @@ struct Ctx {
     trays: Mutex<Vec<(TrayTarget, Tray)>>,
     /// The generation of the last published Snapshot: an older round never replaces it.
     published: Mutex<u64>,
+    /// The notification rules' memory of the last readings (core `notify`).
+    notifier: Mutex<headroom_core::notify::Notifier>,
 }
 
 static CTX: OnceLock<Ctx> = OnceLock::new();
@@ -121,6 +126,7 @@ fn init() -> Popup {
         retry_at: Vec::new(),
         next_due: None,
         interval,
+        focus: None,
     }
 }
 
@@ -182,7 +188,13 @@ fn now() -> UnixTime {
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, vibrancy) = appearance(cx.system_dark());
-    let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
+    let shown = s.snapshot.as_ref().map(|snap| {
+        let shown = view::without_hidden(snap, &s.hidden);
+        match &s.focus {
+            Some(id) => view::focused_first(shown, id),
+            None => shown,
+        }
+    });
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let model = view::model(&view::Input {
         snapshot: shown.as_ref(),
@@ -558,6 +570,7 @@ fn publish(built: Built) {
             Err(e) => eprintln!("headroom: {e}"),
         }
         hidden = hidden_ids(store);
+        notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
     }
     let retry_at: Vec<(String, UnixTime)> = {
         let engine = lock(&c.engine);
@@ -921,6 +934,7 @@ fn main() {
         settings.tray_mode
     );
     let engine = Engine::new(last.as_ref());
+    let notifier = headroom_core::notify::Notifier::new(last.as_ref());
     AT_LAUNCH
         .set((last, hidden, interval))
         .unwrap_or_else(|_| unreachable!("AT_LAUNCH is set once, in main"));
@@ -965,6 +979,7 @@ fn main() {
             engine: Mutex::new(engine),
             trays: Mutex::new(Vec::new()),
             published: Mutex::new(0),
+            notifier: Mutex::new(notifier),
         })
         .is_err()
     {
@@ -1021,6 +1036,12 @@ fn main() {
             Err(e) => eprintln!("headroom: tray unavailable: {e}"),
         }
     }
+    notices::install(move |id| {
+        let c = ctx();
+        c.app.update(move |s, _| s.focus = Some(id));
+        let rect = lock(&c.trays).first().and_then(|(_, t)| t.rect());
+        open_popup(&c.app, rect, scale);
+    });
     // The first poll reads at launch, so the Usage Feed exists before the popup first opens.
     app.handle().wake();
     app.run();

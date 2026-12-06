@@ -7,7 +7,8 @@ Each GET /backend-api/wham/usage reads <dir>/control.json, such as
 {"status": 200, "used": 42} or {"status": 429, "retry_after": 600}, answers with it, and appends
 "<unix time> <path> <status>" to <dir>/requests.log. "shape": "changed" answers 200 with a body
 that lacks rate_limit's windows' fields (a changed response shape). "delay" (seconds) holds the
-answer back; "primary_reset_in" (seconds, default 3 h) sets the first window's Window Reset."""
+answer back; "primary_reset_in" (seconds, default 3 h) sets the first window's Window Reset, or
+"reset_at" (unix time) fixes it."""
 import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -32,7 +33,7 @@ class H(BaseHTTPRequestHandler):
                     "allowed": True,
                     "limit_reached": False,
                     "primary_window": {"used_percent": c.get("used", 0), "limit_window_seconds": 18000,
-                                       "reset_at": now + int(c.get("primary_reset_in", 3 * 3600))},
+                                       "reset_at": int(c.get("reset_at", now + int(c.get("primary_reset_in", 3 * 3600))))},
                     "secondary_window": {"used_percent": c.get("weekly", 5), "limit_window_seconds": 604800,
                                          "reset_at": now + 4 * 86400},
                 },

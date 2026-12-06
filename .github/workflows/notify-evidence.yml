@@ -1,0 +1,40 @@
+# Evidence that notifications post on Windows and Linux (ticket #20): posts one notification with
+# the app's identity through rune-notify (crates/app/examples/notify_probe.rs). Run by hand:
+#   gh workflow run notify-evidence.yml
+# macOS needs the bundled app and a person's permission: scripts/e2e-notify-macos.sh.
+name: Notify evidence
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux desktop headers and a notification server
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libxkbcommon-dev dbus xvfb dunst
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p headroom --example notify_probe --locked
+      - name: Post (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo run -q -p headroom --example notify_probe --locked
+      # dunst is the notification server on a virtual display; its history shows what arrived.
+      - name: Post (Linux, dunst on Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- xvfb-run -a bash -c '
+            dunst & sleep 2
+            cargo run -q -p headroom --example notify_probe --locked
+            dunstctl history'

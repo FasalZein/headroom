@@ -10,6 +10,16 @@ use headroom_core::{
 };
 use rune::{El, SystemMaterial, Tx, col, row};
 
+/// The Snapshot with Account `id` moved to the front (a clicked notification opens the popup at
+/// it; the popup still groups by Provider).
+pub fn focused_first(mut snapshot: Snapshot, id: &str) -> Snapshot {
+    if let Some(i) = snapshot.accounts.iter().position(|a| a.id == id) {
+        let a = snapshot.accounts.remove(i);
+        snapshot.accounts.insert(0, a);
+    }
+    snapshot
+}
+
 /// The Snapshot without the Accounts the user hid.
 pub fn without_hidden(snapshot: &Snapshot, hidden: &[AccountId]) -> Snapshot {
     Snapshot {

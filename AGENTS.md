@@ -82,8 +82,19 @@ ubuntu-latest for every push and pull request.
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings at launch (`tray_mode`, `pinned`); changing them needs a restart until the
   Settings window lands. With no Account stored yet, the first 2 entries of `PROVIDERS` stand in for "first 2 added".
+- Notifications: core `notify` (`Notifier::observe` → `Alert`s with ledger keys; `unsent` marks them in the store's
+  notification ledger, mark before post), app `notices.rs` (rune-notify post after every published read; a click opens
+  the popup with that Account first). Ledger keys are stored, never rename: `threshold|<account>|<window>|<pct>|<cycle>`,
+  `reset|<account>|<window>|<cycle>`, `renewal-soon|<account>|<date>`, `renewal-day|<account>|<date>`,
+  `login|<account>|<read time>`; `<cycle>` is the Window Reset time rounded to 600 s (`at<read time>` without one).
+  Readings whose resets are ≤ 600 s apart are one cycle (Providers that send "now + seconds left" jitter). Hidden
+  Accounts do not notify. macOS e2e: `scripts/e2e-notify-macos.sh <out-dir>` (debug test-endpoints binary wrapped in
+  a minimal ad-hoc-signed .app). On 2026-12-06 macOS reported permission `Denied` for io.github.fasalzein.headroom:
+  posts reach UNUserNotificationCenter but no banner shows until the owner allows it in System Settings.
+  Windows/Linux evidence: `gh workflow run notify-evidence.yml` (crates/app/examples/notify_probe.rs; Linux under
+  dunst on Xvfb).
 - `scripts/fake-codex-server.py <port> <dir>`: fake Codex usage endpoint driven by `<dir>/control.json` (status, used,
-  retry_after, shape) that logs every request to `<dir>/requests.log`.
+  retry_after, shape, reset_at) that logs every request to `<dir>/requests.log`.
 - `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute
   interval, Tightest limit / Pinned providers titles, 429 + Retry-After 600, 401 + Refresh now, popup opened 5 times,
   500 then a changed shape). Sets settings by writing the `settings` row with `sqlite3` after a first run.

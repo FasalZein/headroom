@@ -23,6 +23,8 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 hegeltest = "=0.54.3"
 # Rune is pre-release: pinned to one revision of its dev branch (ADR 0001).
 rune = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
+# System notifications (Rune's crate, same revision as rune).
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "a4221e7e3eada1a06d8eae755a554f3cb21d9329" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
