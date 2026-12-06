@@ -112,6 +112,22 @@ ubuntu-latest for every push and pull request.
   the round and builds the Snapshot from `Engine.latest` under one lock; a skipped Account never writes `latest`.
   So a published reading never goes back to an older one (property `overlapping_rounds_never_publish_an_older_reading`).
   A read that panics finishes as an unexpected response (`catch_unwind`), never stuck in Reading. `tightest` is the tray's Usage Window selection.
+- App module map (crates/app/src; split 2026-12-06, behaviour unchanged). Items moved out of a parent file keep
+  their names; the parent glob-imports each child, so `crate::x` / `view::x` paths still resolve:
+  - `main.rs`: wiring only: `Popup` state, `Ctx`/`ctx()`, `init`, `poll`, `main`, `PopupFocus`, `settings_changed`.
+    `add_account.rs`: tray/popup sign-in flows (`sign_in`, Claude, Codex, Cursor, Copilot, Devin), `sign_in_api_key`,
+    `sign_in_line`. `round.rs`: Provider clients (`codex()`, `claude()`, …), `start_round`, `publish`, feed write,
+    `spend_hooks`. `tray.rs`: `tray_targets`, `build_trays`, `sync_trays`, tray titles and icon. `windows.rs`: popup and
+    Dashboard view fns, `model_of`, view settings (`load_view_settings`, `in_user_order`, `appearance`), `open_popup`,
+    `open_dashboard`, `open_settings`, `open_add_account`.
+  - `settings.rs` (State, open/refresh, tabs, shared controls) + `settings/accounts.rs` (list, row, editors, reorder),
+    `settings/add_sheet.rs` (Add account sheet, Proxy Hub connect), `settings/alerts.rs`, `settings/general.rs`.
+  - `dashboard.rs` (Input, Actions, rail model, `window`) + `dashboard/header.rs`, `table.rs`, `rail.rs`, `lanes.rs`,
+    `drawer.rs` (burn chart, projection).
+  - `view.rs` (popup model types, tests) + `view/model.rs` (pure `model()` and Snapshot filters), `view/popup.rs`
+    (popup elements), `view/credit.rs` (`credit_el`, popup + Dashboard drawer), `view/shared.rs` (what popup and
+    Dashboard share: `press`/`press_id`/`close_after`, `button_primary`, `add_account_button`, the first-fetch,
+    no-accounts, no-windows and all-under copy).
 - App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings (`tray_mode`, `pinned`); `settings_changed()` rebuilds them and applies the refresh
