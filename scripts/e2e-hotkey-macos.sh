@@ -32,8 +32,8 @@ sleep 1
 isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" \
   RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >"$log" 2>&1 &
 app=$!; pids+=("$app")
-for _ in $(seq 1 40); do grep -q 'global shortcut super+shift+u' "$log" && break; sleep 0.5; done
-grep -q 'global shortcut super+shift+u' "$log" || fail "⌘⇧U not registered"
+for _ in $(seq 1 40); do grep -qE 'global shortcut (super\+shift|shift\+super)\+u' "$log" && break; sleep 0.5; done
+grep -qE 'global shortcut (super\+shift|shift\+super)\+u' "$log" || fail "⌘⇧U not registered"
 for _ in $(seq 1 20); do grep -q 'tray title 55%' "$log" && break; sleep 0.5; done
 osascript -e 'tell application "Finder" to activate' >/dev/null; sleep 1
 front=$(osascript -e 'tell application "System Events" to get unix id of first process whose frontmost is true')
