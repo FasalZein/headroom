@@ -132,6 +132,9 @@ def main():
             reply_handler=lambda: None, error_handler=lambda e: print(f"sni-host: Activate failed: {e}", flush=True))
 
     watcher = Watcher(bus, lambda: root.after(0, redraw))
+    # Items announce a changed title or icon with NewTitle / NewIcon; draw them again, as a panel does.
+    for signal in ("NewTitle", "NewIcon"):
+        bus.add_signal_receiver(lambda *_: root.after(0, redraw), signal, ITEM)
     if bus.request_name(WATCHER) != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
         sys.exit("sni-host: org.kde.StatusNotifierWatcher is already owned")
     print("sni-host: watching", flush=True)
