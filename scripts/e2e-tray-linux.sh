@@ -4,7 +4,9 @@
 # Headroom registered a tray item, clicks it and checks that the popup opens at the top-right corner
 # (Linux has no tray icon rect). Screenshots and logs go to <out-dir>.
 # Usage: scripts/e2e-tray-linux.sh <Headroom AppImage> <out-dir>
-# Needs (Ubuntu): xvfb x11-utils xdotool imagemagick dbus python3-dbus python3-gi python3-tk
+# A window manager (openbox) runs as on a desktop: Headroom closes the popup when it loses focus, and without
+# a window manager nothing gives the new popup focus.
+# Needs (Ubuntu): openbox xvfb x11-utils xdotool imagemagick dbus python3-dbus python3-gi python3-tk
 # mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
 set -euo pipefail
 [[ $# -eq 2 ]] || { echo 'usage: scripts/e2e-tray-linux.sh <Headroom AppImage> <out-dir>' >&2; exit 2; }
@@ -33,13 +35,18 @@ fail() { echo "e2e-tray: $*" >&2
     >"$out/windows-at-failure.txt" 2>&1 || true
   import -window root "$out/failure.png" || true; exit 1; }
 
+openbox >"$out/openbox.log" 2>&1 &
+pids+=($!)
+# Map, unmap and configure events of every top-level window, for diagnosis.
+xev -root -event substructure >"$out/x-events.log" 2>&1 &
+pids+=($!)
 python3 "$root/scripts/sni-host.py" >"$out/sni-host.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 50); do grep -q 'sni-host: watching' "$out/sni-host.log" && break; sleep 0.2; done
 grep -q 'sni-host: watching' "$out/sni-host.log" || fail "sni-host did not start: $(cat "$out/sni-host.log")"
 
 home=$(mktemp -d)
-cp "$appimage" "$home/Headroom.AppImage"
+install -m 755 "$appimage" "$home/Headroom.AppImage"  # artifact downloads drop the exec bit
 # Extract-and-run: no FUSE on runners and in containers. A fresh HOME: no accounts, first launch.
 (cd "$home" && HOME=$home APPIMAGE_EXTRACT_AND_RUN=1 RUST_BACKTRACE=1 exec ./Headroom.AppImage) >"$out/headroom.log" 2>&1 &
 pids+=($!)
@@ -52,7 +59,7 @@ items=""
 for _ in $(seq 120); do
   items=$(watcher_get RegisteredStatusNotifierItems | grep -o ':[0-9.]*/[A-Za-z/]*' || true)
   [[ -n $items ]] && break
-  kill -0 "${pids[1]}" 2>/dev/null || fail "headroom exited: $(tail -30 "$out/headroom.log")"
+  kill -0 "${pids[3]}" 2>/dev/null || fail "headroom exited: $(tail -30 "$out/headroom.log")"
   sleep 0.5
 done
 [[ -n $items ]] || fail "no tray item registered in 60 s; headroom log: $(tail -30 "$out/headroom.log")"
