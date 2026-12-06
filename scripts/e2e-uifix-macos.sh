@@ -12,6 +12,8 @@ set -euo pipefail
 out=${1:?usage: scripts/e2e-uifix-macos.sh <out-dir> [step ...]}; shift
 steps=${*:-rename thresholds remove empty}
 mkdir -p "$out"
+# The app under test never sees the owner's logins: launch it through `isolated`.
+source "$(dirname "$0")/e2e-env.sh"
 cd "$(dirname "$0")/.."
 cargo build -q -p headroom --features test-endpoints
 for t in window-list click; do swiftc -O -o "$TMPDIR/hr-$t" "scripts/$t.swift" 2>/dev/null; done
@@ -54,10 +56,9 @@ fail() { echo "e2e: FAIL $*"; tail -30 "$tmp/app.log"; exit 1; }
 ok() { echo "e2e: ok $*"; }
 start() {  # start <codex home> [extra env ...]
   local codex=$1; shift
-  env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-    HOME="$tmp/home" CODEX_HOME="$codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$cport" \
+  isolated "$tmp/home" CODEX_HOME="$codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$cport" \
     HEADROOM_OPENROUTER_BASE_URL="http://127.0.0.1:$oport" HEADROOM_APPEARANCE=light \
-    RUNE_CREDENTIALS=memory RUNE_LOGIN_ITEM=memory RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" "$@" \
+    RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" "$@" \
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   HR_PID=$!; pids+=("$HR_PID")
   for _ in $(seq 1 50); do [ -n "$("$TMPDIR/hr-window-list" "$HR_PID")" ] && break; sleep 0.2; done
