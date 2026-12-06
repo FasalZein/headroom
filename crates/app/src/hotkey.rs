@@ -35,12 +35,27 @@ pub(super) fn wanted(setting: &PopupShortcut) -> Result<Option<Shortcut>, Shortc
     }
 }
 
-/// The registered shortcut and its id.
-static REGISTERED: Mutex<Option<(ShortcutId, Shortcut)>> = Mutex::new(None);
+/// The shortcuts registered with the OS: the active one, and any the OS refused to release
+/// (`stray`), each released again before the next change.
+struct Registered<Id> {
+    active: Option<(Id, Shortcut)>,
+    stray: Vec<(Id, Shortcut)>,
+}
+
+impl<Id> Registered<Id> {
+    const fn new() -> Self {
+        Self {
+            active: None,
+            stray: Vec::new(),
+        }
+    }
+}
+
+static REGISTERED: Mutex<Registered<ShortcutId>> = Mutex::new(Registered::new());
 
 /// The shortcut registered now.
 pub(super) fn current() -> Option<Shortcut> {
-    lock(&REGISTERED).as_ref().map(|(_, s)| s.clone())
+    lock(&REGISTERED).active.as_ref().map(|(_, s)| s.clone())
 }
 
 /// Why the stored shortcut is not registered since launch (Settings shows it until a change
@@ -56,11 +71,21 @@ pub(super) fn startup_failure() -> Option<String> {
 /// the old one is released, so a refused chord keeps the old one; when the old one cannot be
 /// released, the new one is released again and the old one stays (Rune keeps its handler too).
 fn swap<Id: Clone, E: std::fmt::Display>(
-    reg: &mut Option<(Id, Shortcut)>,
+    all: &mut Registered<Id>,
     next: Option<&Shortcut>,
     register: impl FnOnce(Shortcut) -> Result<Id, E>,
     mut unregister: impl FnMut(Id) -> Result<(), E>,
 ) -> Result<(), E> {
+    // Chords the OS would not release before: try again first, keep those it still refuses.
+    let mut kept = Vec::new();
+    for (id, s) in std::mem::take(&mut all.stray) {
+        if let Err(e) = unregister(id.clone()) {
+            eprintln!("headroom: global shortcut: releasing {s} failed again: {e}");
+            kept.push((id, s));
+        }
+    }
+    all.stray = kept;
+    let reg = &mut all.active;
     if reg.as_ref().map(|(_, s)| s) == next {
         return Ok(());
     }
@@ -72,9 +97,11 @@ fn swap<Id: Clone, E: std::fmt::Display>(
         && let Err(e) = unregister(old.clone())
     {
         if let Some((id, s)) = new
-            && let Err(e2) = unregister(id)
+            && let Err(e2) = unregister(id.clone())
         {
+            // Still held by the OS: keep it, so the next change releases it.
             eprintln!("headroom: global shortcut: rolling back {s} failed: {e2}");
+            all.stray.push((id, s));
         }
         return Err(e);
     }
@@ -96,7 +123,7 @@ pub(super) fn apply(next: Option<&Shortcut>) -> Result<(), ShortcutError> {
     *lock(&STARTUP_FAILURE) = None;
     eprintln!(
         "headroom: global shortcut {}",
-        reg.as_ref().map_or("none".into(), |(_, s)| s.to_string())
+        reg.active.as_ref().map_or("none".into(), |(_, s)| s.to_string())
     );
     Ok(())
 }
@@ -150,10 +177,12 @@ mod tests {
         next: RefCell<u32>,
         refuse: Vec<String>,
         release_fails: bool,
+        /// Every release fails while set.
+        release_all_fails: std::cell::Cell<bool>,
     }
 
     impl Fake {
-        fn swap(&self, reg: &mut Option<(u32, Shortcut)>, next: Option<&str>) -> Result<(), String> {
+        fn swap(&self, reg: &mut Registered<u32>, next: Option<&str>) -> Result<(), String> {
             let next: Option<Shortcut> = next.map(|a| a.parse().expect("chord"));
             swap(
                 reg,
@@ -169,6 +198,9 @@ mod tests {
                 },
                 |id| {
                     let mut held = self.held.borrow_mut();
+                    if self.release_all_fails.get() {
+                        return Err("release failed".to_owned());
+                    }
                     // The first-registered id is the old one; a failing release keeps it.
                     if self.release_fails && held.first() == Some(&id) {
                         return Err("release failed".to_owned());
@@ -189,9 +221,9 @@ mod tests {
             refuse: vec![chord.to_string()],
             ..Fake::default()
         };
-        let mut reg = None;
+        let mut reg = Registered::new();
         assert!(fake.swap(&mut reg, Some(DEFAULT_MACOS)).is_err());
-        assert!(reg.is_none() && fake.held.borrow().is_empty());
+        assert!(reg.active.is_none() && fake.held.borrow().is_empty());
         let text = refusal(&PopupShortcut::Custom("super+shift+u".into()), &ShortcutError::Conflict);
         assert!(text.starts_with("super+shift+u could not be registered"), "{text}");
     }
@@ -204,17 +236,37 @@ mod tests {
             release_fails: true,
             ..Fake::default()
         };
-        let mut reg = None;
+        let mut reg = Registered::new();
         fake.swap(&mut reg, Some("ctrl+alt+u")).expect("first registration");
-        let before = reg.clone();
+        let before = reg.active.clone();
         assert!(
             fake.swap(&mut reg, Some("ctrl+alt+k")).is_err(),
             "change reported success"
         );
-        assert_eq!(reg, before);
+        assert_eq!(reg.active, before);
         assert_eq!(*fake.held.borrow(), vec![1], "the new chord was not released again");
         assert!(fake.swap(&mut reg, None).is_err(), "Clear reported success");
-        assert_eq!(reg, before);
+        assert_eq!(reg.active, before);
+    }
+
+    // Requirement (review chunk B closure P2 settings/general.rs:280, hotkey swap): when neither
+    // the old chord nor the new one can be released, the new registration is not lost: it is kept
+    // and released on the next change, so the OS holds nothing Headroom does not know of.
+    #[test]
+    fn a_new_chord_that_cannot_be_released_is_kept_and_released_later() {
+        let fake = Fake::default();
+        let mut reg = Registered::new();
+        fake.swap(&mut reg, Some("ctrl+alt+u")).expect("first registration");
+        fake.release_all_fails.set(true);
+        assert!(fake.swap(&mut reg, Some("ctrl+alt+k")).is_err());
+        assert_eq!(*fake.held.borrow(), vec![1, 2], "both chords are held by the OS");
+        let known: Vec<u32> = reg.active.iter().chain(&reg.stray).map(|(id, _)| *id).collect();
+        assert_eq!(known, vec![1, 2], "a held registration was forgotten");
+        fake.release_all_fails.set(false);
+        fake.swap(&mut reg, Some("ctrl+alt+j"))
+            .expect("change after release works again");
+        assert_eq!(*fake.held.borrow(), vec![3], "the OS holds a stray chord");
+        assert!(reg.stray.is_empty() && reg.active.as_ref().map(|(id, _)| *id) == Some(3));
     }
 
     // Requirement (owner 2026-12-06): the defaults are ⌘⇧U, Ctrl+Shift+U and Ctrl+Alt+U, each a
