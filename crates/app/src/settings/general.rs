@@ -1,4 +1,6 @@
-//! Settings → General: refresh interval, launch at login, Pinned Accounts (menu bar) and appearance.
+//! Settings → General: refresh interval, launch at login, Pinned Accounts (menu bar), appearance and updates.
+
+use headroom_core::update::{Channel, Event};
 
 use super::*;
 use headroom::login_item;
@@ -70,6 +72,42 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             ),
             ink,
         ))
+        .child(updates_row(ink))
+}
+
+/// "Updates": channel (Stable / Beta) and Check now, the last check's outcome, and the update row when one is
+/// offered (ADR 0005).
+pub(super) fn updates_row(ink: &Ink) -> El {
+    let status = crate::updates::status_line();
+    let controls = row()
+        .gap(6.0)
+        .items_center()
+        .child(segmented(
+            "update-channel",
+            &[(Channel::Stable, "Stable"), (Channel::Beta, "Beta")],
+            crate::updates::channel(),
+            ink,
+            |s, v| {
+                if let Err(e) = crate::updates::set_channel(v) {
+                    s.message = Some(format!("Update channel not saved: {e}"));
+                }
+            },
+        ))
+        .child(crate::view::press::<State>(
+            hairline::button_sm("update-check", "Check now", ink),
+            || crate::updates::send(Event::Check),
+        ));
+    let mut out = col()
+        .w_full()
+        .child(setting_row("updates", "Updates", status.as_deref(), controls, ink));
+    if let Some(u) = crate::updates::view() {
+        out = out.child(row().w_full().py(8.0).child(crate::view::update_el::<State>(
+            &u,
+            ink,
+            &crate::updates::ACTIONS,
+        )));
+    }
+    out
 }
 
 /// "Menu bar": a chip per shown Account, pinned ones first in pin order, in `sel` with a `fill`

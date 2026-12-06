@@ -7,6 +7,8 @@ use headroom_core::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 
 pub struct DirectTransport {
     agent: ureq::Agent,
+    /// The largest body read; ureq's default is 10 MB.
+    max_body: u64,
 }
 
 impl DirectTransport {
@@ -16,7 +18,23 @@ impl DirectTransport {
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
-        Self { agent }
+        Self {
+            agent,
+            max_body: 10 * 1024 * 1024,
+        }
+    }
+
+    /// For update downloads (ADR 0005): a 10-minute timeout and bodies up to 512 MB.
+    pub fn for_downloads() -> Self {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(600)))
+            .build()
+            .into();
+        Self {
+            agent,
+            max_body: 512 * 1024 * 1024,
+        }
     }
 }
 
@@ -67,7 +85,12 @@ impl HttpTransport for DirectTransport {
                 )
             })
             .collect();
-        let body = response.body_mut().read_to_vec().map_err(|e| fail(e.to_string()))?;
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(self.max_body)
+            .read_to_vec()
+            .map_err(|e| fail(e.to_string()))?;
         Ok(HttpResponse { status, headers, body })
     }
 }

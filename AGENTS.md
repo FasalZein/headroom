@@ -294,6 +294,16 @@ ubuntu-latest for every push and pull request.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
+- In-app updates (ADR 0005): core `update` (Version with SemVer precedence, GitHub release list parse, `newest`,
+  `offer` with `Blocker`, `check`/`download`/`verify`, `UpdateState` + `step`), store `update_prefs`
+  (migration 11), app `updates.rs` (one static state, `send` the only write path, effects on worker threads, per-OS
+  install) and `view/update.rs` (the row in the popup footer and Settings → General). `RELEASE_PUBLIC_KEY` is a
+  PLACEHOLDER until the owner makes the key pair: Install is never offered then. Test fixtures
+  (`crates/core/tests/fixtures/update`) are signed with a throwaway test key whose secret was deleted; to change
+  them, make a new test key with `nix run nixpkgs#minisign -- -G -W` and re-sign. Test builds:
+  `HEADROOM_TEST_RELEASES_URL` (fake release list; also counts as a macOS app install) and
+  `HEADROOM_TEST_UPDATE_PUBKEY`. Tests never fetch from GitHub.
+
 ## Icon
 
 - Masters in `assets/icon/` (concept "Tide", docs/design.md "App icon": the body is the tank, lit liquid to 65%,

@@ -286,3 +286,24 @@ fn install_only_after_verification(tc: TestCase) {
         s = next;
     }
 }
+
+// Requirement: the channel and the skipped version survive a restart; a fresh store follows stable.
+#[test]
+fn update_prefs_survive_reopen() {
+    use headroom_core::store::{Store, UpdatePrefs};
+    let dir = std::env::temp_dir().join(format!("headroom-update-prefs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("state.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    let want = UpdatePrefs {
+        channel: Channel::Beta,
+        skipped: Some(v("0.3.0-beta.2")),
+    };
+    {
+        let store = Store::open(&path).expect("open");
+        assert_eq!(store.update_prefs().expect("prefs"), UpdatePrefs::default());
+        store.save_update_prefs(&want).expect("save");
+    }
+    assert_eq!(Store::open(&path).expect("reopen").update_prefs().expect("prefs"), want);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

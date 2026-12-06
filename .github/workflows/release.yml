@@ -526,6 +526,23 @@ jobs:
             find "$src" -type f ! -name SHA256SUMS -exec cp {} "$release/" \;
           done
           cd "$release" && sha256sum -c SHA256SUMS && ls -l
+      # In-app update trust (ADR 0005): a minisign signature over SHA256SUMS. Skipped while the secret
+      # HEADROOM_UPDATE_SIGNING_KEY (an unencrypted minisign secret-key file, minisign -G -W) is absent.
+      - name: Sign SHA256SUMS for in-app updates
+        env:
+          UPDATE_KEY: ${{ secrets.HEADROOM_UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ -z $UPDATE_KEY ]]; then
+            echo "HEADROOM_UPDATE_SIGNING_KEY is not set: no SHA256SUMS.minisig, in-app install will refuse."
+            exit 0
+          fi
+          sudo apt-get update -q && sudo apt-get install -y -q minisign
+          key="$RUNNER_TEMP/update.key"
+          (umask 077 && printf '%s\n' "$UPDATE_KEY" >"$key")
+          trap 'rm -f "$key"' EXIT
+          cd "$RUNNER_TEMP/release"
+          minisign -S -s "$key" -m SHA256SUMS -x SHA256SUMS.minisig -t "Headroom $GITHUB_REF_NAME"
+          ls -l SHA256SUMS.minisig
       - name: Create release
         run: |
           flags=(--verify-tag --title "Headroom $GITHUB_REF_NAME" --generate-notes)

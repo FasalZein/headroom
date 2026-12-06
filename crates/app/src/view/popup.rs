@@ -207,6 +207,7 @@ pub fn popup<S: 'static>(
     vibrancy: bool,
     max_list_h: f32,
     actions: &Actions,
+    update: Option<&UpdateView>,
 ) -> El {
     let mut root = col()
         .key("popup")
@@ -278,7 +279,19 @@ pub fn popup<S: 'static>(
         }
         list = list.child(sec);
     }
-    root.child(list).child(hairline::hairline("hair-foot", ink)).child(
+    root = root.child(list).child(hairline::hairline("hair-foot", ink));
+    if let Some(u) = update {
+        root = root
+            .child(
+                row()
+                    .w_full()
+                    .px(space::INSET)
+                    .py(10.0)
+                    .child(update_el::<S>(u, ink, &actions.update)),
+            )
+            .child(hairline::hairline("hair-update", ink));
+    }
+    root.child(
         row()
             .key("footer")
             .w_full()

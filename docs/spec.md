@@ -136,6 +136,9 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 79. As the owner, I want every push and pull request built and tested on macOS, Windows and Linux in GitHub Actions, so that a platform break shows up at once.
 80. As the owner, I want a tagged release to publish all installers with checksums to a GitHub release, so that releasing is one step.
 81. As the owner, I want the code-signing and notarization steps present in the release workflow but switched off, so that turning signing on later is a configuration change, not new work.
+82. As a user, I want Headroom to tell me when a newer release exists (popup footer and Settings → General: version, release notes, Install, Later, Skip this version) and to install it in place and relaunch, so that I stay current without visiting GitHub.
+83. As a user, I want a Beta channel setting, so that I can choose to receive pre-releases.
+84. As a user, I want Headroom to refuse any update whose files do not match the signed checksums, so that a compromised download cannot replace my app.
 
 ### Building Headroom
 
@@ -260,6 +263,13 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 - Linux: an AppImage and a .tar.gz, built on an old-glibc baseline as Deadbolt does (manylinux_2_28), checking that the binary needs only glibc and libgcc_s at link time (Rune loads Wayland, X11 and GPU libraries at run time).
 - Signing: the macOS Developer ID signing and notarization step and the Windows signing step are present in the workflow but switched off by a repository variable; with it off, artifacts are unsigned and those steps are skipped. Users of unsigned macOS builds must clear quarantine or right-click Open; the README says how.
 
+### In-app updates
+
+- ADR 0005. Checks GitHub Releases of FasalZein/headroom (`api.github.com/repos/FasalZein/headroom/releases`) at launch and every 6 hours; channel Stable (releases) or Beta (also pre-releases), stored with the skipped version in table `update_prefs` (migration 11).
+- Lifecycle `headroom_core::update::UpdateState` (idle, checking, available, downloading, verifying, ready, installing, failed), `step` the one transition function, app `updates::send` the one write path.
+- Trust: SHA256SUMS signed with minisign (ed25519) in the release workflow (secret `HEADROOM_UPDATE_SIGNING_KEY`, step skipped without it), public key embedded in the app; the asset's SHA-256 must match its line; any mismatch refuses. A placeholder key notifies but never installs.
+- Assets: macOS `Headroom-<v>-macos-universal.zip` (replaces the .app, relaunches), Windows `Headroom-<v>-windows-x64.msi` (per-user msiexec, relaunch), Linux `Headroom-<v>-linux-<arch>.AppImage` (replaces the file named by `APPIMAGE`, relaunch). A .tar.gz install shows a manual-update note; a development binary does not check.
+
 ### Build rules for agent builders
 
 The owner's build rules (~/.pi/agent/skills/build-rules/SKILL.md) apply to every ticket. New tests come in three kinds, and each ticket names the kinds it needs:
@@ -288,7 +298,7 @@ An example-based test is written only where none of the three kinds reaches the 
 
 - Cost and token history, spend tracking, or pricing (v1 shows limits and resets only; history charts show Usage Window percentages, not cost).
 - Turning on code signing and notarization (the steps exist but stay off).
-- An auto-updater, package-manager distribution (Homebrew, winget, Flathub), and iOS, Android or web builds.
+- Package-manager distribution (Homebrew, winget, Flathub), and iOS, Android or web builds.
 - Refreshing, rewriting or deleting any other tool's token.
 - Deadbolt as a token store.
 - Remote (non-loopback) Proxy Hubs in v1, pending the open question.

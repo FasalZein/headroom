@@ -25,6 +25,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         credit: CREDIT,
         escape: reset_spend::escape,
         pin: pin_account,
+        update: crate::updates::ACTIONS,
     };
     view::popup::<Popup>(
         &model,
@@ -33,6 +34,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         vibrancy,
         view::list_cap(),
         &actions,
+        crate::updates::view().as_ref(),
     )
 }
 

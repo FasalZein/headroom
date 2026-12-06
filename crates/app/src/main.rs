@@ -18,6 +18,7 @@ mod place;
 mod reset_spend;
 mod settings;
 mod ui_thread;
+mod updates;
 mod view;
 
 use std::sync::{Mutex, OnceLock};
@@ -418,6 +419,7 @@ fn main() {
     if std::env::var("HEADROOM_OPEN_DASHBOARD").as_deref() == Ok("1") {
         open_dashboard();
     }
+    updates::start();
     // The first poll reads at launch, so the Usage Feed exists before the popup first opens.
     app.handle().wake();
     app.run();

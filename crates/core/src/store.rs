@@ -8,6 +8,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::update::{Channel, Version};
+
 use crate::account::{AccountId, AccountRecord, AccountSource};
 use crate::provider::ProviderId;
 use crate::proxy_hub::HubUrl;
@@ -94,12 +96,35 @@ const MIGRATIONS: &[&str] = &[
     // 10: the global shortcut that toggles the popup. NULL: the platform default; '': none;
     // else an accelerator ("super+shift+u").
     "ALTER TABLE settings ADD COLUMN popup_shortcut TEXT;",
+    // 11: in-app update preferences (ADR 0005): channel (stable|beta) and the skipped version.
+    "CREATE TABLE update_prefs (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        channel TEXT NOT NULL,
+        skipped_version TEXT
+    );",
 ];
 
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
 const DAY_SECS: i64 = 86_400;
+
+/// In-app update preferences (ADR 0005).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePrefs {
+    pub channel: Channel,
+    /// The version the user chose to skip; never offered again.
+    pub skipped: Option<Version>,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        UpdatePrefs {
+            channel: Channel::Stable,
+            skipped: None,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -765,6 +790,41 @@ impl Store {
             None => self.conn.execute("DELETE FROM proxy_hub", []),
         }
         .map_err(sql("save proxy hub"))?;
+        Ok(())
+    }
+
+    // In-app updates
+
+    /// The update channel and skipped version; stable and none until saved.
+    pub fn update_prefs(&self) -> Result<UpdatePrefs, StoreError> {
+        let row: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT channel, skipped_version FROM update_prefs WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql("read update prefs"))?;
+        let Some((channel, skipped)) = row else {
+            return Ok(UpdatePrefs::default());
+        };
+        Ok(UpdatePrefs {
+            channel: Channel::from_key(&channel).ok_or_else(|| bad("update_prefs.channel", &channel))?,
+            skipped: skipped
+                .map(|v| Version::parse(&v).ok_or_else(|| bad("update_prefs.skipped_version", &v)))
+                .transpose()?,
+        })
+    }
+
+    pub fn save_update_prefs(&self, p: &UpdatePrefs) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO update_prefs (id, channel, skipped_version) VALUES (1, ?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, skipped_version = excluded.skipped_version",
+                params![p.channel.key(), p.skipped.as_ref().map(|v| v.to_string())],
+            )
+            .map_err(sql("save update prefs"))?;
         Ok(())
     }
 

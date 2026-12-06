@@ -15,10 +15,12 @@ mod credit;
 mod model;
 mod popup;
 mod shared;
+mod update;
 pub(crate) use self::credit::*;
 pub(crate) use self::model::*;
 pub(crate) use self::popup::*;
 pub(crate) use self::shared::*;
+pub(crate) use self::update::*;
 
 /// The last successful reading of an Account, kept so a failed read shows the last values dimmed.
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +165,7 @@ pub struct Actions {
     pub escape: fn(&[String]) -> bool,
     /// Pins (true) or unpins an Account to the menu bar (account header context menu).
     pub pin: fn(&str, bool),
+    pub update: UpdateActions,
 }
 
 /// The Reset Credit panel's actions (popup and the Dashboard drawer): Use credit, Cancel (and OK),
