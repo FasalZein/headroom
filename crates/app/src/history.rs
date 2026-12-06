@@ -51,29 +51,67 @@ impl Range {
 /// One history sample: time, percent used, the Window Reset it was read with.
 pub type Sample = (i64, f64, Option<i64>);
 
+/// History samples by (Account id, Usage Window id), each series in time order. Built once per
+/// published read, so a Dashboard redraw looks a series up instead of scanning all history.
+pub type Index = std::collections::BTreeMap<(String, String), Vec<Sample>>;
+
+pub fn index<'a>(samples: impl IntoIterator<Item = &'a headroom_core::store::HistorySample>) -> Index {
+    let mut out = Index::new();
+    for s in samples {
+        out.entry((s.account_id.as_str().to_owned(), s.window_id.clone()))
+            .or_default()
+            .push((s.at.0, s.percent_used.value(), s.resets_at.map(|t| t.0)));
+    }
+    for series in out.values_mut() {
+        series.sort_by_key(|s| s.0);
+    }
+    out
+}
+
 /// `buckets` equal spans from `from` to `to`: each one's peak (None when it has no sample).
 /// A Window Reset inside a bucket (a sample whose reset differs from the one before it) does not
 /// hide the peak before it: `resets` lists the bucket index of every such sample.
 pub fn downsample(samples: &[Sample], from: i64, to: i64, buckets: usize) -> (Vec<Option<f64>>, Vec<usize>) {
-    let mut peaks = vec![None; buckets];
-    let mut resets = Vec::new();
     if buckets == 0 || to <= from {
-        return (peaks, resets);
+        return (vec![None; buckets], Vec::new());
     }
+    let span = (to - from) as i128;
+    // The first instant of bucket b is the smallest t with (t - from) * buckets / span >= b.
+    let starts: Vec<i64> = (0..=buckets)
+        .map(|b| from + ((b as i128 * span + buckets as i128 - 1) / buckets as i128) as i64)
+        .collect();
+    downsample_at(samples, &starts)
+}
+
+/// Whether a sample read with reset `next` after one read with `prev` is a Window Reset: the
+/// reset time moved by more than [`MERGE_SECS`] (Providers that send "now + seconds left" jitter
+/// by seconds), or it appeared or went away.
+pub fn is_reset(prev: Option<i64>, next: Option<i64>) -> bool {
+    match (prev, next) {
+        (Some(a), Some(b)) => (a - b).abs() > MERGE_SECS,
+        (a, b) => a != b,
+    }
+}
+
+/// Like [`downsample`] over the buckets `starts[i]..starts[i + 1]` (ascending): the "Last 7
+/// days" bars and their reset hairlines use the same local days.
+pub fn downsample_at(samples: &[Sample], starts: &[i64]) -> (Vec<Option<f64>>, Vec<usize>) {
+    let n = starts.len().saturating_sub(1);
+    let mut peaks = vec![None; n];
+    let mut resets = Vec::new();
     let mut sorted: Vec<&Sample> = samples.iter().collect();
     sorted.sort_by_key(|s| s.0);
-    let span = (to - from) as i128;
     let mut prev: Option<Option<i64>> = None;
     for (at, pct, reset) in sorted {
-        if *at < from || *at >= to {
-            prev = Some(*reset);
-            continue;
-        }
-        let b = (((*at - from) as i128 * buckets as i128) / span) as usize;
-        let peak: &mut Option<f64> = &mut peaks[b];
-        *peak = Some(peak.map_or(*pct, |p: f64| p.max(*pct)));
-        if prev.is_some_and(|p| p != *reset) && !resets.contains(&b) {
-            resets.push(b);
+        // The bucket holding `at`: the last start at or before it, if `at` is before the end.
+        let b = starts.partition_point(|s| s <= at);
+        if b >= 1 && b <= n {
+            let b = b - 1;
+            let peak: &mut Option<f64> = &mut peaks[b];
+            *peak = Some(peak.map_or(*pct, |p: f64| p.max(*pct)));
+            if prev.is_some_and(|p| is_reset(p, *reset)) && !resets.contains(&b) {
+                resets.push(b);
+            }
         }
         prev = Some(*reset);
     }
@@ -296,7 +334,7 @@ mod tests {
         let mut sorted = samples.clone();
         sorted.sort_by_key(|s| s.0);
         for w in sorted.windows(2) {
-            if w[1].0 >= from && w[1].0 < to && w[0].2 != w[1].2 {
+            if w[1].0 >= from && w[1].0 < to && is_reset(w[0].2, w[1].2) {
                 assert!(resets.contains(&bucket(w[1].0)), "reset at {} not marked", w[1].0);
             }
         }
@@ -344,6 +382,62 @@ mod tests {
                 "lasts but reaches {at_refill}% at refill"
             ),
             None => panic!("no projection before the refill"),
+        }
+    }
+
+    // Requirement (review-ui P2; design "Last 7 days" sparkline): over any bucket boundaries (the
+    // 7 local days, or equal spans) a reset hairline marks exactly the buckets that hold a Window
+    // Reset: a sample whose reset time moved by more than MERGE_SECS from the sample before it
+    // (Providers that send "now + seconds left" jitter by seconds), or appeared or went away. No
+    // bucket without one is marked.
+    #[hegel::test(test_cases = 500)]
+    fn reset_marks_are_exactly_the_buckets_with_a_reset(tc: TestCase) {
+        // The oracle, written from the requirement: moved by over 600 s, or appeared or went away.
+        let oracle_reset = |a: Option<i64>, b: Option<i64>| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() > 600,
+            (a, b) => a != b,
+        };
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+        let mut starts = vec![1_000_000i64];
+        for _ in 0..n {
+            let len = tc.draw(gs::integers::<i64>().min_value(1).max_value(100_000));
+            starts.push(starts[starts.len() - 1] + len);
+        }
+        let (from, to) = (starts[0], starts[n]);
+        let base = to + 50_000;
+        let samples: Vec<Sample> = tc.draw(gs::vecs(gs::tuples3(
+            gs::integers::<i64>().min_value(from - 3600).max_value(to + 3600),
+            gs::floats::<f64>().min_value(0.0).max_value(100.0),
+            gs::optional(gs::sampled_from(vec![
+                base - 5,
+                base,
+                base + 10,
+                base + 599,
+                base + 5_000,
+            ])),
+        )));
+        let (peaks, resets) = downsample_at(&samples, &starts);
+        assert_eq!(peaks.len(), n);
+        let bucket = |at: i64| (0..n).find(|&b| starts[b] <= at && at < starts[b + 1]);
+        let mut sorted = samples.clone();
+        sorted.sort_by_key(|s| s.0);
+        let mut want: Vec<usize> = sorted
+            .windows(2)
+            .filter(|w| oracle_reset(w[0].2, w[1].2))
+            .filter_map(|w| bucket(w[1].0))
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        let mut got = resets.clone();
+        got.sort_unstable();
+        assert_eq!(got, want, "starts {starts:?}");
+        for (b, peak) in peaks.iter().enumerate() {
+            let want = samples
+                .iter()
+                .filter(|s| bucket(s.0) == Some(b))
+                .map(|s| s.1)
+                .reduce(f64::max);
+            assert_eq!(*peak, want, "bucket {b}");
         }
     }
 }

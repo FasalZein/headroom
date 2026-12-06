@@ -73,6 +73,27 @@ impl Refresher {
     /// The Account's current token record: the stored one, or, when it expires within
     /// [`REFRESH_MARGIN_SECS`] of `now`, the one `refresh` returns, written to `secrets` first.
     /// Callers for the same Account wait for a refresh in flight and then read what it stored.
+    /// Deletes the Account's stored token record (Remove). Holds the Account's gate, so a refresh
+    /// in flight stores its record first and the delete comes after: a removed Account's entry is
+    /// never written back.
+    pub fn forget(&self, account: &SignedInAccount, secrets: &dyn SecretStore) -> Result<(), String> {
+        let gate = self.gate(account);
+        let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = AccountKey::for_account(&account.id).map_err(|e| e.to_string())?;
+        secrets
+            .delete(&entry)
+            .map_err(|e| format!("keychain entry of {} not deleted: {e}", account.id))
+    }
+
+    fn gate(&self, account: &SignedInAccount) -> Arc<Mutex<()>> {
+        self.gates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(account.id.clone())
+            .or_default()
+            .clone()
+    }
+
     pub fn current(
         &self,
         account: &SignedInAccount,
@@ -80,13 +101,7 @@ impl Refresher {
         now: UnixTime,
         refresh: &dyn Fn(&TokenRecord) -> Result<TokenRecord, String>,
     ) -> Result<TokenRecord, String> {
-        let gate = self
-            .gates
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(account.id.clone())
-            .or_default()
-            .clone();
+        let gate = self.gate(account);
         let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
         // Read under the gate: a refresh that finished while we waited has stored its record.
         let record = load(account, secrets)?;

@@ -3,11 +3,11 @@
 
 use chrono::{DateTime, Local, NaiveDate};
 use headroom::hairline::{self, Ink, Limit, label, space, ty};
-use headroom::limits::{self, Pace, WARN_AT};
+use headroom::limits::{self, Pace};
 use headroom_core::renewal::CivilDate;
 use headroom_core::{
-    AccountId, AccountSnapshot, AccountSource, AccountStatus, Balance, ProviderError, ProviderId, Snapshot, UnixTime,
-    UsageReport,
+    AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Balance, ProviderError,
+    ProviderId, Snapshot, UnixTime, UsageReport,
 };
 use rune::{El, ScrollSpec, SystemMaterial, Transition, Tx, col, row};
 
@@ -17,6 +17,21 @@ pub fn focused_first(mut snapshot: Snapshot, id: &str) -> Snapshot {
     if let Some(i) = snapshot.accounts.iter().position(|a| a.id == id) {
         let a = snapshot.accounts.remove(i);
         snapshot.accounts.insert(0, a);
+    }
+    snapshot
+}
+
+/// The Snapshot as the user set it up in Settings: each stored Account under its stored label
+/// (Rename), and no signed-in Account that is no longer stored (removed while its read ran).
+pub fn as_stored(mut snapshot: Snapshot, stored: &[AccountRecord]) -> Snapshot {
+    let find = |id: &str| stored.iter().find(|r| r.id.as_str() == id);
+    snapshot
+        .accounts
+        .retain(|a| a.source != AccountSource::SignedIn || find(&a.id).is_some());
+    for a in &mut snapshot.accounts {
+        if let Some(r) = find(&a.id) {
+            a.label.clone_from(&r.label);
+        }
     }
     snapshot
 }
@@ -75,8 +90,10 @@ pub struct Input<'a> {
     pub today: CivilDate,
     /// 24-hour clock (system setting).
     pub h24: bool,
-    /// Providers whose sign-in Headroom can start (tray menu Add account).
+    /// Providers whose sign-in Headroom can start (Settings → Add account).
     pub sign_in: &'a [ProviderId],
+    /// The user's warn and critical thresholds (Settings → Alerts).
+    pub thresholds: AlertThresholds,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +185,8 @@ pub struct Model {
     pub footer: String,
     /// The refresh interval, for "Retrying every minute".
     pub interval_secs: u64,
+    /// The user's warn and critical thresholds (Settings → Alerts).
+    pub thresholds: AlertThresholds,
 }
 
 fn source_name(s: AccountSource) -> &'static str {
@@ -255,7 +274,7 @@ fn balance_line(b: &Balance) -> String {
     }
 }
 
-fn limits_of(report: &UsageReport, now: UnixTime, stale: bool, h24: bool) -> Vec<Limit> {
+fn limits_of(report: &UsageReport, now: UnixTime, stale: bool, h24: bool, thresholds: AlertThresholds) -> Vec<Limit> {
     report
         .windows
         .iter()
@@ -270,6 +289,7 @@ fn limits_of(report: &UsageReport, now: UnixTime, stale: bool, h24: bool) -> Vec
                 reset: w.resets_at.and_then(|r| limits::reset_label(r, now, &Local, h24)),
                 pace: percent.zip(elapsed).map(|(p, e)| Pace::of(p, e).text()),
                 stale,
+                thresholds,
             }
         })
         .collect()
@@ -356,7 +376,9 @@ fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
             .find(|(id, _)| *id == a.id)
             .and_then(|(_, d)| renews_label(*d, input.today)),
         notice,
-        limits: report.map(|r| limits_of(r, now, stale, input.h24)).unwrap_or_default(),
+        limits: report
+            .map(|r| limits_of(r, now, stale, input.h24, input.thresholds))
+            .unwrap_or_default(),
         balances: report
             .map(|r| r.balances.iter().map(balance_line).collect())
             .unwrap_or_default(),
@@ -382,6 +404,7 @@ pub fn model(input: &Input) -> Model {
         sections: Vec::new(),
         footer: footer.clone(),
         interval_secs: input.interval_secs,
+        thresholds: input.thresholds,
     };
     let Some(snapshot) = input.snapshot else {
         return done(Header::FirstFetch);
@@ -439,7 +462,7 @@ pub fn model(input: &Input) -> Model {
         };
         let over = fresh()
             .flat_map(|(_, r)| r.current_windows(input.now))
-            .filter(|w| w.percent_used.value() >= WARN_AT)
+            .filter(|w| w.percent_used.value() >= f64::from(input.thresholds.warn()))
             .count();
         let next = fresh()
             .flat_map(|(a, r)| r.current_windows(input.now).map(move |w| (a, w)))
@@ -463,6 +486,7 @@ pub fn model(input: &Input) -> Model {
         sections,
         footer,
         interval_secs: input.interval_secs,
+        thresholds: input.thresholds,
     }
 }
 
@@ -473,6 +497,8 @@ pub struct Actions {
     pub sign_in: fn(ProviderId),
     pub dashboard: fn(),
     pub settings: fn(),
+    /// Opens Settings with the Add account sheet (the no-accounts state).
+    pub add_account: fn(),
     /// Reset Credit panel: Use credit, Cancel (and OK), Reset now, Try again; by Account id.
     pub use_credit: fn(&str),
     pub cancel_credit: fn(&str),
@@ -489,6 +515,15 @@ fn press_id<S: 'static>(el: El, f: fn(&str), id: &str) -> El {
 }
 
 /// The one primary button of the confirm panel: `pri` fill, `pri-ink` label.
+/// The no-accounts state's copy, shared by the popup and the Dashboard (docs/design.md, States).
+pub const NO_ACCOUNTS: &str = "No accounts yet";
+pub const NO_ACCOUNTS_SUB: &str = "Headroom found no logins on this Mac. Add an account to see its limits.";
+
+/// The no-accounts state's one primary button: opens Settings with the Add account sheet.
+pub fn add_account_button(key: &str, ink: &Ink) -> El {
+    button_primary(key, "Add account", ink)
+}
+
 fn button_primary(key: &str, text_: &str, ink: &Ink) -> El {
     row()
         .key(key.to_owned())
@@ -677,10 +712,7 @@ fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &
             "Checking accounts…".to_owned(),
             "This takes a few seconds the first time.".to_owned(),
         ),
-        Header::NoAccounts => (
-            "No accounts yet".to_owned(),
-            "Sign in to a Provider's tool, or add an account from the tray menu.".to_owned(),
-        ),
+        Header::NoAccounts => (NO_ACCOUNTS.to_owned(), NO_ACCOUNTS_SUB.to_owned()),
         Header::Offline { since } => (
             "Offline".to_owned(),
             match since {
@@ -690,9 +722,9 @@ fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &
         ),
         Header::Limits { over, next_refill } => (
             match over {
-                0 => format!("All limits under {WARN_AT}%"),
-                1 => format!("1 limit over {WARN_AT}%"),
-                n => format!("{n} limits over {WARN_AT}%"),
+                0 => format!("All limits under {}%", m.thresholds.warn()),
+                1 => format!("1 limit over {}%", m.thresholds.warn()),
+                n => format!("{n} limits over {}%", m.thresholds.warn()),
             },
             next_refill.clone().unwrap_or_default(),
         ),
@@ -713,6 +745,12 @@ fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &
     }
     if let Some(s) = sign_in {
         text_col = text_col.child(label(s.to_owned(), ty::SMALL, ink.fill_t).key("sign-in").wrap());
+    }
+    if m.header == Header::NoAccounts {
+        text_col = text_col.child(row().pt(8.0).child(close_after::<S>(
+            add_account_button("add-account", ink),
+            actions.add_account,
+        )));
     }
     row()
         .key("header")
@@ -948,11 +986,12 @@ pub fn popup<S: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Input, model};
+    use super::{Header, Input, as_stored, model};
+    use headroom::limits::Level;
     use headroom_core::renewal::CivilDate;
     use headroom_core::{
-        AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderId, Snapshot, UnixTime, UsageReport,
-        UsageWindow,
+        AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Percent, ProviderId,
+        Snapshot, UnixTime, UsageReport, UsageWindow,
     };
     use hegel::TestCase;
     use hegel::generators as gs;
@@ -1013,6 +1052,7 @@ mod tests {
             today: CivilDate::new(2026, 12, 6).expect("valid"),
             h24: true,
             sign_in: &[],
+            thresholds: AlertThresholds::DEFAULT,
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());
@@ -1026,5 +1066,121 @@ mod tests {
                 assert_eq!(l.percent, Some(*pct), "reset {reset:?} > {now}");
             }
         }
+    }
+
+    fn ok_account(i: usize, source: AccountSource, pcts: &[f64]) -> AccountSnapshot {
+        AccountSnapshot {
+            id: format!("claude:a{i}"),
+            provider: ProviderId::Claude,
+            source,
+            label: format!("detected{i}"),
+            status: AccountStatus::Ok(UsageReport {
+                reset_credits: None,
+                subscription: None,
+                balances: Vec::new(),
+                windows: pcts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| UsageWindow {
+                        id: format!("w{k}"),
+                        label: format!("w{k}"),
+                        percent_used: Percent::clamped(*p).expect("finite"),
+                        resets_at: None,
+                        duration_secs: None,
+                    })
+                    .collect(),
+            }),
+        }
+    }
+
+    // Requirement (review-ui P1; design "N limits over 80% (threshold follows the setting)"): the
+    // header counts the current windows at or above the user's warn threshold, and every limit row
+    // takes its level from the user's thresholds.
+    #[hegel::test(test_cases = 300)]
+    fn header_counts_windows_over_the_users_warn(tc: TestCase) {
+        let warn = tc.draw(gs::integers::<i64>().min_value(1).max_value(99));
+        let critical = tc.draw(gs::integers::<i64>().min_value(warn + 1).max_value(100));
+        let t = AlertThresholds::new(warn, critical).expect("valid");
+        let pcts: Vec<i64> = tc.draw(
+            gs::vecs(gs::integers::<i64>().min_value(0).max_value(100))
+                .min_size(1)
+                .max_size(6),
+        );
+        let pcts: Vec<f64> = pcts.into_iter().map(|p: i64| p as f64).collect();
+        let snapshot = Snapshot {
+            taken_at: UnixTime(1_800_000_000),
+            accounts: vec![ok_account(0, AccountSource::Detected, &pcts)],
+        };
+        let m = model(&Input {
+            snapshot: Some(&snapshot),
+            last_ok: &[],
+            retry_at: &|_| None,
+            reading: false,
+            interval_secs: 300,
+            order: &[ProviderId::Claude],
+            now: UnixTime(1_800_000_000),
+            broken_since: &|_| None,
+            renewals: &[],
+            today: CivilDate::new(2026, 12, 6).expect("valid"),
+            h24: true,
+            sign_in: &[],
+            thresholds: t,
+        });
+        let want = pcts.iter().filter(|p| **p >= warn as f64).count();
+        match m.header {
+            Header::Limits { over, .. } => assert_eq!(over, want, "{pcts:?} at {warn}"),
+            h => panic!("header {h:?}"),
+        }
+        for (p, l) in pcts.iter().zip(&m.sections[0].accounts[0].limits) {
+            let lv = if *p >= critical as f64 {
+                Level::Critical
+            } else if *p >= warn as f64 {
+                Level::Warn
+            } else {
+                Level::Normal
+            };
+            assert_eq!(l.level(), lv, "{p} at {warn}/{critical}");
+        }
+    }
+
+    // Requirement (review-ui P1 Rename and Remove; spec stories 30, 32): what the popup, Dashboard,
+    // tray and feed show carries each stored Account's label, and no signed-in Account that is
+    // not stored; Accounts not stored (Detected, Proxy Hub, first seen) keep their read label.
+    #[hegel::test(test_cases = 300)]
+    fn as_stored_applies_labels_and_drops_removed_signed_in(tc: TestCase) {
+        let n = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
+        let mut accounts = Vec::new();
+        let mut stored = Vec::new();
+        for i in 0..n {
+            let source = tc.draw(gs::sampled_from(vec![
+                AccountSource::Detected,
+                AccountSource::SignedIn,
+                AccountSource::ProxyHub,
+            ]));
+            let a = ok_account(i, source, &[10.0]);
+            if tc.draw(gs::booleans()) {
+                stored.push(AccountRecord {
+                    id: AccountId::new(a.id.clone()),
+                    provider: a.provider,
+                    source,
+                    label: format!("renamed{i}"),
+                    hidden: false,
+                });
+            }
+            accounts.push(a);
+        }
+        let snapshot = Snapshot {
+            taken_at: UnixTime(1_800_000_000),
+            accounts: accounts.clone(),
+        };
+        let got = as_stored(snapshot, &stored);
+        let find = |id: &str| stored.iter().find(|r| r.id.as_str() == id);
+        let want: Vec<(String, String)> = accounts
+            .iter()
+            .filter(|a| a.source != AccountSource::SignedIn || find(&a.id).is_some())
+            .map(|a| (a.id.clone(), find(&a.id).map_or(a.label.clone(), |r| r.label.clone())))
+            .collect();
+        let got: Vec<(String, String)> = got.accounts.into_iter().map(|a| (a.id, a.label)).collect();
+        assert_eq!(got, want);
     }
 }

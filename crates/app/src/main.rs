@@ -25,8 +25,8 @@ use headroom::hairline;
 use headroom::keychain::{BUNDLE_ID, system_store};
 use headroom_core::refresh::{self, Built, Engine, Trigger};
 use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSource, Pinned, Provider, ProviderId, SecretStore, Snapshot, Store,
-    TrayMode, UnixTime,
+    AccountId, AccountKey, AccountRecord, AccountSource, Provider, ProviderId, SecretStore, Snapshot, Store, TrayMode,
+    UnixTime,
 };
 use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
@@ -87,7 +87,7 @@ struct Popup {
     /// Each Account's Renewal Date schedule (state store), for the calendar's repeats.
     schedules: Vec<(String, headroom_core::RenewalSchedule)>,
     /// Usage history samples of the last 31 days (state store), for the Dashboard charts.
-    history: Vec<headroom_core::store::HistorySample>,
+    history: headroom::history::Index,
     /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
     dash_selected: Option<(String, usize)>,
     /// The Dashboard's history range.
@@ -155,7 +155,7 @@ fn init() -> Popup {
         broken_since: Vec::new(),
         renewals: Vec::new(),
         schedules: Vec::new(),
-        history: Vec::new(),
+        history: headroom::history::Index::new(),
         dash_selected: None,
         dash_range: headroom::history::Range::default(),
         fonts_added: false,
@@ -254,6 +254,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         // The Settings window is a separate ticket; until it lands the button closes the popup
         // and says so in the log.
         settings: open_settings,
+        add_account: open_add_account,
         use_credit: reset_spend::use_credit,
         cancel_credit: reset_spend::cancel,
         confirm_credit: reset_spend::confirm,
@@ -296,6 +297,7 @@ fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         sign_in,
         select: |sel| ctx().app.update(move |s, _| s.dash_selected = sel),
         set_range: |r| ctx().app.update(move |s, _| s.dash_range = r),
+        add_account: open_add_account,
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
 }
@@ -354,11 +356,15 @@ fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         today: view::today(),
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
+        thresholds: *lock(&THRESHOLDS),
     })
 }
 
 /// The user's Account order (Settings drag; state store), read at launch and after each change.
 static ACCOUNT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The user's warn and critical thresholds (Settings → Alerts), read at launch and after each change.
+static THRESHOLDS: Mutex<headroom_core::AlertThresholds> = Mutex::new(headroom_core::AlertThresholds::DEFAULT);
 
 /// The chosen appearance (settings): 0 System, 1 Light, 2 Dark.
 static APPEARANCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -371,6 +377,8 @@ fn load_view_settings(store: &Store) {
     }
     match store.settings() {
         Ok(s) => {
+            *lock(&THRESHOLDS) = headroom_core::AlertThresholds::from_percents(&s.thresholds)
+                .unwrap_or(headroom_core::AlertThresholds::DEFAULT);
             let v = match s.appearance {
                 headroom_core::Appearance::System => 0,
                 headroom_core::Appearance::Light => 1,
@@ -809,9 +817,12 @@ fn start_round(trigger: Trigger) {
         let signed = headroom::signed_in::reads(&signed_in, &readers, &http, &secrets, refresher, &now);
         let relayed: [&dyn Provider; 3] = [&claude, &codex, &grok];
         let hub = || {
-            let hub = lock(&c.store)
+            // The hub row under the store lock, its key after it is dropped (a keychain read can
+            // wait on a prompt, and the UI thread takes the same lock).
+            let row = lock(&c.store)
                 .as_ref()
-                .map_or(Ok(None), |s| headroom_core::proxy_hub::configured(s, &system_store()));
+                .map_or(Ok(None), |s| s.proxy_hub().map_err(|e| e.to_string()));
+            let hub = row.and_then(|h| headroom_core::proxy_hub::with_key(h, &system_store()));
             headroom::hub::reads(hub, &c.engine, &relayed, &http, trigger, &now)
         };
         let built = refresh::round(&c.engine, &providers, signed, &http, trigger, &now, &hub);
@@ -829,7 +840,15 @@ fn publish(built: Built) {
         return;
     }
     *published = built.generation;
-    let snapshot = built.snapshot;
+    let mut snapshot = built.snapshot;
+    // Stored labels (Rename) everywhere, and no signed-in Account removed while this round read
+    // it (record_read leaves those out of the store too).
+    if let Some(store) = lock(&c.store).as_ref() {
+        match store.accounts() {
+            Ok(stored) => snapshot = view::as_stored(snapshot, &stored),
+            Err(e) => eprintln!("headroom: {e}"),
+        }
+    }
     for a in &snapshot.accounts {
         eprintln!(
             "headroom: {} account {}: {}",
@@ -841,7 +860,7 @@ fn publish(built: Built) {
     let mut hidden = Vec::new();
     let mut renewals = Vec::new();
     let mut schedules = Vec::new();
-    let mut history = Vec::new();
+    let mut history = headroom::history::Index::new();
     let mut stored = headroom_feed::Stored::default();
     if let Some(store) = lock(&c.store).as_ref() {
         // The read is stored first, so the feed's last successful read times include this one.
@@ -881,10 +900,10 @@ fn publish(built: Built) {
         // The charts look back 30 days at most (the longest range).
         let since = snapshot.taken_at.0 - 31 * 86_400;
         history = match store.history() {
-            Ok(h) => h.into_iter().filter(|s| s.at.0 >= since).collect(),
+            Ok(h) => headroom::history::index(h.iter().filter(|s| s.at.0 >= since)),
             Err(e) => {
                 eprintln!("headroom: {e}");
-                Vec::new()
+                headroom::history::Index::new()
             }
         };
     }
@@ -1185,10 +1204,17 @@ fn main() {
         None => headroom_core::Settings::default(),
     };
     let last = store.as_ref().and_then(|s| {
-        s.last_snapshot().unwrap_or_else(|e| {
+        let last = s.last_snapshot().unwrap_or_else(|e| {
             eprintln!("headroom: {e}");
             None
-        })
+        })?;
+        match s.accounts() {
+            Ok(stored) => Some(view::as_stored(last, &stored)),
+            Err(e) => {
+                eprintln!("headroom: {e}");
+                Some(last)
+            }
+        }
     });
     if let Some(snap) = &last {
         eprintln!("headroom: loaded last Snapshot taken at {}", snap.taken_at.0);
@@ -1292,34 +1318,29 @@ fn tray_targets(settings: &headroom_core::Settings, store: Option<&Store>) -> Ve
     match settings.tray_mode {
         TrayMode::TightestLimit => vec![TrayTarget::Tightest],
         TrayMode::PinnedProviders => {
-            let pinned: Vec<ProviderId> = match &settings.pinned {
-                Pinned::Chosen(p) => p.providers().to_vec(),
-                Pinned::FirstAdded => {
-                    // A Provider whose Accounts are all hidden has nothing to show in the tray.
-                    let added = store
-                        .map(|s| {
-                            let shown: Vec<ProviderId> = s
-                                .accounts()
-                                .map(|a| a.into_iter().filter(|a| !a.hidden).map(|a| a.provider).collect())
-                                .unwrap_or_else(|e| {
-                                    eprintln!("headroom: {e}");
-                                    Vec::new()
-                                });
-                            let mut added = s.providers_in_added_order().unwrap_or_else(|e| {
-                                eprintln!("headroom: {e}");
-                                Vec::new()
-                            });
-                            added.retain(|p| shown.contains(p));
-                            added
-                        })
-                        .unwrap_or_default();
-                    // No Account yet: one meter item, empty (docs/design.md, Tray).
-                    if added.is_empty() {
-                        return vec![TrayTarget::Tightest];
-                    }
-                    added.into_iter().take(2).collect()
-                }
-            };
+            // A Provider whose Accounts are all hidden has nothing to show in the tray.
+            let added = store
+                .map(|s| {
+                    let shown: Vec<ProviderId> = s
+                        .accounts()
+                        .map(|a| a.into_iter().filter(|a| !a.hidden).map(|a| a.provider).collect())
+                        .unwrap_or_else(|e| {
+                            eprintln!("headroom: {e}");
+                            Vec::new()
+                        });
+                    let mut added = s.providers_in_added_order().unwrap_or_else(|e| {
+                        eprintln!("headroom: {e}");
+                        Vec::new()
+                    });
+                    added.retain(|p| shown.contains(p));
+                    added
+                })
+                .unwrap_or_default();
+            let pinned = settings.pinned.resolve(&added);
+            // No Account yet: one meter item, empty (docs/design.md, Tray).
+            if pinned.is_empty() {
+                return vec![TrayTarget::Tightest];
+            }
             pinned.into_iter().map(TrayTarget::Provider).collect()
         }
     }
@@ -1390,6 +1411,13 @@ fn build_trays(targets: Vec<TrayTarget>) {
 /// Opens the Settings window (tray menu Settings…, the popup's Settings button).
 fn open_settings() {
     ctx().app.update(|_, tx| settings::open(tx, settings::Tab::Accounts));
+}
+
+/// Opens Settings with the Add account sheet (the no-accounts state's button).
+fn open_add_account() {
+    ctx()
+        .app
+        .update(|_, tx| settings::open_with(tx, settings::Tab::Accounts, true));
 }
 
 /// After the Settings window saved a change: applies the refresh interval and the tray mode at

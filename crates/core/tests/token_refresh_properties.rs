@@ -129,3 +129,37 @@ fn only_signed_in_accounts_can_be_refreshed(tc: TestCase) {
     };
     assert_eq!(SignedInAccount::new(&r).is_some(), source == AccountSource::SignedIn);
 }
+
+// Requirement (spec story 30, Remove leaves nothing behind; review-ui P1 stale write): a Remove
+// (Refresher::forget) that lands while a refresh of the same Account is in flight leaves no
+// keychain entry: the refreshed record is not written back after the delete.
+#[hegel::test(test_cases = 50)]
+fn forget_during_a_refresh_leaves_no_entry(tc: TestCase) {
+    let now = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let delay_ms = tc.draw(gs::integers::<u64>().min_value(0).max_value(5));
+    let secrets = store();
+    let account = signed_in("claude:uuid");
+    put(&secrets, &account, &record(0, now));
+    let refresher = Refresher::new();
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let started_tx = Mutex::new(started_tx);
+    let refresh = |_: &TokenRecord| {
+        started_tx.lock().unwrap().send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms + 2));
+        Ok(record(1, now + 3600))
+    };
+    std::thread::scope(|s| {
+        let read = s.spawn(|| refresher.current(&account, &secrets, UnixTime(now), &refresh));
+        started_rx.recv().unwrap();
+        refresher.forget(&account, &secrets).unwrap();
+        let _ = read.join().unwrap();
+    });
+    let key = AccountKey::for_account(account.id()).unwrap();
+    assert_eq!(
+        secrets.read(&key).unwrap(),
+        None,
+        "the removed Account's entry came back"
+    );
+    // A read after the Remove finds no login.
+    assert!(refresher.current(&account, &secrets, UnixTime(now), &refresh).is_err());
+}

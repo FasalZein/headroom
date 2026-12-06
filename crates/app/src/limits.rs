@@ -2,11 +2,7 @@
 //! Reset label. Shared by the tray popup and the Dashboard.
 
 use chrono::{DateTime, TimeZone};
-use headroom_core::UnixTime;
-
-/// Default thresholds (docs/design.md: 80% warn, 95% critical).
-pub const WARN_AT: f64 = 80.0;
-pub const CRITICAL_AT: f64 = 95.0;
+use headroom_core::{AlertThresholds, UnixTime};
 
 /// The state a percent used puts a limit in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,10 +13,12 @@ pub enum Level {
 }
 
 impl Level {
-    pub fn of(percent_used: f64) -> Self {
-        if percent_used >= CRITICAL_AT {
+    /// The level at the user's thresholds (Settings → Alerts; docs/design.md: "warn and crit
+    /// replace it at the thresholds").
+    pub fn of(percent_used: f64, t: AlertThresholds) -> Self {
+        if percent_used >= f64::from(t.critical()) {
             Level::Critical
-        } else if percent_used >= WARN_AT {
+        } else if percent_used >= f64::from(t.warn()) {
             Level::Warn
         } else {
             Level::Normal
@@ -256,17 +254,21 @@ mod tests {
         }
     }
 
-    // Requirement (design Tokens, state thresholds): warn at >= 80, critical at >= 95.
+    // Requirement (design Tokens, state thresholds; review-ui P1): warn at >= the user's warn
+    // threshold, critical at >= their critical one, for any valid Settings → Alerts pair.
     #[hegel::test(test_cases = 500)]
     fn level_by_threshold(tc: TestCase) {
+        let warn = tc.draw(gs::integers::<i64>().min_value(1).max_value(99));
+        let critical = tc.draw(gs::integers::<i64>().min_value(warn + 1).max_value(100));
+        let t = AlertThresholds::new(warn, critical).expect("valid thresholds");
         let p = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
-        let want = if p >= 95.0 {
+        let want = if p >= critical as f64 {
             Level::Critical
-        } else if p >= 80.0 {
+        } else if p >= warn as f64 {
             Level::Warn
         } else {
             Level::Normal
         };
-        assert_eq!(Level::of(p), want);
+        assert_eq!(Level::of(p, t), want, "{p} at {warn}/{critical}");
     }
 }

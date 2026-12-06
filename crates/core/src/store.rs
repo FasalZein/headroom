@@ -288,6 +288,21 @@ pub enum Pinned {
     Chosen(PinnedProviders),
 }
 
+impl Pinned {
+    /// How many Providers the default pins.
+    pub const DEFAULT_COUNT: usize = 2;
+
+    /// The pinned Providers: the chosen ones, else the first 2 of `added`, which must be
+    /// [`Store::providers_in_added_order`] (not the drag order). The tray items and the Settings
+    /// chips both come from here, so they agree after a reorder.
+    pub fn resolve(&self, added: &[ProviderId]) -> Vec<ProviderId> {
+        match self {
+            Pinned::Chosen(p) => p.providers().to_vec(),
+            Pinned::FirstAdded => added.iter().copied().take(Self::DEFAULT_COUNT).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub refresh_interval: RefreshInterval,
@@ -804,10 +819,30 @@ impl Store {
     /// Stores a finished read: the Snapshot, each newly seen Account, one history sample per
     /// Usage Window of each Account read successfully, and prunes samples older than the
     /// retention setting (counted back from the Snapshot's time). One transaction.
+    ///
+    /// Only a sign-in creates a signed-in Account: a signed-in Account that is not stored (removed
+    /// while its read ran) is left out of everything here, so a Remove is never undone. Detected
+    /// and Proxy Hub Accounts are added when first seen.
     pub fn record_read(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
         let retention = self.settings()?.history_retention_days;
-        let json = serde_json::to_string(snapshot).map_err(|e| bad("last_snapshot.json", e))?;
         let tx = self.conn.unchecked_transaction().map_err(sql("begin record read"))?;
+        let mut kept = Vec::with_capacity(snapshot.accounts.len());
+        for a in &snapshot.accounts {
+            let stored = a.source != AccountSource::SignedIn
+                || tx
+                    .query_row("SELECT 1 FROM accounts WHERE id = ?1", [&a.id], |_| Ok(()))
+                    .optional()
+                    .map_err(sql("find account"))?
+                    .is_some();
+            if stored {
+                kept.push(a.clone());
+            }
+        }
+        let snapshot = &Snapshot {
+            taken_at: snapshot.taken_at,
+            accounts: kept,
+        };
+        let json = serde_json::to_string(snapshot).map_err(|e| bad("last_snapshot.json", e))?;
         tx.execute(
             "INSERT INTO last_snapshot (id, taken_at, json) VALUES (1, ?1, ?2)
              ON CONFLICT (id) DO UPDATE SET taken_at = ?1, json = ?2",

@@ -11,11 +11,10 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use headroom::calendar::{self, Mark};
 use headroom::hairline::{self, Ink, label, space, ty};
 use headroom::history::{self, Projection, Range};
-use headroom::limits::{self, Level, WARN_AT};
+use headroom::limits::{self, Level};
 use headroom::metrics::{self, StatusCounts};
 use headroom_core::renewal::CivilDate;
-use headroom_core::store::HistorySample;
-use headroom_core::{AccountStatus, ProviderId, Snapshot, UnixTime, UsageWindow};
+use headroom_core::{AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
 use rune::{Align, El, ScrollSpec, Tx, col, row};
 
 use crate::view::{AccountView, Header, Model, Notice};
@@ -59,7 +58,7 @@ pub struct Input<'a> {
     pub today: CivilDate,
     pub h24: bool,
     /// Usage history samples (state store), for the sparklines and the burn chart.
-    pub history: &'a [HistorySample],
+    pub history: &'a history::Index,
     /// The limit row whose drawer is open: Account id and Usage Window index.
     pub selected: Option<(&'a str, usize)>,
     /// The sparklines' range.
@@ -72,6 +71,8 @@ pub struct Actions {
     /// Opens the drawer for (Account id, Usage Window index), or closes it.
     pub select: fn(Option<(String, usize)>),
     pub set_range: fn(Range),
+    /// Opens Settings with the Add account sheet (the no-accounts state).
+    pub add_account: fn(),
 }
 
 /// One line of a rail list: name left, figure right.
@@ -132,7 +133,7 @@ pub fn rail_model(input: &Input) -> Option<Rail> {
                 RailRow {
                     name: format!("{acct} · {w}"),
                     figure: format!("{}%", r.percent.round()),
-                    level: Level::of(r.percent),
+                    level: Level::of(r.percent, input.model.thresholds),
                 }
             })
             .collect(),
@@ -193,7 +194,7 @@ pub fn summary(input: &Input, rail: Option<&Rail>) -> (String, String) {
             "Checking accounts…".into(),
             "This takes a few seconds the first time.".into(),
         ),
-        Header::NoAccounts => ("No accounts yet".into(), String::new()),
+        Header::NoAccounts => (crate::view::NO_ACCOUNTS.into(), String::new()),
         Header::Offline { since } => (
             "Offline".into(),
             match since {
@@ -210,9 +211,9 @@ pub fn summary(input: &Input, rail: Option<&Rail>) -> (String, String) {
                 .map(|a| a.limits.iter().filter(|l| l.percent.is_some()).count())
                 .sum();
             let title = if *over == 0 {
-                format!("All limits under {WARN_AT}%")
+                format!("All limits under {}%", m.thresholds.warn())
             } else {
-                format!("{over} of {total} limits over {WARN_AT}%")
+                format!("{over} of {total} limits over {}%", m.thresholds.warn())
             };
             let mut ctx = Vec::new();
             if let (Some(s), Some(top)) = (
@@ -351,20 +352,20 @@ fn lane_range(today: CivilDate) -> Option<(i64, i64)> {
     Some((at(d0)?, at(d0 + chrono::Duration::days(7))?))
 }
 
-fn samples<'a>(input: &'a Input, account: &'a str, window: &'a str) -> impl Iterator<Item = &'a HistorySample> + 'a {
+fn samples<'a>(input: &'a Input, account: &str, window: &str) -> &'a [history::Sample] {
     input
         .history
-        .iter()
-        .filter(move |s| s.account_id.as_str() == account && s.window_id == window)
+        .get(&(account.to_owned(), window.to_owned()))
+        .map_or(&[], Vec::as_slice)
 }
 
-fn sparkline(key: &str, peaks: &[Option<f64>], resets: &[usize], ink: &Ink) -> El {
+fn sparkline(key: &str, peaks: &[Option<f64>], resets: &[usize], t: AlertThresholds, ink: &Ink) -> El {
     let mut r = row().key(key.to_owned()).w(COL_HIST).h(16.0).gap(2.0).items_end();
     for (i, p) in peaks.iter().enumerate() {
         let (h, color) = match p {
             Some(p) => (
                 ((p / 100.0) * 16.0).clamp(1.0, 16.0) as f32,
-                match Level::of(*p) {
+                match Level::of(*p, t) {
                     Level::Normal => ink.muted,
                     l => ink.bar(l),
                 },
@@ -398,20 +399,19 @@ fn limit_el<S: 'static>(
 ) -> El {
     let key = &format!("dash-acct-{account}-w{i}");
     let series = window_of(input, account, i).map(|w| {
-        let s: Vec<history::Sample> = samples(input, account, &w.id)
-            .map(|s| (s.at.0, s.percent_used.value(), s.resets_at.map(|t| t.0)))
-            .collect();
+        let s = samples(input, account, &w.id);
         let now = input.now.0;
-        let (buckets, resets) = history::downsample(&s, now - input.range.secs(), now + 1, 7);
-        let peaks = match (input.range, day_starts(input.today)) {
-            // 7 days: one bar per local day (docs/design.md, daily peaks).
-            (Range::Week, Some(starts)) => history::daily_peaks(s.iter().map(|x| (x.0, x.1)), &starts).to_vec(),
-            _ => buckets,
-        };
-        (peaks, resets)
+        match (input.range, day_starts(input.today)) {
+            // 7 days: one bar per local day (docs/design.md, daily peaks), reset hairlines on the
+            // same days.
+            (Range::Week, Some(starts)) => history::downsample_at(s, &starts[..]),
+            _ => history::downsample(s, now - input.range.secs(), now + 1, 7),
+        }
     });
     let hist = match series {
-        Some((p, r)) if p.iter().any(Option::is_some) => sparkline(&format!("{key}-hist"), &p, &r, ink),
+        Some((p, r)) if p.iter().any(Option::is_some) => {
+            sparkline(&format!("{key}-hist"), &p, &r, input.model.thresholds, ink)
+        }
         _ => row().w(COL_HIST),
     };
     let selected = input.selected == Some((account, i));
@@ -667,12 +667,12 @@ fn table<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
                     .py(48.0)
                     .gap(4.0)
                     .items_center()
-                    .child(label("No accounts yet", ty::SUMMARY, ink.ink))
-                    .child(label(
-                        "Sign in to a Provider's tool, or add an account from the tray menu.",
-                        ty::BODY,
-                        ink.muted,
-                    )),
+                    .child(label(crate::view::NO_ACCOUNTS, ty::SUMMARY, ink.ink))
+                    .child(label(crate::view::NO_ACCOUNTS_SUB, ty::BODY, ink.muted))
+                    .child(row().pt(8.0).child(press::<S>(
+                        crate::view::add_account_button("dash-add-account", ink),
+                        actions.add_account,
+                    ))),
             )
         }
         _ => {}
@@ -755,7 +755,10 @@ pub fn calendar_marks(input: &Input, from: CivilDate, to: CivilDate) -> Vec<(Civ
         if let AccountStatus::Ok(r) = &a.status {
             for w in r.current_windows(input.now) {
                 if let Some(d) = w.resets_at.and_then(local_day) {
-                    out.push((d, Mark::Refill(Level::of(w.percent_used.value()))));
+                    out.push((
+                        d,
+                        Mark::Refill(Level::of(w.percent_used.value(), input.model.thresholds)),
+                    ));
                 }
             }
         }
@@ -955,8 +958,13 @@ fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
             AccountStatus::Ok(r) => r
                 .current_windows(input.now)
                 .filter_map(|w| {
-                    w.resets_at
-                        .map(|t| (w.label.clone(), t.0, Level::of(w.percent_used.value())))
+                    w.resets_at.map(|t| {
+                        (
+                            w.label.clone(),
+                            t.0,
+                            Level::of(w.percent_used.value(), input.model.thresholds),
+                        )
+                    })
                 })
                 .collect(),
             _ => Vec::new(),
@@ -1101,13 +1109,14 @@ fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &Ink) -> El {
     let start = reset.0 - dur as i64;
     let x = |t: i64| ((t - start) as f32 / dur as f32).clamp(0.0, 1.0) * CHART_W;
     let y = |p: f64| CHART_H - (p.clamp(0.0, 100.0) as f32 / 100.0) * CHART_H;
-    let level = Level::of(w.percent_used.value());
+    let t = input.model.thresholds;
+    let level = Level::of(w.percent_used.value(), t);
     let color = ink.bar(level);
     let mut c = row().key("dash-burn").w(CHART_W).h(CHART_H);
     for p in [0.0, 50.0, 100.0] {
         c = c.child(at(row().w(CHART_W).h(1.0).fill(ink.hair), 0.0, y(p)));
     }
-    for (k, p) in [limits::WARN_AT, limits::CRITICAL_AT].into_iter().enumerate() {
+    for (k, p) in [f64::from(t.warn()), f64::from(t.critical())].into_iter().enumerate() {
         let mut xs = 0.0;
         while xs < CHART_W {
             c = c.child(at(
@@ -1115,7 +1124,7 @@ fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &Ink) -> El {
                     .key(format!("dash-burn-th{k}-{xs}"))
                     .w(4.0)
                     .h(1.0)
-                    .fill(ink.bar(Level::of(p))),
+                    .fill(ink.bar(Level::of(p, t))),
                 xs,
                 y(p),
             ));
@@ -1131,8 +1140,9 @@ fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &Ink) -> El {
         ink.muted,
     ));
     let mut pts: Vec<(f32, f32)> = samples(input, account, &w.id)
-        .filter(|s| s.at.0 >= start && s.at.0 <= input.now.0)
-        .map(|s| (x(s.at.0), y(s.percent_used.value())))
+        .iter()
+        .filter(|s| s.0 >= start && s.0 <= input.now.0)
+        .map(|s| (x(s.0), y(s.1)))
         .collect();
     let now = (x(input.now.0), y(w.percent_used.value()));
     pts.push(now);

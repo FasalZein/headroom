@@ -6,6 +6,7 @@ use rune::tok::TextStyle;
 use rune::{Align, Color, El, col, row, text};
 
 use crate::limits::Level;
+use headroom_core::AlertThresholds;
 
 /// Colour roles (docs/design.md, Tokens). Components use roles, never raw values.
 #[derive(Clone, Copy, Debug)]
@@ -180,11 +181,13 @@ pub struct Limit {
     pub pace: Option<String>,
     /// Shown at 45% opacity (last values of a failed read).
     pub stale: bool,
+    /// The user's warn and critical thresholds (Settings → Alerts).
+    pub thresholds: AlertThresholds,
 }
 
 impl Limit {
     pub fn level(&self) -> Level {
-        self.percent.map_or(Level::Normal, Level::of)
+        self.percent.map_or(Level::Normal, |p| Level::of(p, self.thresholds))
     }
 
     /// "Weekly 41% used, 29% ahead, refills Thu 09:00".

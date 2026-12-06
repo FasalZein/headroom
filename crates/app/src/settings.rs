@@ -5,9 +5,9 @@
 
 use headroom::hairline::{self, Ink, space, ty};
 use headroom_core::{
-    AccountKey, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused,
-    Pinned, PinnedProviders, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, SecretStore,
-    Settings, Store, TrayMode, lead_days,
+    AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused, Pinned,
+    PinnedProviders, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings, Store, TrayMode,
+    lead_days,
 };
 use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text, text_input};
 
@@ -54,6 +54,8 @@ enum Editing {
 pub struct State {
     tab: Tab,
     rows: Vec<Row>,
+    /// Providers in the order their first Account was added (the default pinned set's order).
+    added: Vec<ProviderId>,
     settings: Settings,
     sheet: bool,
     editing: Option<Editing>,
@@ -108,7 +110,7 @@ pub fn sign_in_status(line: String) {
     }
 }
 
-fn open_with(tx: &mut Tx, tab: Tab, sheet: bool) {
+pub fn open_with(tx: &mut Tx, tab: Tab, sheet: bool) {
     if let Some(h) = lock(&WINDOW).as_ref() {
         h.update(move |s, tx| {
             s.tab = tab;
@@ -140,6 +142,7 @@ fn init(tab: Tab) -> State {
     let mut s = State {
         tab,
         rows: Vec::new(),
+        added: Vec::new(),
         settings: Settings::default(),
         sheet: false,
         editing: None,
@@ -175,6 +178,18 @@ fn reload(s: &mut State) {
         s.message = Some(e);
         Vec::new()
     });
+    // As the tray (main.rs tray_targets): a Provider whose Accounts are all hidden is not pinned.
+    let shown: Vec<ProviderId> = s
+        .rows
+        .iter()
+        .filter(|r| !r.record.hidden)
+        .map(|r| r.record.provider)
+        .collect();
+    s.added = store.providers_in_added_order().unwrap_or_else(|e| {
+        s.message = Some(e.to_string());
+        Vec::new()
+    });
+    s.added.retain(|p| shown.contains(p));
     s.login_item = format!("{:?}", rune::login_item_status());
 }
 
@@ -750,29 +765,38 @@ fn editor(s: &State, i: usize, ink: &Ink) -> El {
     }
 }
 
-/// Removes an in-app Account: its keychain entry first, then the stored Account.
+/// Removes an in-app (signed-in) Account: its keychain entry first, then the stored Account. Runs
+/// off the UI thread (a keychain prompt must not freeze the windows) and keeps the store lock only
+/// for the row delete. The delete goes through the token refresher, so a refresh in flight cannot
+/// write the entry back.
 fn remove(s: &mut State, id: &str) {
-    let id = headroom_core::AccountId::new(id.to_owned());
-    let deleted = AccountKey::for_account(&id).map_err(|e| e.to_string()).and_then(|key| {
-        headroom::keychain::system_store()
-            .delete(&key)
-            .map_err(|e| e.to_string())
+    let record = s.rows.iter().map(|r| &r.record).find(|r| r.id.as_str() == id);
+    let Some(account) = record.and_then(headroom_core::token_refresh::SignedInAccount::new) else {
+        s.message = Some(format!(
+            "{id} not removed: only Accounts signed in inside Headroom can be removed."
+        ));
+        return;
+    };
+    s.message = Some(format!("Removing {id}…"));
+    std::thread::spawn(move || {
+        let id = account.id().clone();
+        let deleted = headroom::signed_in::refresher().forget(&account, &headroom::keychain::system_store());
+        let message = match deleted {
+            Ok(()) => {
+                let removed = match lock(&ctx().store).as_ref() {
+                    Some(st) => st.remove_account(&id).map_err(|e| e.to_string()),
+                    None => Err("no state store".into()),
+                };
+                match removed {
+                    Ok(()) => format!("Removed {id}; its saved login was deleted from the keychain."),
+                    Err(e) => format!("{id}: the keychain entry was deleted, but the Account was not removed: {e}"),
+                }
+            }
+            Err(e) => format!("{id} not removed: the keychain entry could not be deleted: {e}"),
+        };
+        refresh(Some(message));
+        crate::settings_changed();
     });
-    match deleted {
-        Ok(()) => {
-            with_store(s, |st| {
-                st.remove_account(&id)
-                    .map(|()| Some(format!("Removed {id}; its saved login was deleted from the keychain.")))
-                    .map_err(|e| e.to_string())
-            });
-            crate::settings_changed();
-        }
-        Err(e) => {
-            s.message = Some(format!(
-                "{id} not removed: the keychain entry could not be deleted: {e}"
-            ))
-        }
-    }
 }
 
 // ---------------------------------------------------------------- Add account sheet
@@ -1155,18 +1179,7 @@ fn general_tab(s: &State, ink: &Ink) -> El {
 
 /// The pinned Providers now: the chosen ones, else the first 2 added (as the tray shows them).
 fn pinned_now(s: &State) -> Vec<ProviderId> {
-    match &s.settings.pinned {
-        Pinned::Chosen(p) => p.providers().to_vec(),
-        Pinned::FirstAdded => {
-            let mut out: Vec<ProviderId> = Vec::new();
-            for r in &s.rows {
-                if !out.contains(&r.record.provider) && out.len() < 2 {
-                    out.push(r.record.provider);
-                }
-            }
-            out
-        }
-    }
+    s.settings.pinned.resolve(&s.added)
 }
 
 /// "Pinned": a chip per Provider with an Account; pinned chips in `sel` with a `fill` edge.

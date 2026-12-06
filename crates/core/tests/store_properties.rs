@@ -417,3 +417,124 @@ fn civil_date_text_round_trip_and_validity(tc: TestCase) {
     let valid = NaiveDate::from_ymd_opt(y, m as u32, day as u32).is_some();
     assert_eq!(CivilDate::new(y, m, day).is_ok(), valid, "{y}-{m}-{day}");
 }
+
+// Requirement (review-ui P1 stale write; spec story 30): a read that finishes after its signed-in
+// Account was removed does not bring it back. record_read never adds a SignedIn Account that is
+// not stored (no row, no history, not in the stored Snapshot); Detected and Proxy Hub Accounts
+// are still added when first seen.
+#[hegel::test(test_cases = 100)]
+fn record_read_never_adds_a_signed_in_account(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+    let mut accounts = Vec::new();
+    let mut stored_signed_in = Vec::new();
+    for i in 0..n {
+        let source = tc.draw(gs::sampled_from(vec![
+            AccountSource::Detected,
+            AccountSource::SignedIn,
+            AccountSource::ProxyHub,
+        ]));
+        let id = format!("claude:a{i}");
+        if source == AccountSource::SignedIn && tc.draw(gs::booleans()) {
+            store
+                .add_account_if_new(&AccountRecord {
+                    id: AccountId::new(id.clone()),
+                    provider: ProviderId::Claude,
+                    source,
+                    label: id.clone(),
+                    hidden: false,
+                })
+                .expect("add");
+            stored_signed_in.push(id.clone());
+        }
+        accounts.push(AccountSnapshot {
+            id,
+            provider: ProviderId::Claude,
+            source,
+            label: format!("a{i}"),
+            status: AccountStatus::Ok(UsageReport {
+                reset_credits: None,
+                subscription: None,
+                balances: Vec::new(),
+                windows: vec![window(0, 10.0, None)],
+            }),
+        });
+    }
+    let snapshot = Snapshot {
+        taken_at: UnixTime(1_800_000_000),
+        accounts: accounts.clone(),
+    };
+    store.record_read(&snapshot).expect("record read");
+    let kept = |a: &AccountSnapshot| a.source != AccountSource::SignedIn || stored_signed_in.contains(&a.id);
+    let mut want: Vec<String> = accounts.iter().filter(|a| kept(a)).map(|a| a.id.clone()).collect();
+    want.sort();
+    let mut got: Vec<String> = store
+        .accounts()
+        .expect("accounts")
+        .into_iter()
+        .map(|a| a.id.as_str().to_owned())
+        .collect();
+    got.sort();
+    assert_eq!(got, want);
+    let mut hist: Vec<String> = store
+        .history()
+        .expect("history")
+        .into_iter()
+        .map(|s| s.account_id.as_str().to_owned())
+        .collect();
+    hist.sort();
+    assert_eq!(hist, want);
+    let last = store.last_snapshot().expect("last").expect("some");
+    assert!(
+        last.accounts.iter().all(kept),
+        "a removed Account is in the stored Snapshot"
+    );
+}
+
+// Requirement (review-ui P1 pinned chips; design Tray "pinned providers default: the first 2
+// added"): with default pinning, the pinned set is the first 2 Providers in the order their first
+// Account was added, whatever drag order the user gave the Accounts since.
+#[hegel::test(test_cases = 100)]
+fn default_pins_follow_add_order_not_drag_order(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let all = vec![
+        ProviderId::Claude,
+        ProviderId::Codex,
+        ProviderId::Copilot,
+        ProviderId::Cursor,
+        ProviderId::Grok,
+    ];
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+    let mut ids = Vec::new();
+    let mut want: Vec<ProviderId> = Vec::new();
+    for i in 0..n {
+        let p = tc.draw(gs::sampled_from(all.clone()));
+        let id = AccountId::new(format!("{}:a{i}", p.key()));
+        store
+            .add_account_if_new(&AccountRecord {
+                id: id.clone(),
+                provider: p,
+                source: AccountSource::Detected,
+                label: format!("a{i}"),
+                hidden: false,
+            })
+            .expect("add");
+        ids.push(id);
+        if !want.contains(&p) {
+            want.push(p);
+        }
+    }
+    want.truncate(2);
+    // Any drag order.
+    let mut order = ids.clone();
+    let k = order.len();
+    for i in (1..k).rev() {
+        let j = tc.draw(gs::integers::<usize>().min_value(0).max_value(i));
+        order.swap(i, j);
+    }
+    store.set_account_order(&order).expect("order");
+    let added = store.providers_in_added_order().expect("added");
+    assert_eq!(Pinned::FirstAdded.resolve(&added), want);
+}
