@@ -179,7 +179,7 @@ mod tests {
             Recurrence::Yearly => 12,
         };
         let mut want = Vec::new();
-        for k in 0..=(if step == 0 { 0 } else { 60 / step }) {
+        for k in 0..=60u32.checked_div(step).unwrap_or(0) {
             if let Some(d) = anchor.add_months(k * step)
                 && from <= d
                 && d <= to
