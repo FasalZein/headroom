@@ -1,7 +1,7 @@
 //! Headroom: a tray app showing each Account's Usage Windows.
 //!
-//! Tray items show the tightest Usage Window as text (Pinned providers or Tightest limit mode, from
-//! the state store's settings); clicking one opens a borderless popup under it (Linux, where
+//! One tray item shows the Pinned Accounts' percentages as text (the tightest limit when none is
+//! pinned); clicking it opens a borderless popup under it (Linux, where
 //! `Tray::rect()` is None: the top-right screen corner). The refresh scheduler (core
 //! `refresh`) reads every Account at launch, every refresh interval (Rune poll wake-ups), on popup
 //! open and on Refresh now; requests run off the UI thread.
@@ -26,8 +26,7 @@ use headroom::hairline;
 use headroom::keychain::{BUNDLE_ID, system_store};
 use headroom_core::refresh::{self, Built, Engine, Trigger};
 use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSource, Provider, ProviderId, SecretStore, Snapshot, Store, TrayMode,
-    UnixTime,
+    AccountId, AccountKey, AccountRecord, AccountSource, Provider, ProviderId, SecretStore, Snapshot, Store, UnixTime,
 };
 use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
@@ -73,6 +72,8 @@ struct Popup {
     reading: u32,
     /// Accounts the user hid (state store); left out of the popup and the tray text.
     hidden: Vec<AccountId>,
+    /// The Pinned Accounts in pin order (state store): the tray title's percentages.
+    pinned: Vec<AccountId>,
     /// The state of a running or finished in-app sign-in, shown at the top of the popup.
     sign_in: Option<String>,
     /// Accounts backing off after HTTP 429, with the time of their next read.
@@ -106,21 +107,13 @@ struct Popup {
     fonts_added: bool,
 }
 
-/// What the tray item shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrayTarget {
-    /// The tightest Usage Window across this Provider's shown Accounts.
-    Provider(ProviderId),
-    /// The tightest Usage Window across every shown Account.
-    Tightest,
-}
-
 /// Shared by the tray callbacks, the poll hook and the refresh threads; set once in main.
 struct Ctx {
     app: AppHandle<Popup>,
     store: Mutex<Option<Store>>,
     engine: Mutex<Engine>,
-    trays: Mutex<Vec<(TrayTarget, Tray)>>,
+    /// The one tray item (None until built, or when the platform has no tray).
+    tray: Mutex<Option<Tray>>,
     /// The generation of the last published Snapshot: an older round never replaces it.
     published: Mutex<u64>,
     /// The notification rules' memory of the last readings (core `notify`).
@@ -130,7 +123,16 @@ struct Ctx {
 static CTX: OnceLock<Ctx> = OnceLock::new();
 
 /// What the state store held at launch, for `AppSpec::init` (a plain fn).
-static AT_LAUNCH: OnceLock<(Option<Snapshot>, Vec<AccountId>, Duration)> = OnceLock::new();
+static AT_LAUNCH: OnceLock<Launch> = OnceLock::new();
+
+/// The stored state the popup starts from.
+#[derive(Clone)]
+struct Launch {
+    last: Option<Snapshot>,
+    hidden: Vec<AccountId>,
+    pinned: Vec<AccountId>,
+    interval: Duration,
+}
 
 fn ctx() -> &'static Ctx {
     CTX.get()
@@ -142,10 +144,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn init() -> Popup {
-    let (snapshot, hidden, interval) = AT_LAUNCH
-        .get()
-        .cloned()
-        .unwrap_or_else(|| (None, Vec::new(), Duration::from_secs(300)));
+    let Launch {
+        last: snapshot,
+        hidden,
+        pinned,
+        interval,
+    } = AT_LAUNCH.get().cloned().unwrap_or_else(|| Launch {
+        last: None,
+        hidden: Vec::new(),
+        pinned: Vec::new(),
+        interval: Duration::from_secs(300),
+    });
     let mut last_ok = Vec::new();
     if let Some(s) = &snapshot {
         view::remember_ok(&mut last_ok, s);
@@ -155,6 +164,7 @@ fn init() -> Popup {
         snapshot,
         reading: 0,
         hidden,
+        pinned,
         sign_in: None,
         retry_at: Vec::new(),
         next_due: None,
@@ -188,7 +198,7 @@ fn poll(s: &mut Popup, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
     if s.title_due.is_some_and(|at| now >= at) {
         let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
-        s.title_due = shown.as_ref().and_then(set_tray_titles);
+        s.title_due = shown.as_ref().and_then(|shown| set_tray_titles(shown, &s.pinned));
     }
     if let Some(at) = s.title_due {
         tx.wake_after(at.saturating_duration_since(now));
@@ -235,6 +245,14 @@ fn hidden_ids(store: &Store) -> Vec<AccountId> {
             Vec::new()
         }
     }
+}
+
+/// The Pinned Accounts in pin order, or none when the store cannot say.
+fn pinned_ids(store: &Store) -> Vec<AccountId> {
+    store.pinned_accounts().unwrap_or_else(|e| {
+        eprintln!("headroom: {e}");
+        Vec::new()
+    })
 }
 
 fn now() -> UnixTime {
@@ -314,17 +332,18 @@ fn main() {
     if let Some(s) = &store {
         load_view_settings(s);
     }
-    let targets = tray_targets(&settings, store.as_ref());
+    let pinned = store.as_ref().map(pinned_ids).unwrap_or_default();
     let interval = Duration::from_secs(u64::from(settings.refresh_interval.secs()));
-    eprintln!(
-        "headroom: refresh every {}s, tray mode {:?}, items {targets:?}",
-        interval.as_secs(),
-        settings.tray_mode
-    );
+    eprintln!("headroom: refresh every {}s, pinned {pinned:?}", interval.as_secs());
     let engine = Engine::new(last.as_ref());
     let notifier = notices::notifier_at_launch(store.as_ref());
     AT_LAUNCH
-        .set((last, hidden, interval))
+        .set(Launch {
+            last,
+            hidden,
+            pinned,
+            interval,
+        })
         .unwrap_or_else(|_| unreachable!("AT_LAUNCH is set once, in main"));
     let scale = rune::primary_display_scale().unwrap_or(1.0);
     let options = if cfg!(target_os = "macos") {
@@ -367,7 +386,7 @@ fn main() {
             app: app.handle(),
             store: Mutex::new(store),
             engine: Mutex::new(engine),
-            trays: Mutex::new(Vec::new()),
+            tray: Mutex::new(None),
             published: Mutex::new(0),
             notifier: Mutex::new(notifier),
         })
@@ -384,12 +403,11 @@ fn main() {
     SCALE
         .set(scale)
         .unwrap_or_else(|_| unreachable!("SCALE is set once, in main"));
-    build_trays(targets, ui_thread::UiThread::at_launch());
+    build_tray(ui_thread::UiThread::at_launch());
     notices::install(move |id| {
         let c = ctx();
         c.app.update(move |s, _| s.focus = Some(id));
-        let rect = lock(&c.trays).first().and_then(|(_, t)| t.rect());
-        open_popup(&c.app, rect, scale, None);
+        open_popup(&c.app, tray_rect(), scale, None);
     });
     // Test builds: open the Dashboard at launch (dark-mode e2e runs, where the opaque test popup
     // never fades in).
@@ -400,10 +418,10 @@ fn main() {
     // The first poll reads at launch, so the Usage Feed exists before the popup first opens.
     app.handle().wake();
     app.run();
-    lock(&ctx().trays).clear();
+    *lock(&ctx().tray) = None;
 }
 
-/// After the Settings window saved a change: applies the refresh interval and the tray mode at
+/// After the Settings window saved a change: applies the refresh interval and the Pinned Accounts at
 /// once (no restart) and publishes again, so hidden Accounts, labels, thresholds and Renewal
 /// Dates reach the popup, the tray text, notifications and the Usage Feed.
 fn settings_changed() {
@@ -413,12 +431,20 @@ fn settings_changed() {
         Some(Err(e)) => return eprintln!("headroom: {e}"),
         None => return,
     };
-    if let Some(store) = lock(&c.store).as_ref() {
-        load_view_settings(store);
-    }
+    let pinned = match lock(&c.store).as_ref() {
+        Some(store) => {
+            load_view_settings(store);
+            pinned_ids(store)
+        }
+        None => Vec::new(),
+    };
     let interval = Duration::from_secs(u64::from(settings.refresh_interval.secs()));
     // The update also redraws the popup and the Dashboard in the new appearance and order.
     c.app.update(move |s, tx| {
+        // A pin or unpin shows in the tray title at once, before the round's reads finish.
+        s.pinned = pinned;
+        let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
+        s.title_due = shown.as_ref().and_then(|shown| set_tray_titles(shown, &s.pinned));
         if s.interval != interval {
             eprintln!("headroom: refresh every {}s", interval.as_secs());
             s.interval = interval;
@@ -426,8 +452,6 @@ fn settings_changed() {
             tx.wake_after(interval);
         }
     });
-    // Tray::new needs the UI thread; settings changes can come from a worker (Proxy Hub connect).
-    ui_thread::update(&c.app, |_, _, ui| sync_trays(ui));
     start_round(Trigger::RefreshNow);
 }
 
@@ -435,8 +459,6 @@ fn settings_changed() {
 mod tests {
     use super::*;
 
-    // Requirement (docs/design.md, Tray: "No accounts: one meter item, empty"): with no Account
-    // stored, the default Pinned providers mode shows one item, not two stand-in Providers.
     // Requirement (#19, Linux popup): after the popup opens, a blur closes it only when a focus came
     // before it; a blur while it was never focused (X11 map without focus) keeps it open.
     #[hegel::test(test_cases = 300)]
@@ -456,61 +478,5 @@ mod tests {
                 break;
             }
         }
-    }
-
-    #[test]
-    fn no_accounts_one_tray_item() {
-        assert_eq!(
-            tray_targets(&headroom_core::Settings::default(), None),
-            vec![TrayTarget::Tightest]
-        );
-    }
-
-    // Requirement (#6 report, docs/design.md Tray): in the default Pinned providers mode the items
-    // follow the stored Accounts: the first 2 Providers added, leaving out a Provider whose Accounts
-    // are all hidden (a hidden Account leaves the tray).
-    #[test]
-    fn first_added_tray_items_follow_added_and_hidden_accounts() {
-        let dir = std::env::temp_dir().join(format!("headroom-tray-targets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(&dir.join("state.sqlite3")).unwrap();
-        let settings = headroom_core::Settings::default();
-        let add = |id: &str, provider| {
-            store
-                .add_account_if_new(&AccountRecord {
-                    id: AccountId::new(id),
-                    provider,
-                    source: AccountSource::Detected,
-                    label: id.into(),
-                    hidden: false,
-                })
-                .unwrap()
-        };
-        add("claude:a", ProviderId::Claude);
-        assert_eq!(
-            tray_targets(&settings, Some(&store)),
-            vec![TrayTarget::Provider(ProviderId::Claude)]
-        );
-        add("codex:b", ProviderId::Codex);
-        add("grok:c", ProviderId::Grok);
-        assert_eq!(
-            tray_targets(&settings, Some(&store)),
-            vec![
-                TrayTarget::Provider(ProviderId::Claude),
-                TrayTarget::Provider(ProviderId::Codex)
-            ]
-        );
-        store.set_hidden(&AccountId::new("claude:a"), true).unwrap();
-        assert_eq!(
-            tray_targets(&settings, Some(&store)),
-            vec![
-                TrayTarget::Provider(ProviderId::Codex),
-                TrayTarget::Provider(ProviderId::Grok)
-            ]
-        );
-        // Windows refuses to delete a database file that is still open (os error 32).
-        drop(store);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

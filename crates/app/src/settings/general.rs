@@ -1,4 +1,4 @@
-//! Settings → General: refresh interval, launch at login, appearance, menu bar mode and pinned providers.
+//! Settings → General: refresh interval, launch at login, Pinned Accounts (menu bar) and appearance.
 
 use super::*;
 use headroom::login_item;
@@ -50,22 +50,6 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             }),
             ink,
         ))
-        .child(setting_row(
-            "tray-mode",
-            "Menu bar",
-            Some("Applies at once."),
-            segmented(
-                "tray",
-                &[
-                    (TrayMode::TightestLimit, "Tightest limit"),
-                    (TrayMode::PinnedProviders, "Pinned providers"),
-                ],
-                s.settings.tray_mode,
-                ink,
-                |s, v| save_settings(s, |st| st.tray_mode = v),
-            ),
-            ink,
-        ))
         .child(pinned_row(s, ink))
         .child(setting_row(
             "appearance",
@@ -86,25 +70,24 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
         ))
 }
 
-/// The pinned Providers now: the chosen ones, else the first 2 added (as the tray shows them).
-pub(super) fn pinned_now(s: &State) -> Vec<ProviderId> {
-    s.settings.pinned.resolve(&s.added)
-}
-
-/// "Pinned": a chip per Provider with an Account; pinned chips in `sel` with a `fill` edge.
+/// "Menu bar": a chip per shown Account, pinned ones first in pin order, in `sel` with a `fill`
+/// edge. The menu bar shows the Pinned Accounts' percentages; with none pinned, the tightest limit.
 pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
-    let pinned = pinned_now(s);
-    let mut providers: Vec<ProviderId> = Vec::new();
-    for p in pinned.iter().copied().chain(s.rows.iter().map(|r| r.record.provider)) {
-        if !providers.contains(&p) {
-            providers.push(p);
-        }
-    }
-    let mut chips = row().gap(6.0).wrap();
-    for p in providers {
-        let on = pinned.contains(&p);
+    let shown = s.rows.iter().filter(|r| !r.record.hidden);
+    // At most 400 wide, so the chips wrap onto more lines instead of running past the window.
+    let mut chips = row().gap(6.0).wrap().max_w(400.0).justify_end();
+    let pinned_first = s
+        .pinned
+        .iter()
+        .filter_map(|id| s.rows.iter().find(|r| &r.record.id == id))
+        .chain(shown.filter(|r| !s.pinned.contains(&r.record.id)));
+    for r in pinned_first {
+        let on = s.pinned.contains(&r.record.id);
+        let id = r.record.id.clone();
+        // The monogram names the Provider; the chip text is the Account label.
+        let name = r.record.label.clone();
         let chip = row()
-            .key(format!("pin-{}", p.key()))
+            .key(format!("pin-{id}"))
             .h(26.0)
             .px(10.0)
             .gap(6.0)
@@ -113,28 +96,30 @@ pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
             .fill(if on { ink.sel } else { ink.btn })
             .role("checkbox")
             .checked(on)
-            .label(p.name())
-            .child(hairline::monogram(p.name(), ink))
-            .child(hairline::label(p.name(), ty::SMALL, ink.ink))
-            .on_press(move |s: &mut State| toggle_pin(s, p));
+            .label(format!("{} · {name}", r.record.provider.name()))
+            .child(hairline::monogram(r.record.provider.name(), ink))
+            .child(hairline::label(&name, ty::SMALL, ink.ink))
+            .on_press(move |s: &mut State| toggle_pin(s, &id));
         chips = chips.child(if on { chip.border(1.0, ink.fill) } else { chip });
     }
-    let on = s.settings.tray_mode == TrayMode::PinnedProviders;
-    let r = setting_row("pinned", "Pinned", Some("Up to 3, shown in the menu bar."), chips, ink);
-    if on { r } else { r.opacity(hairline::STALE) }
+    setting_row(
+        "pinned",
+        "Menu bar",
+        Some("Pinned accounts show their % (up to 3). None: the tightest."),
+        chips,
+        ink,
+    )
 }
 
-pub(super) fn toggle_pin(s: &mut State, p: ProviderId) {
-    let now = pinned_now(s);
-    let current = match PinnedProviders::new(now) {
-        Some(c) => c.toggle(p),
-        None => PinnedProviders::new(vec![p]).ok_or(PinRefused::LastOne),
-    };
-    match current {
-        Ok(next) => save_settings(s, |st| st.pinned = Pinned::Chosen(next)),
-        Err(PinRefused::Full) => s.message = Some("Unpin one first.".into()),
-        Err(PinRefused::LastOne) => s.message = Some("Keep at least one Provider pinned.".into()),
-    }
+/// A tap on an Account chip: pins it after the pinned ones or unpins it; a 4th is refused.
+pub(super) fn toggle_pin(s: &mut State, id: &AccountId) {
+    let on = !s.pinned.contains(id);
+    with_store(s, |store| match store.set_pinned(id, on) {
+        Ok(Ok(())) => Ok(None),
+        Ok(Err(PinRefused::Full)) => Ok(Some("Unpin one first.".into())),
+        Err(e) => Err(e.to_string()),
+    });
+    crate::settings_changed();
 }
 
 /// A 34 × 20 switch.

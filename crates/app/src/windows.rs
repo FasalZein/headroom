@@ -24,6 +24,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         add_account: open_add_account,
         credit: CREDIT,
         escape: reset_spend::escape,
+        pin: pin_account,
     };
     view::popup::<Popup>(
         &model,
@@ -106,6 +107,25 @@ pub(super) fn open_dashboard() {
 }
 
 /// The popup's model for the shown Snapshot; the Dashboard draws the same one.
+/// Pins or unpins an Account from the popup's account header menu, then redraws the tray title.
+/// A 4th pin is refused with a line at the top of the popup.
+pub(super) fn pin_account(id: &str, on: bool) {
+    let result = lock(&ctx().store)
+        .as_ref()
+        .map(|store| store.set_pinned(&AccountId::new(id), on));
+    match result {
+        Some(Ok(Ok(()))) => settings_changed(),
+        Some(Ok(Err(headroom_core::PinRefused::Full))) => ctx().app.update(|s, _| {
+            s.sign_in = Some(format!(
+                "Unpin one first: {} accounts are pinned.",
+                headroom_core::MAX_PINNED
+            ))
+        }),
+        Some(Err(e)) => eprintln!("headroom: pin {id}: {e}"),
+        None => eprintln!("headroom: pin {id}: no state store"),
+    }
+}
+
 pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
@@ -120,7 +140,7 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
             order.push(p);
         }
     }
-    view::model(&view::Input {
+    let mut model = view::model(&view::Input {
         snapshot: shown,
         last_ok: &s.last_ok,
         retry_at: &retry_at,
@@ -134,7 +154,11 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
         thresholds: *lock(&THRESHOLDS),
-    })
+    });
+    for a in model.sections.iter_mut().flat_map(|sec| sec.accounts.iter_mut()) {
+        a.pinned = s.pinned.iter().any(|p| p.as_str() == a.id);
+    }
+    model
 }
 
 /// The user's Account order (Settings drag; state store), read at launch and after each change.

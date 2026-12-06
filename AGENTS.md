@@ -121,7 +121,7 @@ ubuntu-latest for every push and pull request.
   - `main.rs`: wiring only: `Popup` state, `Ctx`/`ctx()`, `init`, `poll`, `main`, `PopupFocus`, `settings_changed`.
     `add_account.rs`: tray/popup sign-in flows (`sign_in`, Claude, Codex, Cursor, Copilot, Devin), `sign_in_api_key`,
     `sign_in_line`. `round.rs`: Provider clients (`codex()`, `claude()`, …), `start_round`, `publish`, feed write,
-    `spend_hooks`. `tray.rs`: `tray_targets`, `build_trays`, `sync_trays`, tray titles and icon. `windows.rs`: popup and
+    `spend_hooks`. `tray.rs`: `build_tray` (one item), `tray_title`, the icon (macOS: blank; Windows: `percent_pixels` digits). `windows.rs`: popup and
     Dashboard view fns, `model_of`, view settings (`load_view_settings`, `in_user_order`, `appearance`), `open_popup`,
     `open_dashboard`, `open_settings`, `open_add_account`.
   - `settings.rs` (State, open/refresh, tabs, shared controls) + `settings/accounts.rs` (list, row, editors, reorder),
@@ -132,15 +132,18 @@ ubuntu-latest for every push and pull request.
     (popup elements), `view/credit.rs` (`credit_el`, popup + Dashboard drawer), `view/shared.rs` (what popup and
     Dashboard share: `press`/`press_id`/`close_after`, `button_primary`, `add_account_button`, the first-fetch,
     no-accounts, no-windows and all-under copy).
-- App wiring (crates/app/src/main.rs; `publish` in round.rs, trays in tray.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
+- App wiring (crates/app/src/main.rs; `publish` in round.rs, trays in tray.rs): one `Ctx` static (app handle, store, engine, tray). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
-  read). Tray items come from settings (`tray_mode`, `pinned`); `settings_changed()` rebuilds them and applies the refresh
-  interval at once when the Settings window saves (no restart); `publish` runs `sync_trays` too (on the UI thread:
-  `Tray::new` needs it), so an Account added, removed or hidden changes the Pinned providers items without a
-  restart (Pinned::FirstAdded skips a Provider whose Accounts are all hidden). After each publish the tray titles
+  read). One tray item, built once at launch; its title is the Pinned Accounts' percentages (`accounts.pin`,
+  migration 9, `Store::pinned_accounts` / `set_pinned`, max `MAX_PINNED` = 3), else the tightest across shown
+  Accounts (`tray::tray_title`, Hegel property). `Popup.pinned` is loaded at launch and in `publish`;
+  `settings_changed()` reloads it and redraws the title at once (Settings chips, popup header menu
+  `windows::pin_account`) and applies the refresh interval (no restart). After each publish the tray title
   are redrawn again 1 s after the next Window Reset (`refresh::next_reset_after`, `Popup.title_due`, a poll wake),
   as the tightest window changes then with no new read. `scripts/e2e-tray-items-macos.sh <out-dir>` checks both
-  (log lines `tray items …` / `tray <target> title …`; menu-bar screenshots can catch another run's item). With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
+  (log lines `tray item shown` / `tray title …`; menu-bar screenshots can catch another run's item, or miss ours
+  behind the notch). `scripts/e2e-tray-pins-macos.sh <out-dir>`: Codex + OpenRouter, nothing pinned → tightest;
+  pins stored, relaunch → "<OpenRouter %>  55%", Settings General screenshot.
 - Notifications: core `notify` (one fn per rule; `Notifier::observe` → `Alert`s with a `LedgerKey`; `notify_each`
   marks each in the store's notification ledger and posts it before marking the next), app `notices.rs` (rune-notify
   post after every published read; a click opens the popup with that Account first). At launch the Notifier is rebuilt
@@ -173,8 +176,8 @@ ubuntu-latest for every push and pull request.
   Since 2026-12-06 (second pass): schema 6 (migration 6) adds `settings.appearance` (system|light|dark; `appearance()` in windows.rs
   applies it to popup, Dashboard and Settings; test builds' HEADROOM_APPEARANCE still overrides it) and
   `accounts.position` (drag order; `Store::accounts` returns position order, unordered ones last by id; the popup
-  and Dashboard sort through `in_user_order`). Pinned chips use `PinnedProviders::toggle` (Full → "Unpin one
-  first", LastOne refused). The Renewal Date editor is rune-headless's DatePicker (workspace dep `rune-headless`,
+  and Dashboard sort through `in_user_order`). Pinned Account chips (General) call `Store::set_pinned` (Full → "Unpin one
+  first"). The Renewal Date editor is rune-headless's DatePicker (workspace dep `rune-headless`,
   same rev) styled with Hairline tokens, plus the typed field. Sign-in progress lines go through add_account.rs
   `sign_in_line` to the popup and the sheet (device codes show in both). API-key sign-in uses core
   `sign_in_with_api_key_then`: read and keychain write without the store lock. Refresh choices 1, 2, 5, 15, 30 min.
@@ -200,13 +203,10 @@ ubuntu-latest for every push and pull request.
   label from each read. `publish` holds the store lock once from `record_read` through the notifications.
   `remove_account` also deletes the Account's notification ledger rows and keeps its `pending_spend` row (a
   request that may have reached the Provider; a sign-in again retries under the stored key, no double spend).
-  Tray items and Settings pin chips share `Store::shown_providers_in_added_order`.
-- Tray items on the main thread (`crates/app/src/ui_thread.rs`): `build_trays` and `sync_trays` take a
+- The tray item on the main thread (`crates/app/src/ui_thread.rs`): `build_tray` takes a
   `UiThread`, which only `ui_thread::update` (inside `AppHandle::update`) and `UiThread::at_launch` (main thread
-  before `App::run`, asserted) make; it is not `Send`. Calling `sync_trays` from a worker (Remove's keychain thread,
+  before `App::run`, asserted) make; it is not `Send`. Building a tray from a worker (Remove's keychain thread,
   Proxy Hub Connect) logged "tray unavailable: macOS tray must be created on the main thread" and lost the item.
-  `scripts/e2e-tray-rebuild-macos.sh <out-dir>`: Add an API key, Remove it, Tightest limit, an Alerts save; checks
-  the `tray items` log lines and that no "tray unavailable" line appears.
 - `scripts/e2e-drawer-credit-macos.sh <out-dir>`: the Dashboard drawer's "Use reset credit" (the popup's panel,
   `view::credit_el` + `view::CreditActions`, same `reset_spend` worker and stored pending spend) against the fake
   Codex server: confirm panel, Escape cancels the panel, Escape again closes the drawer with the focus ring on the
@@ -457,8 +457,8 @@ ubuntu-latest for every push and pull request.
   Live checks: `--example opencode_live`, `--example device_sign_in -- <amp|muse|opencode>` (stores nothing).
 - `scripts/e2e-opencode-macos.sh <out-dir>`: OpenCode Detected Account in the running app, fake server
   (`HEADROOM_OPENCODE_BASE_URL`) and live against the owner's auth.json (linked into an empty HOME, read only).
-- Settings schema 3 adds `tray_mode` (`pinned_providers` | `tightest_limit`) and `pinned_providers` (NULL: the first 2
-  Providers added, from `Store::providers_in_added_order`, i.e. accounts rowid order; else a JSON list of Provider keys).
+- Settings schema 3 added `tray_mode` and `pinned_providers`; since schema 9 (Pinned Accounts, `accounts.pin`) nothing
+  reads or writes them (the columns stay: never edit a released migration).
 - Backoff is `min(max(Retry-After, 5 min × 2^(n−1)), 60 min)`: a Retry-After over 60 minutes is cut to 60 (spec's cap).
   Refresh now retries a broken login but not an Account backing off.
 - Rune at the pinned rev, several live `Tray`s: each `Tray::new` creates its own `NSStatusItem` (tray/macos.rs,

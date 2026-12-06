@@ -247,6 +247,7 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         reset_credits: report.and_then(|r| r.reset_credits).filter(|n| *n > 0),
         can_spend: matches!(a.provider, ProviderId::Claude | ProviderId::Codex),
         spend: None,
+        pinned: false,
     }
 }
 

@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::{Datelike, Months, NaiveDate};
 use headroom_core::{
     AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, Appearance, CivilDate, HistorySample,
-    Percent, Pinned, PinnedProviders, PopupCorner, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate,
-    RenewalSchedule, Settings, Snapshot, Store, TrayMode, UnixTime, UsageReport, UsageWindow,
+    Percent, PopupCorner, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule,
+    Settings, Snapshot, Store, UnixTime, UsageReport, UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -107,15 +107,6 @@ fn accounts_settings_and_renewals_survive_reopen(tc: TestCase) {
         launch_at_login: tc.draw(gs::booleans()),
         linux_popup_corner: tc.draw(gs::sampled_from(PopupCorner::ALL.to_vec())),
         history_retention_days: tc.draw(gs::integers::<u16>()),
-        tray_mode: tc.draw(gs::sampled_from(vec![
-            TrayMode::PinnedProviders,
-            TrayMode::TightestLimit,
-        ])),
-        pinned: if tc.draw(gs::booleans()) {
-            Pinned::FirstAdded
-        } else {
-            Pinned::Chosen(PinnedProviders::new(vec![ProviderId::Codex]).expect("one Provider"))
-        },
         appearance: tc.draw(gs::sampled_from(Appearance::ALL.to_vec())),
     };
     let renewals: Vec<RenewalDate> = accounts
@@ -541,91 +532,6 @@ fn record_read_never_adds_a_signed_in_account(tc: TestCase) {
         last.accounts.iter().all(kept),
         "a removed Account is in the stored Snapshot"
     );
-}
-
-// Requirement (review-ui P1 pinned chips; design Tray "pinned providers default: the first 2
-// added"): with default pinning, the pinned set is the first 2 Providers in the order their first
-// Account was added, whatever drag order the user gave the Accounts since.
-#[hegel::test(test_cases = 100)]
-fn default_pins_follow_add_order_not_drag_order(tc: TestCase) {
-    let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
-    let all = vec![
-        ProviderId::Claude,
-        ProviderId::Codex,
-        ProviderId::Copilot,
-        ProviderId::Cursor,
-        ProviderId::Grok,
-    ];
-    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
-    let mut ids = Vec::new();
-    let mut want: Vec<ProviderId> = Vec::new();
-    for i in 0..n {
-        let p = tc.draw(gs::sampled_from(all.clone()));
-        let id = AccountId::new(format!("{}:a{i}", p.key()));
-        store
-            .add_account_if_new(&AccountRecord {
-                id: id.clone(),
-                provider: p,
-                source: AccountSource::Detected,
-                label: format!("a{i}"),
-                hidden: false,
-            })
-            .expect("add");
-        ids.push(id);
-        if !want.contains(&p) {
-            want.push(p);
-        }
-    }
-    want.truncate(2);
-    // Any drag order.
-    let mut order = ids.clone();
-    let k = order.len();
-    for i in (1..k).rev() {
-        let j = tc.draw(gs::integers::<usize>().min_value(0).max_value(i));
-        order.swap(i, j);
-    }
-    store.set_account_order(&order).expect("order");
-    let added = store.providers_in_added_order().expect("added");
-    assert_eq!(Pinned::FirstAdded.resolve(&added), want);
-}
-
-// Requirement (review-ui-closure P2, one rule for the tray and the Settings chips): the shown
-// Providers are the Providers in the order their first Account was added, without those whose
-// Accounts are all hidden. Oracle: the add sequence and the drawn hidden flags.
-#[hegel::test(test_cases = 100)]
-fn shown_providers_drop_all_hidden_providers_in_add_order(tc: TestCase) {
-    let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
-    let all = vec![
-        ProviderId::Claude,
-        ProviderId::Codex,
-        ProviderId::Copilot,
-        ProviderId::Cursor,
-    ];
-    let n = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-    let mut added: Vec<(ProviderId, bool)> = Vec::new();
-    for i in 0..n {
-        let p = tc.draw(gs::sampled_from(all.clone()));
-        let hidden = tc.draw(gs::booleans());
-        store
-            .add_account_if_new(&AccountRecord {
-                id: AccountId::new(format!("{}:a{i}", p.key())),
-                provider: p,
-                source: AccountSource::Detected,
-                label: format!("a{i}"),
-                hidden,
-            })
-            .expect("add");
-        added.push((p, hidden));
-    }
-    let mut want: Vec<ProviderId> = Vec::new();
-    for (p, _) in &added {
-        if !want.contains(p) && added.iter().any(|(q, h)| q == p && !h) {
-            want.push(*p);
-        }
-    }
-    assert_eq!(store.shown_providers_in_added_order().expect("shown"), want);
 }
 
 fn read_of(id: &str, source: AccountSource, label: &str) -> AccountSnapshot {

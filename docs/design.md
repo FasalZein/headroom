@@ -17,8 +17,8 @@ Mockups: [`docs/design/mockups.html`](design/mockups.html). Open it in a browser
 - Primitive / numerals face -> JetBrains Mono for %, times and dates; Inter for text (round 2, 2026-12-06)
 - Copy / pace in lists -> "29% ahead" / "11% under" / "On pace" (round 2, 2026-12-06)
 - Component / tray icon -> T1 Meter where one icon stands for everything (round 3, 2026-12-06)
-- Screen / menu bar -> M2 Pinned providers: one tray item per pinned provider, logo + the tightest % across its accounts, up to 3; "Tightest limit" (one meter item) is the other mode (round 4, 2026-12-06)
-- Screen / menu bar default -> the first 2 providers the user adds are pinned (round 4, 2026-12-06)
+- Screen / menu bar -> one tray item, no icon, text only: the % of each Pinned Account in pin order ("67%  28%"), up to 3; with none pinned, the tightest % across shown accounts (owner, 2026-12-06; replaces round 4's one item per pinned provider)
+- Screen / menu bar default -> nothing pinned, so the tray shows the tightest % (owner, 2026-12-06)
 - States / popup states and copy -> approved as in the mockup (round 3, 2026-12-06)
 - Primitives / tokens, type, spacing, radii, component states -> approved as in the primitives sheet (round 3, 2026-12-06)
 - Component / app icon finish -> obsidian glass: near-black squircle, lit rim, light from below (owner references, icon session 2026-12-06)
@@ -129,9 +129,8 @@ Motion shows feedback and state only.
 
 ### Tray (menu bar)
 
-- **Pinned providers (default).** One Rune `Tray` per pinned provider (Rune supports several live tray icons). Icon: the provider logo as a 16 pt macOS template image. Title (`Tray::set_title`): the tightest % across that provider's accounts, e.g. "91%" for Claude when Work is at 91% and Personal at 62%. Up to 3 pinned. The first 2 providers added are pinned automatically. Clicking any item opens the same popup under that item (`Tray::rect`) and holds its highlight (`set_highlighted`).
-- **Tightest limit.** One item: the meter icon (rounded rect, fill height = tightest %) and the % as title.
-- **Windows** (no tray title): one icon per pinned provider with the % drawn into the 16 px icon in white on its state colour (neutral #4b5563, warn #b45309, critical #c81e1e); in Tightest mode the meter fills in the state colour. Tooltip: "Claude · Work · Session 91%".
+- **One item, text only.** One Rune `Tray` with no visible icon on macOS (Rune needs an image: a 1 pt transparent one). Title (`Tray::set_title`): the tightest % of each Pinned Account in pin order, two spaces apart, e.g. "67%  28%"; a Pinned Account that is hidden or removed drops out; with no Pinned Account shown, the tightest % across all shown accounts; "–" for no fresh reading. Up to 3 Accounts are pinned (Settings → General chips, or the popup account header's secondary-click menu "Pin to menu bar" / "Unpin from menu bar"); none by default. Clicking the item opens the popup under it (`Tray::rect`).
+- **Windows** (no tray title): the first % (pinned or tightest) drawn into a 32 px icon in white 3 × 5 pixel digits on the neutral state colour #4b5563 (warn and critical colours not yet applied).
 - **Linux**: as macOS where the host shows titles; `Tray::rect` is `None`, so the popup opens at the screen corner nearest the tray (ADR 0001).
 - No accounts: one meter item, empty, no title. First fetch and offline: the title is "–".
 - Tray menu (secondary click; Rune menus are flat): Open Dashboard · Settings… · Refresh now · separator · Quit Headroom.
@@ -186,7 +185,7 @@ Motion shows feedback and state only.
 
 **Alerts.** Steppers for "Warn at" (default 80%) and "Critical at" (default 95%), 5-point steps, warn < critical enforced; a 6 tall scale under them shows the bands. Switches: "Notify when a limit crosses a threshold", "Notify when a limit refills", "Notify when a login expires". Select: "Remind me before a renewal" (Off, 1, 3, 7 days before; default 3); a reminder also comes on the day. Each notification is sent once per event.
 
-**General.** "Refresh every" (1, 2, 5, 15, 30 minutes; default 5) · "Launch at login" switch (default on) · "Appearance" System / Light / Dark · "Menu bar" Tightest limit / Pinned providers · "Pinned" provider chips (up to 3; a 4th tap is refused with "Unpin one first").
+**General.** "Refresh every" (1, 2, 5, 15, 30 minutes; default 5) · "Launch at login" switch (default on) · "Appearance" System / Light / Dark · "Menu bar" Account chips (pinned first, in pin order; up to 3; a 4th tap is refused with "Unpin one first"; none pinned: the tightest limit).
 
 **Add account sheet.** 480 wide sheet: "Found on this Mac" (detected logins, each "Add", or "Added" when already present; sub-line "read only, Headroom never refreshes it"), "Sign in" (3-column provider grid; Grok Build listed as "Grok Build (formerly Cursor)" in its tooltip), "Proxy Hub" (URL field prefilled with http://127.0.0.1:8317, loopback addresses only in v1, and a management key field; Connect; the key goes to the keychain). Sign in uses each provider's flow: browser OAuth (the sheet waits), device code (the sheet shows the code and a link), or an API key field. Done closes it.
 
@@ -230,10 +229,10 @@ Concept **Tide**: the icon body is the tank. Lit Azure liquid fills it to 65%; t
 
 ## Open for the build
 
-- **Spec alignment.** docs/spec.md stories 2–3 describe one tray text (the tightest window across all Accounts); the owner chose Pinned providers as the default in round 4, with Tightest limit as the other mode. The spec should take that change. The mockups use Gemini as example data; v1 drops Gemini (docs/spec.md), so in v1 it is absent, and nothing in the layout depends on it.
+- **Spec alignment.** docs/spec.md stories 2–3 describe the Pinned Accounts text and the tightest fallback (owner, 2026-12-06). The mockups use Gemini as example data; v1 drops Gemini (docs/spec.md), so in v1 it is absent, and nothing in the layout depends on it.
 
 - Rune facts here were read at anomalyco/rune `1dbdfec` (dev, 2026-12-06); the app pins `a4221e7e` (AGENTS.md). Re-check per-element vibrancy, several live `Tray`s, `DatePicker` and font registration at the pinned rev before relying on them.
-- Rune draws tray titles only on macOS and Linux; the Windows numbered icons need Headroom to rasterise digits into a 16 × 16 RGBA `TrayIcon` (verify Rune can render text to pixels, else ship a pre-drawn 0–100 digit atlas).
+- Rune draws tray titles only on macOS and Linux; Headroom rasterises the Windows digits itself (tray.rs `percent_pixels`, a 3 × 5 pixel font into a 32 × 32 RGBA `TrayIcon`).
 - Whether a tray-only Rune app receives light/dark changes before any window opens is unverified (the researcher found the change arrives as a window event); verify on first build, else re-read `system_dark()` on popup open.
 - The Linux popup corner fallback (ADR 0001) needs a choice of corner per desktop.
 - Provider data shapes are read from undocumented endpoints and change often; the row component must take any label, any window length and an optional value ("1,128 of 1,500"), and hide the pace tick when the provider gives no window length (Gemini quota buckets).

@@ -24,6 +24,10 @@ _Avoid_: Quota, rate limit, bucket
 The moment a **Usage Window** fills back up. The **Provider** reports it.
 _Avoid_: Refresh, rollover
 
+**Pinned Account**:
+An **Account** the user chose to show in the tray item's text (up to 3, in the order pinned). With none pinned, the tray shows the tightest **Usage Window** across all shown **Accounts**.
+_Avoid_: Favourite, starred account, pinned provider
+
 **Reset Credit**:
 A credit that a **Provider** gives an **Account**, banked or paid for, which can be spent to force an early **Window Reset**.
 _Avoid_: Boost, top-up, refill

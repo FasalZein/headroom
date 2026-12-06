@@ -204,6 +204,7 @@ pub(super) fn publish(built: Built) {
     *published = built.generation;
     let mut snapshot = built.snapshot;
     let mut hidden = Vec::new();
+    let mut pinned = Vec::new();
     let mut renewals = Vec::new();
     let mut schedules = Vec::new();
     let mut stored = headroom_feed::Stored::default();
@@ -231,6 +232,7 @@ pub(super) fn publish(built: Built) {
             }
         };
         hidden = hidden_ids(store);
+        pinned = pinned_ids(store);
         notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
         renewals = stored.renewals.clone();
         schedules = store
@@ -280,11 +282,9 @@ pub(super) fn publish(built: Built) {
         (at(&|id| engine.retry_at(id)), at(&|id| engine.login_broken_since(id)))
     };
     let shown = view::without_hidden(&snapshot, &hidden);
-    ui_thread::update(&c.app, move |s, tx, ui| {
-        // An Account added, removed or hidden can change the Pinned providers items: rebuild
-        // them here (Tray::new needs the UI thread), then draw their titles.
-        sync_trays(ui);
-        s.title_due = set_tray_titles(&shown);
+    ui_thread::update(&c.app, move |s, tx, _| {
+        s.title_due = set_tray_titles(&shown, &pinned);
+        s.pinned = pinned;
         if let Some(at) = s.title_due {
             tx.wake_after(at.saturating_duration_since(Instant::now()));
         }

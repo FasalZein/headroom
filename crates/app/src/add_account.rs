@@ -220,11 +220,7 @@ pub(super) fn add_codex_account() {
 /// goes to the keychain and the Account to the state store. An expired code adds nothing.
 pub(super) fn sign_in_copilot() {
     let app = ctx().app.clone();
-    let set_tray_title = |title: &str| {
-        if let Some((_, t)) = lock(&ctx().trays).first() {
-            t.set_title(title);
-        }
-    };
+    let set_tray_title = show_in_tray;
     app.update(|s, _| s.sign_in = crate::sign_in_line("GitHub Copilot: starting sign-in…"));
     app.open();
     std::thread::spawn(move || {

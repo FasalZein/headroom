@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 
 use headroom_core::{
-    AccountId, DetectedAccount, DetectionError, HttpRequest, HttpResponse, HttpTransport, Percent, Pinned, Provider,
-    ProviderError, ProviderId, RecordedTransport, Secret, SignInMethod, Snapshot, Store, StoreError, TrayMode,
-    UnixTime, UsageReport, UsageWindow,
+    AccountId, DetectedAccount, DetectionError, HttpRequest, HttpResponse, HttpTransport, Percent, Provider,
+    ProviderError, ProviderId, RecordedTransport, Secret, SignInMethod, Snapshot, Store, StoreError, UnixTime,
+    UsageReport, UsageWindow,
 };
 use rusqlite::Connection;
 
@@ -48,10 +48,9 @@ fn older_schema_is_migrated_forward_keeping_rows() {
         settings.history_retention_days, 90,
         "the column added by schema 2 defaults to 90 days"
     );
-    assert_eq!(
-        (settings.tray_mode, settings.pinned),
-        (TrayMode::PinnedProviders, Pinned::FirstAdded),
-        "schema 3 defaults: Pinned providers mode, the first 2 Providers added"
+    assert!(
+        store.pinned_accounts().expect("pins").is_empty(),
+        "schema 9 default: no Pinned Account"
     );
     assert!(store.history().expect("history table exists").is_empty());
     let _ = std::fs::remove_dir_all(&dir);

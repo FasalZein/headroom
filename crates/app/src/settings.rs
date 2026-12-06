@@ -1,13 +1,12 @@
 //! The Settings window (docs/design.md, Settings window; tickets #22 and #23): Accounts (list,
 //! hide/show, rename, remove, Renewal Date, Add account sheet with Found on this Mac, Sign in and
 //! Proxy Hub), Alerts (thresholds, renewal lead days) and General (refresh interval, launch at
-//! login, menu bar mode). Every change saves at once to the state store; there is no Save button.
+//! login, Pinned Accounts). Every change saves at once to the state store; there is no Save button.
 
 use headroom::hairline::{self, Ink, space, ty};
 use headroom_core::{
-    AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused, Pinned,
-    PinnedProviders, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings, Store, TrayMode,
-    lead_days,
+    AccountId, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused,
+    Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings, Store, lead_days,
 };
 use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text, text_input};
 
@@ -63,8 +62,8 @@ enum Editing {
 pub struct State {
     tab: Tab,
     rows: Vec<Row>,
-    /// Providers in the order their first Account was added (the default pinned set's order).
-    added: Vec<ProviderId>,
+    /// The Pinned Accounts in pin order (the tray title's order).
+    pinned: Vec<AccountId>,
     settings: Settings,
     sheet: bool,
     editing: Option<Editing>,
@@ -152,7 +151,7 @@ fn init(tab: Tab) -> State {
     let mut s = State {
         tab,
         rows: Vec::new(),
-        added: Vec::new(),
+        pinned: Vec::new(),
         settings: Settings::default(),
         sheet: false,
         editing: None,
@@ -188,8 +187,7 @@ fn reload(s: &mut State) {
         s.message = Some(e);
         Vec::new()
     });
-    // The same rule as the tray items (tray.rs tray_targets).
-    s.added = store.shown_providers_in_added_order().unwrap_or_else(|e| {
+    s.pinned = store.pinned_accounts().unwrap_or_else(|e| {
         s.message = Some(e.to_string());
         Vec::new()
     });

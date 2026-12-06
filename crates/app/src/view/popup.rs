@@ -116,6 +116,7 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                 .single_line(),
         );
     }
+    let (id, pinned, pin) = (a.id.clone(), a.pinned, actions.pin);
     let mut c = col().key(format!("acct-{k}")).w_full().gap(0.0).child(
         row()
             .key(format!("acct-{k}-head"))
@@ -124,11 +125,35 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
             .items_center()
             .gap(space::ITEM)
             .child(name)
+            .children(pinned.then(|| {
+                label("Pinned", ty::SMALL, ink.muted)
+                    .key(format!("acct-{k}-pinned"))
+                    .single_line()
+            }))
             .children(a.renews.clone().map(|r| {
                 label(r, ty::SMALL, ink.muted)
                     .key(format!("acct-{k}-renews"))
                     .single_line()
-            })),
+            }))
+            // Secondary click: "Pin to menu bar" / "Unpin from menu bar". Where Rune has no native
+            // menu (Linux) the click toggles the pin directly.
+            .on_secondary_press(move |_: &mut S, at, tx| {
+                if !rune::popup_menu_supported() {
+                    return pin(&id, !pinned);
+                }
+                let title = if pinned {
+                    "Unpin from menu bar"
+                } else {
+                    "Pin to menu bar"
+                };
+                let menu = rune::PopupMenu::new().item(rune::PopupItem::new("pin", title));
+                let id = id.clone();
+                tx.popup_menu(menu, at, move |_: &mut S, picked, _| {
+                    if picked == Some("pin") {
+                        pin(&id, !pinned);
+                    }
+                });
+            }),
     );
     if let Some(n) = &a.notice {
         c = c.child(notice_el::<S>(&format!("acct-{k}-notice"), n, ink, actions));

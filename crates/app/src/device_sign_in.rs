@@ -42,11 +42,7 @@ pub(crate) const ITEMS: [(&str, ProviderId); 3] = [
 pub(crate) fn sign_in(provider: ProviderId) {
     let app = ctx().app.clone();
     let name = provider.name();
-    let set_tray_title = |title: &str| {
-        if let Some((_, t)) = lock(&ctx().trays).first() {
-            t.set_title(title);
-        }
-    };
+    let set_tray_title = crate::show_in_tray;
     app.update(move |s, _| s.sign_in = crate::sign_in_line(format!("{name}: starting sign-in…")));
     app.open();
     std::thread::spawn(move || {

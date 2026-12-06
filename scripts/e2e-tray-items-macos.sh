@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Tray items and titles without a restart (#6 report): a first run with an empty store shows one
-# Tightest item; after the first read stores the Codex Account, the default Pinned providers mode
-# rebuilds the items to one Codex item at once. The fake server's session window (90 %) resets
+# Tray title without a restart (#6 report): a first run with an empty store shows one item; with
+# nothing pinned its title is the tightest limit after the first read. The fake server's session window (90 %) resets
 # 25 s after the read and the weekly one is 30 %: with a 5-minute interval no second read comes,
 # yet the title must go from 90% to 30% when the Window Reset passes.
 # Usage: scripts/e2e-tray-items-macos.sh <out-dir>
@@ -43,15 +42,14 @@ shot() { # <name>: the menu bar band where this run's items sit
   x=${pos%%,*}
   screencapture -x -R "$((x > 300 ? x - 300 : 0)),0,600,30" "$out/$1.png" && echo "e2e: screenshot $out/$1.png"
 }
-for _ in $(seq 1 40); do grep -q 'tray Provider(Codex) title 90%' "$tmp/app.log" && break; sleep 0.5; done
-grep -q 'tray item Tightest shown' "$tmp/app.log" || fail "no Tightest item at first launch"
-grep -q 'tray items \[Provider(Codex)\]' "$tmp/app.log" || fail "items not rebuilt to the pinned Codex item"
-grep -q 'tray Provider(Codex) title 90%' "$tmp/app.log" || fail "Codex item title is not 90%"
-echo "e2e: ok first launch: Tightest item, rebuilt to Provider(Codex) after the first read, title 90%"
+for _ in $(seq 1 40); do grep -q 'tray title 90%' "$tmp/app.log" && break; sleep 0.5; done
+grep -q 'tray item shown' "$tmp/app.log" || fail "no tray item at first launch"
+grep -q 'tray title 90%' "$tmp/app.log" || fail "Codex item title is not 90%"
+echo "e2e: ok first launch: one item, nothing pinned, title 90% (the tightest) after the first read"
 shot tray-pinned-90
 reads=$(grep -c 'wham/usage' "$tmp/srv/requests.log" || true)
-for _ in $(seq 1 60); do grep -q 'tray Provider(Codex) title 30%' "$tmp/app.log" && break; sleep 0.5; done
-grep -q 'tray Provider(Codex) title 30%' "$tmp/app.log" || fail "title did not follow the Window Reset"
+for _ in $(seq 1 60); do grep -q 'tray title 30%' "$tmp/app.log" && break; sleep 0.5; done
+grep -q 'tray title 30%' "$tmp/app.log" || fail "title did not follow the Window Reset"
 [ "$(grep -c 'wham/usage' "$tmp/srv/requests.log")" = "$reads" ] || fail "a read came in; the title change must not need one"
 echo "e2e: ok the title went 90% -> 30% at the Window Reset with no new read ($reads read(s))"
 shot tray-pinned-after-reset

@@ -88,6 +88,9 @@ const MIGRATIONS: &[&str] = &[
     // 8: whether the user renamed the Account. 0: a Detected or Proxy Hub Account's label follows
     // its Provider's read. Rows from before this version count as not renamed.
     "ALTER TABLE accounts ADD COLUMN label_set INTEGER NOT NULL DEFAULT 0;",
+    // 9: the Account's place among the Pinned Accounts the tray title shows (lowest first).
+    // NULL: not pinned. The tray_mode and pinned_providers columns of schema 3 are no longer read.
+    "ALTER TABLE accounts ADD COLUMN pin INTEGER;",
 ];
 
 /// The schema version this build writes.
@@ -181,30 +184,6 @@ impl PopupCorner {
     }
 }
 
-/// What the tray shows (docs/design.md, Tray).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayMode {
-    /// One tray item per pinned Provider with the tightest percent across its Accounts (default).
-    PinnedProviders,
-    /// One tray item with the tightest percent across every shown Account.
-    TightestLimit,
-}
-
-impl TrayMode {
-    pub fn key(self) -> &'static str {
-        match self {
-            TrayMode::PinnedProviders => "pinned_providers",
-            TrayMode::TightestLimit => "tightest_limit",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        [TrayMode::PinnedProviders, TrayMode::TightestLimit]
-            .into_iter()
-            .find(|m| m.key() == key)
-    }
-}
-
 /// Light or dark windows (docs/design.md, General: Appearance).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appearance {
@@ -239,72 +218,15 @@ impl Appearance {
     }
 }
 
-/// Why a pinned-provider tap was refused.
+/// Why a pin was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinRefused {
-    /// A 4th Provider: "Unpin one first".
+    /// A 4th Pinned Account: "Unpin one first".
     Full,
-    /// Unpinning the only pinned Provider would leave the tray with none.
-    LastOne,
 }
 
-/// The Providers pinned to the tray: 1 to 3, no repeats.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PinnedProviders(Vec<ProviderId>);
-
-impl PinnedProviders {
-    pub const MAX: usize = 3;
-
-    /// None for an empty list, more than 3 Providers or a repeat.
-    pub fn new(providers: Vec<ProviderId>) -> Option<Self> {
-        let distinct = providers.iter().enumerate().all(|(i, p)| !providers[..i].contains(p));
-        (!providers.is_empty() && providers.len() <= Self::MAX && distinct).then_some(Self(providers))
-    }
-
-    pub fn providers(&self) -> &[ProviderId] {
-        &self.0
-    }
-
-    /// A tap on a Provider chip: unpins a pinned one, pins another at the end. A 4th is refused
-    /// (Full), and so is unpinning the last one (LastOne).
-    pub fn toggle(&self, p: ProviderId) -> Result<Self, PinRefused> {
-        let mut next = self.0.clone();
-        if let Some(i) = next.iter().position(|q| *q == p) {
-            next.remove(i);
-            if next.is_empty() {
-                return Err(PinRefused::LastOne);
-            }
-        } else if next.len() >= Self::MAX {
-            return Err(PinRefused::Full);
-        } else {
-            next.push(p);
-        }
-        Ok(Self(next))
-    }
-}
-
-/// Which Providers the tray pins.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pinned {
-    /// Not chosen yet: the first 2 Providers added (default).
-    FirstAdded,
-    Chosen(PinnedProviders),
-}
-
-impl Pinned {
-    /// How many Providers the default pins.
-    pub const DEFAULT_COUNT: usize = 2;
-
-    /// The pinned Providers: the chosen ones, else the first 2 of `added`, which must be
-    /// [`Store::providers_in_added_order`] (not the drag order). The tray items and the Settings
-    /// chips both come from here, so they agree after a reorder.
-    pub fn resolve(&self, added: &[ProviderId]) -> Vec<ProviderId> {
-        match self {
-            Pinned::Chosen(p) => p.providers().to_vec(),
-            Pinned::FirstAdded => added.iter().copied().take(Self::DEFAULT_COUNT).collect(),
-        }
-    }
-}
+/// At most this many Accounts are pinned to the tray title.
+pub const MAX_PINNED: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -317,8 +239,6 @@ pub struct Settings {
     pub linux_popup_corner: PopupCorner,
     /// Days usage history samples are kept (default 90).
     pub history_retention_days: u16,
-    pub tray_mode: TrayMode,
-    pub pinned: Pinned,
     pub appearance: Appearance,
 }
 
@@ -332,8 +252,6 @@ impl Default for Settings {
             launch_at_login: false,
             linux_popup_corner: PopupCorner::TopRight,
             history_retention_days: 90,
-            tray_mode: TrayMode::PinnedProviders,
-            pinned: Pinned::FirstAdded,
             appearance: Appearance::System,
         }
     }
@@ -496,28 +414,58 @@ impl Store {
         tx.commit().map_err(sql("commit remove account"))
     }
 
-    /// The Providers of the stored Accounts, each once, in the order their first Account was added
-    /// (the default pinned Providers are the first 2).
-    pub fn providers_in_added_order(&self) -> Result<Vec<ProviderId>, StoreError> {
-        self.providers("SELECT provider FROM accounts GROUP BY provider ORDER BY MIN(rowid)")
-    }
-
-    /// [`Store::providers_in_added_order`] without the Providers whose Accounts are all hidden:
-    /// the Providers the tray items and the Settings pin chips offer (one rule for both).
-    pub fn shown_providers_in_added_order(&self) -> Result<Vec<ProviderId>, StoreError> {
-        self.providers("SELECT provider FROM accounts GROUP BY provider HAVING MAX(hidden = 0) ORDER BY MIN(rowid)")
-    }
-
-    fn providers(&self, query: &'static str) -> Result<Vec<ProviderId>, StoreError> {
-        let mut stmt = self.conn.prepare(query).map_err(sql("list providers"))?;
-        let keys = stmt
+    /// The Pinned Accounts in pin order (the order they were pinned): the tray title shows their
+    /// percentages in this order (docs/design.md, Tray).
+    pub fn pinned_accounts(&self) -> Result<Vec<AccountId>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM accounts WHERE pin IS NOT NULL ORDER BY pin")
+            .map_err(sql("list pinned accounts"))?;
+        let ids = stmt
             .query_map([], |r| r.get::<_, String>(0))
-            .map_err(sql("list providers"))?
+            .map_err(sql("list pinned accounts"))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(sql("list providers"))?;
-        keys.iter()
-            .map(|k| ProviderId::from_key(k).ok_or_else(|| bad("accounts.provider", k)))
-            .collect()
+            .map_err(sql("list pinned accounts"))?;
+        Ok(ids.into_iter().map(AccountId::new).collect())
+    }
+
+    /// Pins the Account after the pinned ones, or unpins it. Pinning one already pinned or
+    /// unpinning one not pinned changes nothing. A pin beyond [`MAX_PINNED`] is refused.
+    pub fn set_pinned(&self, id: &AccountId, on: bool) -> Result<Result<(), PinRefused>, StoreError> {
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin pin"))?;
+        let current: Option<Option<i64>> = tx
+            .query_row("SELECT pin FROM accounts WHERE id = ?1", [id.as_str()], |r| r.get(0))
+            .optional()
+            .map_err(sql("read pin"))?;
+        let Some(current) = current else {
+            return Err(bad("accounts.id", format!("no Account {id}")));
+        };
+        match (on, current) {
+            (true, Some(_)) | (false, None) => return Ok(Ok(())),
+            (true, None) => {
+                let (count, last): (i64, Option<i64>) = tx
+                    .query_row(
+                        "SELECT COUNT(*), MAX(pin) FROM accounts WHERE pin IS NOT NULL",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(sql("count pins"))?;
+                if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_PINNED {
+                    return Ok(Err(PinRefused::Full));
+                }
+                tx.execute(
+                    "UPDATE accounts SET pin = ?2 WHERE id = ?1",
+                    params![id.as_str(), last.unwrap_or(0) + 1],
+                )
+                .map_err(sql("pin account"))?;
+            }
+            (false, Some(_)) => {
+                tx.execute("UPDATE accounts SET pin = NULL WHERE id = ?1", [id.as_str()])
+                    .map_err(sql("unpin account"))?;
+            }
+        }
+        tx.commit().map_err(sql("commit pin"))?;
+        Ok(Ok(()))
     }
 
     /// Stores the user's Account order: `ids[i]` gets position i; Accounts not listed keep theirs.
@@ -701,7 +649,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                        linux_popup_corner, history_retention_days, tray_mode, pinned_providers, appearance
+                        linux_popup_corner, history_retention_days, appearance
                  FROM settings WHERE id = 1",
                 [],
                 |r| {
@@ -713,14 +661,12 @@ impl Store {
                         r.get::<_, String>(4)?,
                         r.get::<_, u16>(5)?,
                         r.get::<_, String>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        r.get::<_, String>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(sql("read settings"))?;
-        let Some((interval, thresholds, lead, login, corner, retention, mode, pinned, appearance)) = row else {
+        let Some((interval, thresholds, lead, login, corner, retention, appearance)) = row else {
             return Ok(Settings::default());
         };
         Ok(Settings {
@@ -732,42 +678,20 @@ impl Store {
             linux_popup_corner: PopupCorner::from_key(&corner)
                 .ok_or_else(|| bad("settings.linux_popup_corner", &corner))?,
             history_retention_days: retention,
-            tray_mode: TrayMode::from_key(&mode).ok_or_else(|| bad("settings.tray_mode", &mode))?,
             appearance: Appearance::from_key(&appearance).ok_or_else(|| bad("settings.appearance", &appearance))?,
-            pinned: match pinned {
-                None => Pinned::FirstAdded,
-                Some(keys) => {
-                    let list: Vec<String> =
-                        serde_json::from_str(&keys).map_err(|_| bad("settings.pinned_providers", &keys))?;
-                    let ids = list
-                        .iter()
-                        .map(|k| ProviderId::from_key(k))
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or_else(|| bad("settings.pinned_providers", &keys))?;
-                    Pinned::Chosen(PinnedProviders::new(ids).ok_or_else(|| bad("settings.pinned_providers", &keys))?)
-                }
-            },
         })
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<(), StoreError> {
         let thresholds = serde_json::to_string(&s.thresholds).map_err(|e| bad("settings.thresholds", e))?;
-        let pinned = match &s.pinned {
-            Pinned::FirstAdded => None,
-            Pinned::Chosen(p) => Some(
-                serde_json::to_string(&p.providers().iter().map(|id| id.key()).collect::<Vec<_>>())
-                    .map_err(|e| bad("settings.pinned_providers", e))?,
-            ),
-        };
         self.conn
             .execute(
                 "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                                       linux_popup_corner, history_retention_days, tray_mode, pinned_providers,
-                                       appearance)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                       linux_popup_corner, history_retention_days, appearance)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
                    renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
-                   history_retention_days = ?6, tray_mode = ?7, pinned_providers = ?8, appearance = ?9",
+                   history_retention_days = ?6, appearance = ?7",
                 params![
                     s.refresh_interval.secs(),
                     thresholds,
@@ -775,8 +699,6 @@ impl Store {
                     s.launch_at_login,
                     s.linux_popup_corner.key(),
                     s.history_retention_days,
-                    s.tray_mode.key(),
-                    pinned,
                     s.appearance.key()
                 ],
             )

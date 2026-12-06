@@ -96,6 +96,8 @@ pub struct AccountView {
     pub can_spend: bool,
     /// The inline confirm panel or the last spend's result (reset_spend::decorate).
     pub spend: Option<SpendView>,
+    /// A Pinned Account: its percent shows in the menu bar (set from the store after `model`).
+    pub pinned: bool,
 }
 
 /// The Reset Credit panel of one Account (docs/design.md, Reset credit).
@@ -159,6 +161,8 @@ pub struct Actions {
     pub credit: CreditActions,
     /// Escape: cancels an open Reset Credit panel; false when none is open (the popup closes).
     pub escape: fn(&[String]) -> bool,
+    /// Pins (true) or unpins an Account to the menu bar (account header context menu).
+    pub pin: fn(&str, bool),
 }
 
 /// The Reset Credit panel's actions (popup and the Dashboard drawer): Use credit, Cancel (and OK),

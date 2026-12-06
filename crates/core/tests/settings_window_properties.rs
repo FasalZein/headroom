@@ -1,55 +1,82 @@
-//! Property tests (Hegel) for what the Settings window stores (tickets #22, #23): the pinned
-//! Provider chips (at most 3, a 4th refused with "Unpin one first", never none) and the Account
-//! order a drag sets, which survives a reopen.
+//! Property tests (Hegel) for what the Settings window stores (tickets #22, #23): the Pinned
+//! Accounts (at most 3, a 4th refused with "Unpin one first", pin order) and the Account order a
+//! drag sets, which survives a reopen.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use headroom_core::{AccountId, AccountRecord, AccountSource, PinRefused, PinnedProviders, ProviderId, Store};
+use headroom_core::{AccountId, AccountRecord, AccountSource, PinRefused, ProviderId, Store};
 use hegel::TestCase;
 use hegel::generators as gs;
 
-const ALL: [ProviderId; 6] = [
-    ProviderId::Codex,
-    ProviderId::Claude,
-    ProviderId::Cursor,
-    ProviderId::Copilot,
-    ProviderId::Grok,
-    ProviderId::Devin,
-];
-
-// Requirement (design General: Pinned chips): up to 3; a 4th tap is refused; a pinned chip's tap
-// unpins it; the tray never ends up with no pinned Provider.
-#[hegel::test(test_cases = 500)]
-fn pin_taps_keep_one_to_three_distinct(tc: TestCase) {
-    let taps = tc.draw(gs::vecs(gs::sampled_from(ALL.to_vec())).max_size(20));
-    let mut pinned = PinnedProviders::new(vec![ProviderId::Codex]).expect("one");
-    // Model: a pin appends, an unpin removes and keeps the others' order (the tray item order).
-    let mut model = vec![ProviderId::Codex];
-    for p in taps {
-        let before = pinned.providers().to_vec();
-        match pinned.toggle(p) {
-            Ok(next) => {
-                let now = next.providers();
-                if before.contains(&p) {
-                    assert!(!now.contains(&p), "{p:?} still pinned after its tap");
-                    assert_eq!(now.len(), before.len() - 1);
-                } else {
-                    assert_eq!(now.last(), Some(&p));
-                    assert_eq!(now.len(), before.len() + 1);
-                }
-                assert!((1..=3).contains(&now.len()), "{now:?}");
-                if before.contains(&p) {
-                    model.retain(|q| *q != p);
-                } else {
-                    model.push(p);
-                }
-                assert_eq!(now, model.as_slice());
-                pinned = next;
-            }
-            Err(PinRefused::Full) => assert!(before.len() == 3 && !before.contains(&p), "{before:?} {p:?}"),
-            Err(PinRefused::LastOne) => assert_eq!(before, vec![p]),
-        }
+// Requirement (owner 2026-12-06, docs/design.md Tray): Pinned Accounts are pinned and unpinned
+// one by one, at most 3; a 4th pin is refused ("Unpin one first"); the pin order is the order
+// they were pinned; none pinned is allowed; a removed Account leaves the pins; pins survive a
+// reopen. Oracle: a list model of the taps.
+#[hegel::test(test_cases = 300)]
+fn pins_keep_at_most_three_in_pin_order(tc: TestCase) {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "headroom-pins-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("state.sqlite3");
+    let store = Store::open(&path).expect("open");
+    let ids: Vec<AccountId> = (0..5).map(|i| AccountId::new(format!("codex:a{i}"))).collect();
+    for id in &ids {
+        store
+            .save_account(&AccountRecord {
+                id: id.clone(),
+                provider: ProviderId::Codex,
+                source: AccountSource::SignedIn,
+                label: id.to_string(),
+                hidden: false,
+            })
+            .expect("save");
     }
+    let mut live = ids.clone();
+    let mut model: Vec<AccountId> = Vec::new();
+    let steps = tc.draw(
+        gs::vecs(gs::tuples3(
+            gs::integers::<usize>().max_value(4),
+            gs::booleans(),
+            gs::integers::<u8>().max_value(9),
+        ))
+        .max_size(20),
+    );
+    for (i, on, remove) in steps {
+        let id = ids[i].clone();
+        if !live.contains(&id) {
+            continue;
+        }
+        if remove == 0 {
+            store.remove_account(&id).expect("remove");
+            live.retain(|x| *x != id);
+            model.retain(|x| *x != id);
+        } else {
+            let got = store.set_pinned(&id, on).expect("pin");
+            match (on, model.contains(&id)) {
+                (true, false) if model.len() >= headroom_core::MAX_PINNED => {
+                    assert_eq!(got, Err(PinRefused::Full), "{model:?} + {id}")
+                }
+                (true, false) => {
+                    assert_eq!(got, Ok(()));
+                    model.push(id);
+                }
+                (false, true) => {
+                    assert_eq!(got, Ok(()));
+                    model.retain(|x| *x != id);
+                }
+                _ => assert_eq!(got, Ok(())),
+            }
+        }
+        assert_eq!(store.pinned_accounts().expect("pins"), model);
+    }
+    drop(store);
+    let reopened = Store::open(&path).expect("reopen").pinned_accounts().expect("pins");
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(reopened, model);
 }
 
 // Requirement (#22, design Account row): the order a drag sets is the stored order and survives a
