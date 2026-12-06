@@ -72,6 +72,23 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             ),
             ink,
         ))
+        .child(setting_row(
+            "time-format",
+            "Time format",
+            Some("Auto follows the system."),
+            segmented(
+                "time-format",
+                &[
+                    (TimeFormat::Auto, "Auto"),
+                    (TimeFormat::H12, "12-hour"),
+                    (TimeFormat::H24, "24-hour"),
+                ],
+                s.settings.time_format,
+                ink,
+                |s, v| save_settings(s, |st| st.time_format = v),
+            ),
+            ink,
+        ))
         .child(updates_row(ink))
 }
 
