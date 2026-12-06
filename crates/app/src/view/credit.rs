@@ -2,21 +2,39 @@
 
 use super::*;
 
-/// The Reset Credit row and its inline confirm panel (docs/design.md, Reset credit). `use_label`
-/// names the button that opens the panel ("Use credit" in the popup, "Use reset credit" in the
-/// Dashboard drawer).
-pub fn credit_el<S: 'static>(
-    a: &AccountView,
-    n: Option<u32>,
-    use_label: &str,
-    ink: &Ink,
-    actions: &CreditActions,
-) -> El {
+/// The Reset Credit row (docs/design.md, Reset credit): collapsed "N reset credits ▸"; expanded,
+/// one row per credit (kind, expiry, Use), Use opening that credit's inline confirm step.
+pub fn credit_el<S: 'static>(a: &AccountView, n: Option<u32>, ink: &Ink, actions: &CreditActions) -> El {
     let k = &a.id;
+    let count_of = |n: u32| match n {
+        1 => "1 reset credit".to_owned(),
+        n => format!("{n} reset credits"),
+    };
     let count = match n {
-        Some(1) => "1 reset credit".to_owned(),
-        Some(n) => format!("{n} reset credits"),
+        Some(n) => count_of(n),
         None => "No reset credits left".to_owned(),
+    };
+    // The collapsed "N reset credits ▸" row (and its expanded "▾" form): a press toggles the
+    // one-row-per-credit list.
+    let toggle = |text_: String, open: bool| {
+        row()
+            .key(format!("acct-{k}-credits"))
+            .w_full()
+            .mt(6.0)
+            .h(24.0)
+            .radius(space::RADIUS_CONTROL)
+            .hover_fill(ink.btn_h)
+            .items_center()
+            .role("button")
+            .label(format!("{text_}, {}", if open { "collapse" } else { "expand" }))
+            .child(
+                label(
+                    format!("{text_} {}", if open { "▾" } else { "▸" }),
+                    ty::SMALL,
+                    ink.muted,
+                )
+                .single_line(),
+            )
     };
     let panel = |q: &str| {
         col()
@@ -40,23 +58,13 @@ pub fn credit_el<S: 'static>(
             .items_center()
     };
     match &a.spend {
-        None => {
-            let r = row()
-                .key(format!("acct-{k}-credits"))
-                .w_full()
-                .pt(6.0)
-                .items_center()
-                .child(label(count, ty::SMALL, ink.muted).grow(1.0).single_line());
-            if a.can_spend && n.is_some() {
-                r.child(press_id::<S>(
-                    hairline::button_sm(&format!("acct-{k}-use-credit"), use_label, ink),
-                    actions.use_credit,
-                    k,
-                ))
-            } else {
-                r
-            }
-        }
+        None if a.can_spend && n.is_some() => press_id::<S>(toggle(count, false), actions.use_credit, k),
+        None => row()
+            .key(format!("acct-{k}-credits"))
+            .w_full()
+            .pt(6.0)
+            .items_center()
+            .child(label(count, ty::SMALL, ink.muted).grow(1.0).single_line()),
         Some(SpendView::Listing) => row()
             .key(format!("acct-{k}-credits"))
             .w_full()
@@ -85,31 +93,62 @@ pub fn credit_el<S: 'static>(
                 actions.retry,
                 k,
             ))),
-        Some(SpendView::Armed {
-            question,
-            kinds,
-            selected,
-        }) => panel(question).child(
-            actions_row()
-                .children(kinds.iter().enumerate().map(|(i, name)| {
-                    let select = actions.select;
-                    let id = k.clone();
-                    let chip = hairline::button_sm(&format!("acct-{k}-kind-{i}"), name, ink);
-                    let chip = if i == *selected { chip.fill(ink.sel) } else { chip };
-                    chip.on_press_tx(move |_: &mut S, _: &mut Tx| select(&id, i))
-                }))
-                .child(row().grow(1.0))
-                .child(press_id::<S>(
-                    hairline::button_sm(&format!("acct-{k}-cancel"), "Cancel", ink),
-                    actions.cancel,
-                    k,
-                ))
-                .child(press_id::<S>(
-                    button_primary(&format!("acct-{k}-reset-now"), "Reset now", ink),
-                    actions.confirm,
-                    k,
-                )),
-        ),
+        Some(SpendView::Credits { rows, confirm }) => {
+            let n = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+            let mut list = col().key(format!("acct-{k}-credit-list")).w_full().child(press_id::<S>(
+                toggle(count_of(n), true),
+                actions.collapse,
+                k,
+            ));
+            for (i, r) in rows.iter().enumerate() {
+                let select = actions.select;
+                let id = k.clone();
+                let what = match &r.expires {
+                    Some(e) => format!("{} reset, expires {e}", r.kind),
+                    None => format!("{} reset, no expiry", r.kind),
+                };
+                let mut line = row()
+                    .key(format!("acct-{k}-credit-{i}"))
+                    .w_full()
+                    .h(26.0)
+                    .pl(12.0)
+                    .gap(space::ITEM)
+                    .items_center()
+                    .child(
+                        label(what, ty::SMALL, ink.muted)
+                            .grow(1.0)
+                            .shrink()
+                            .single_line()
+                            .truncate(),
+                    );
+                if confirm.is_none() {
+                    line = line.child(
+                        hairline::button_sm(&format!("acct-{k}-use-{i}"), "Use", ink)
+                            .on_press_tx(move |_: &mut S, _: &mut Tx| select(&id, i)),
+                    );
+                }
+                list = list.child(line);
+                if let Some((_, q)) = confirm.as_ref().filter(|(c, _)| *c == i) {
+                    list = list.child(
+                        panel(q).child(
+                            actions_row()
+                                .child(row().grow(1.0))
+                                .child(press_id::<S>(
+                                    hairline::button_sm(&format!("acct-{k}-cancel"), "Cancel", ink),
+                                    actions.cancel,
+                                    k,
+                                ))
+                                .child(press_id::<S>(
+                                    button_primary(&format!("acct-{k}-reset-now"), "Reset now", ink),
+                                    actions.confirm,
+                                    k,
+                                )),
+                        ),
+                    );
+                }
+            }
+            list
+        }
         Some(SpendView::Resetting { question }) => panel(question).child(
             actions_row()
                 .child(row().grow(1.0))

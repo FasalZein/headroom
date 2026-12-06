@@ -233,13 +233,7 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     // "Use reset credit" when the Account has credits (docs/design.md, Row detail): the popup's
     // panel, the same stored spend and confirm rules (crates/app/src/reset_spend.rs).
     if a.can_spend && (a.reset_credits.is_some() || a.spend.is_some()) {
-        c = c.child(crate::view::credit_el::<S>(
-            a,
-            a.reset_credits,
-            "Use reset credit",
-            ink,
-            &actions.credit,
-        ));
+        c = c.child(crate::view::credit_el::<S>(a, a.reset_credits, ink, &actions.credit));
     }
     Some(c)
 }

@@ -126,7 +126,8 @@ fn spend_answers_and_settled_match_herdr() {
     }
 }
 
-// Requirement (ticket #27 differential): the Codex credit spent is the one herdr picks.
+// Requirement (ticket #27 differential): the Codex credit spent is the one herdr picks, and it is
+// the first credit row (credits are listed one by one, the one herdr would spend first).
 #[test]
 fn codex_credit_choice_matches_herdr() {
     for case in reference()["credits"].as_array().unwrap() {
@@ -136,18 +137,25 @@ fn codex_credit_choice_matches_herdr() {
             case["chosen"].as_str(),
             "{case}"
         );
+        let rows = spend::codex::credits(&case["body"], now);
+        assert_eq!(
+            rows.first().map(|o| o.credit.as_str()),
+            case["chosen"].as_str(),
+            "{case}"
+        );
+        assert!(rows.iter().all(|o| o.count as usize == rows.len()), "{case}");
     }
 }
 
-// Requirement (spec line 237, review P1 #3): the Claude grant spent for a kind is the one herdr's
-// chooseGrant picks for that kind, and each Offer's count is herdr's per-kind count; a kind with no
-// usable grant gets no Offer.
+// Requirement (spec line 237, review P1 #3): the Claude grant herdr's chooseGrant picks for a
+// kind is one of that kind's credit rows, a kind with no usable grant has no row, and each row's
+// count is herdr's per-kind count.
 #[test]
 fn claude_grant_choice_per_kind_matches_herdr() {
     for case in reference()["grants"].as_array().unwrap() {
         let now = UnixTime(case["now"].as_i64().unwrap());
         let usage = serde_json::json!({ "cedar_ember": case["cedar"] });
-        let offers = spend::claude::offers(&usage, "org", now);
+        let rows = spend::claude::credits(&usage, "org", now);
         for kind in CreditKind::ALL {
             let want = case["chosen"][kind.key()].as_str();
             assert_eq!(
@@ -155,9 +163,15 @@ fn claude_grant_choice_per_kind_matches_herdr() {
                 want,
                 "{kind:?} in {case}"
             );
-            let offer = offers.iter().find(|o| o.kind == kind);
-            assert_eq!(offer.map(|o| o.credit.as_str()), want, "{kind:?} offer in {case}");
-            if let Some(o) = offer {
+            let of_kind: Vec<_> = rows.iter().filter(|o| o.kind == kind).collect();
+            assert_eq!(of_kind.is_empty(), want.is_none(), "{kind:?} rows in {case}");
+            if let Some(w) = want {
+                assert!(
+                    of_kind.iter().any(|o| o.credit == w),
+                    "{kind:?} chosen grant has no row in {case}"
+                );
+            }
+            for o in of_kind {
                 assert_eq!(
                     Some(o.count as u64),
                     case["counts"][kind.key()].as_u64(),
@@ -166,4 +180,58 @@ fn claude_grant_choice_per_kind_matches_herdr() {
             }
         }
     }
+}
+
+// Requirement (Reset Credits listed one by one): each reset left on a usable grant is its own row
+// with the grant's kind and end, soonest end first; a paused, not-usable-now or ended grant has
+// no row; the spend names the row's grant.
+#[test]
+fn claude_lists_one_row_per_reset() {
+    let usage = serde_json::json!({ "cedar_ember": {
+        "eligible": true,
+        "grants": [
+            {"id": "gweek", "type": "weekly", "resets_left": 2, "ends_at": 300, "usable_now": true},
+            {"id": "gsess", "type": "session", "resets_left": 1, "ends_at": 200, "usable_now": true},
+            {"id": "gpause", "type": "session", "resets_left": 1, "ends_at": 250, "usable_now": true, "paused": true},
+            {"id": "gold", "type": "full", "resets_left": 1, "ends_at": 50, "usable_now": true},
+            {"id": "gnot", "type": "full", "resets_left": 1, "ends_at": 400, "usable_now": false}
+        ]
+    }});
+    let rows: Vec<_> = spend::claude::credits(&usage, "org", UnixTime(100))
+        .into_iter()
+        .map(|o| (o.credit, o.kind, o.ends_at, o.count))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("gsess".to_owned(), CreditKind::Session, Some(200), 2),
+            ("gweek".to_owned(), CreditKind::Weekly, Some(300), 2),
+            ("gweek".to_owned(), CreditKind::Weekly, Some(300), 2),
+        ]
+    );
+}
+
+// Requirement (Reset Credits listed one by one): each available, unexpired Codex credit is its own
+// row (kind full, its expiry), soonest expiry first, no expiry last.
+#[test]
+fn codex_lists_one_row_per_credit() {
+    let body = serde_json::json!({ "credits": [
+        {"id": "c_late", "expires_at": 500},
+        {"id": "c_none"},
+        {"id": "c_used", "expires_at": 150, "status": "redeemed"},
+        {"id": "c_soon", "expires_at": 200, "status": "available"},
+        {"id": "c_gone", "expires_at": 50}
+    ]});
+    let rows: Vec<_> = spend::codex::credits(&body, UnixTime(100))
+        .into_iter()
+        .map(|o| (o.credit, o.kind, o.ends_at, o.count))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("c_soon".to_owned(), CreditKind::Full, Some(200), 3),
+            ("c_late".to_owned(), CreditKind::Full, Some(500), 3),
+            ("c_none".to_owned(), CreditKind::Full, None, 3),
+        ]
+    );
 }

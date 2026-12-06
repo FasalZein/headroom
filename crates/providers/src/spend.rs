@@ -169,29 +169,40 @@ pub mod claude {
         fits.first().map(|g| g.id.clone())
     }
 
-    /// One Offer per kind that has a grant to spend, in herdr's kind order, with that kind's count
-    /// (resets left on its live grants, herdr resetKinds) and the chosen grant's end.
-    pub fn offers(usage: &Value, org: &str, now: UnixTime) -> Vec<Offer> {
-        let Some((grants, _)) = live_grants(usage, now) else {
+    /// One Offer per Reset Credit the Account can spend now: each reset left on a grant that is
+    /// usable now, not paused and not ended (a grant with 2 resets left gives 2 rows with its id;
+    /// the spend request names the grant). Ordered by end, then herdr's kind order. `count` is the
+    /// kind's count (resets left on all its live grants, herdr resetKinds).
+    pub fn credits(usage: &Value, org: &str, now: UnixTime) -> Vec<Offer> {
+        let Some((mut grants, _)) = live_grants(usage, now) else {
             return Vec::new();
         };
-        CreditKind::ALL
-            .into_iter()
-            .filter_map(|kind| {
-                let credit = choose_grant(usage, kind, now)?;
-                let ends_at = grants.iter().find(|g| g.id == credit).map(|g| g.ends);
-                let count = grants
-                    .iter()
-                    .filter(|g| g.kind == kind)
-                    .map(|g| g.left.floor() as u32)
-                    .sum();
-                Some(Offer {
-                    kind,
-                    org: Some(org.to_owned()),
-                    credit,
-                    count,
-                    ends_at,
-                })
+        let count = |kind: CreditKind| -> u32 {
+            grants
+                .iter()
+                .filter(|g| g.kind == kind)
+                .map(|g| g.left.floor().min(u32::MAX as f64) as u32)
+                .fold(0, u32::saturating_add)
+        };
+        let order = |k: CreditKind| CreditKind::ALL.iter().position(|x| *x == k);
+        let counts: Vec<(CreditKind, u32)> = CreditKind::ALL.into_iter().map(|k| (k, count(k))).collect();
+        grants.retain(|g| g.usable && valid(&g.id, 40, false));
+        grants.sort_by_key(|g| (g.ends, order(g.kind)));
+        grants
+            .iter()
+            .flat_map(|g| {
+                let count = counts.iter().find(|(k, _)| *k == g.kind).map_or(0, |(_, n)| *n);
+                let rows = g.left.floor().min(u32::MAX as f64) as usize;
+                std::iter::repeat_n(
+                    Offer {
+                        kind: g.kind,
+                        org: Some(org.to_owned()),
+                        credit: g.id.clone(),
+                        count,
+                        ends_at: Some(g.ends),
+                    },
+                    rows,
+                )
             })
             .collect()
     }
@@ -211,7 +222,7 @@ pub mod claude {
                 token,
             ),
         )?;
-        Ok(offers(&usage, &org, now))
+        Ok(credits(&usage, &org, now))
     }
 
     /// POST organizations/{org}/reset_rate_limits {program: cedar_ember, grant_id, request_id}.
@@ -297,7 +308,9 @@ pub mod codex {
         fits.into_iter().next().map(|(_, id)| id)
     }
 
-    /// Codex credits are one kind (Full: the 5-hour and weekly limits). Reads only.
+    /// One Offer per available, unexpired credit, the one that expires first first (herdr
+    /// chooseCredit's order); the spend request names its credit_id. Codex credits are one kind
+    /// (Full: the 5-hour and weekly limits). Reads only.
     pub fn list(
         base: &str,
         token: &Secret,
@@ -313,19 +326,23 @@ pub mod codex {
                 account,
             ),
         )?;
-        let count = live(&doc, now).map_or(0, |l| l.len() as u32);
-        Ok(choose_credit(&doc, now)
-            .map(|credit| Offer {
+        Ok(credits(&doc, now))
+    }
+
+    /// The credit rows of a wham/rate-limit-reset-credits body (see `list`).
+    pub fn credits(doc: &Value, now: UnixTime) -> Vec<Offer> {
+        let mut live = live(doc, now).unwrap_or_default();
+        live.sort();
+        let count = u32::try_from(live.len()).unwrap_or(u32::MAX);
+        live.into_iter()
+            .map(|(ends, credit)| Offer {
                 kind: CreditKind::Full,
                 org: None,
-                ends_at: live(&doc, now)
-                    .and_then(|l| l.into_iter().find(|(_, id)| *id == credit).map(|(e, _)| e))
-                    .filter(|e| *e != i64::MAX),
                 credit,
                 count,
+                ends_at: (ends != i64::MAX).then_some(ends),
             })
-            .into_iter()
-            .collect())
+            .collect()
     }
 
     /// POST wham/rate-limit-reset-credits/consume {credit_id, redeem_request_id}.

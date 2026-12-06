@@ -45,6 +45,7 @@ pub(super) const CREDIT: view::CreditActions = view::CreditActions {
     confirm: reset_spend::confirm,
     retry: reset_spend::retry,
     select: reset_spend::select,
+    collapse: reset_spend::collapse,
 };
 
 /// The Dashboard window's view: the same model as the popup (no notification focus), plus metrics.

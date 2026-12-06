@@ -173,7 +173,7 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
         );
     }
     if a.reset_credits.is_some() || a.spend.is_some() {
-        c = c.child(credit_el::<S>(a, a.reset_credits, "Use credit", ink, &actions.credit));
+        c = c.child(credit_el::<S>(a, a.reset_credits, ink, &actions.credit));
     }
     c
 }

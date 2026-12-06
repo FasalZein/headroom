@@ -107,11 +107,11 @@ pub struct AccountView {
 pub enum SpendView {
     /// Reading the Account's Reset Credits.
     Listing,
-    /// The confirm panel; `kinds` lists the kinds to pick from when there is more than one.
-    Armed {
-        question: String,
-        kinds: Vec<String>,
-        selected: usize,
+    /// The expanded list: one row per Reset Credit, each with Use. `confirm` is the row whose Use
+    /// opened the confirm step and its question.
+    Credits {
+        rows: Vec<CreditRow>,
+        confirm: Option<(usize, String)>,
     },
     Resetting {
         question: String,
@@ -130,6 +130,13 @@ pub enum SpendView {
     Refused {
         text: String,
     },
+}
+
+/// One Reset Credit in the expanded list: its kind ("weekly") and expiry ("Mar 5, 14:00").
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreditRow {
+    pub kind: String,
+    pub expires: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,7 +183,10 @@ pub struct CreditActions {
     pub cancel: fn(&str),
     pub confirm: fn(&str),
     pub retry: fn(&str),
+    /// Use on credit row i: opens its confirm step.
     pub select: fn(&str, usize),
+    /// Collapses the expanded credit list.
+    pub collapse: fn(&str),
 }
 
 #[cfg(test)]

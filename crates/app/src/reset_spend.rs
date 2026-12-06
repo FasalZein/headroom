@@ -11,7 +11,7 @@ use headroom_core::spend::{Answer, CreditKind, Effect, Offer, Pending, Spend, Sp
 use headroom_core::{AccountRecord, HttpTransport, ProviderId, Secret, UnixTime};
 use headroom_providers::spend as provider_spend;
 
-use crate::view::{Model, SpendView};
+use crate::view::{CreditRow, Model, SpendView};
 
 /// How requests reach the Provider for one Account.
 pub enum Route {
@@ -130,7 +130,7 @@ fn restore_stored(id: &str) {
     }
 }
 
-/// "Use credit": lists the Account's Reset Credits (reads only), then opens the confirm panel.
+/// Expanding "N reset credits ▸": lists the Account's Reset Credits one by one (reads only).
 pub fn use_credit(id: &str) {
     restore_stored(id);
     let effect = apply(id, SpendEvent::UseCredit);
@@ -141,10 +141,16 @@ pub fn use_credit(id: &str) {
     run(id, effect);
 }
 
-/// Picks another kind of Reset Credit in the open panel.
+/// Use on credit row `i`: opens that credit's confirm step.
 pub fn select(id: &str, i: usize) {
     apply(id, SpendEvent::Select(i));
-    (hooks().changed)(None);
+    (hooks().changed)(Some(format!("acct-{id}-cancel")));
+}
+
+/// Collapses the expanded credit list (a spend that may have gone through stays).
+pub fn collapse(id: &str) {
+    let effect = apply(id, SpendEvent::Collapse);
+    run(id, effect);
 }
 
 /// Cancel, Escape or OK. A spend that may have gone through stays stored.
@@ -195,7 +201,8 @@ pub fn retry(id: &str) {
 
 fn focus_key(id: &str) -> Option<String> {
     match state(id) {
-        Some(Spend::Armed { .. }) => Some(format!("acct-{id}-cancel")),
+        Some(Spend::Armed { selected: Some(_), .. }) => Some(format!("acct-{id}-cancel")),
+        Some(Spend::Armed { selected: None, .. }) => Some(format!("acct-{id}-use-0")),
         Some(Spend::Failed { .. } | Spend::Held { .. }) => Some(format!("acct-{id}-try-again")),
         _ => None,
     }
@@ -319,6 +326,7 @@ pub fn question(provider: ProviderId, label: &str, o: &Offer) -> String {
 
 /// Puts each Account's spend into the popup model.
 pub fn decorate(model: &mut Model) {
+    let h24 = headroom::clock::uses_24h();
     let all = lock();
     for section in &mut model.sections {
         let provider = section.provider;
@@ -329,14 +337,17 @@ pub fn decorate(model: &mut Model) {
             let q = |o: &Offer| question(provider, &a.label, o);
             a.spend = Some(match &e.state {
                 Spend::Listing => SpendView::Listing,
-                Spend::Armed { offers, selected } => SpendView::Armed {
-                    question: q(&offers[*selected]),
-                    kinds: if offers.len() > 1 {
-                        offers.iter().map(|o| kind_name(o.kind).to_owned()).collect()
-                    } else {
-                        Vec::new()
-                    },
-                    selected: *selected,
+                Spend::Armed { offers, selected } => SpendView::Credits {
+                    rows: offers
+                        .iter()
+                        .map(|o| CreditRow {
+                            kind: kind_name(o.kind).to_owned(),
+                            expires: o
+                                .ends_at
+                                .and_then(|t| headroom::limits::expiry_label(UnixTime(t), &chrono::Local, h24)),
+                        })
+                        .collect(),
+                    confirm: selected.and_then(|i| Some((i, q(offers.get(i)?)))),
                 },
                 Spend::Spending { pending } => SpendView::Resetting {
                     question: q(&pending.offer),
@@ -472,7 +483,7 @@ mod tests {
     fn escape_cancels_the_newest_panel_on_screen() {
         let armed = || Spend::Armed {
             offers: Vec::new(),
-            selected: 0,
+            selected: None,
         };
         let all = [
             entry("codex:hidden", Spend::Done, 9),
