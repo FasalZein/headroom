@@ -197,7 +197,8 @@ pub struct Priority {
     pub sections: Vec<PrioritySection>,
     pub all_clear: bool,
     /// (who, why) per Account that needs attention.
-    pub notices: Vec<(String, String)>,
+    /// Needs attention: (Account id, who, why). The id routes its Fix to that Account.
+    pub notices: Vec<(String, String, String)>,
     pub used_up: Vec<PriorityRow>,
     /// The whole tab's line when nothing can be listed.
     pub empty: Option<&'static str>,
@@ -225,6 +226,8 @@ pub struct Actions {
     pub copy_priority: fn(),
     /// The segmented control: show this tab now.
     pub tab: fn(headroom_core::display::DefaultTab),
+    /// A notice's Fix: All usage with this Account first (review C popup.rs:494).
+    pub fix: fn(&str),
     pub update: UpdateActions,
 }
 

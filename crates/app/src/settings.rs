@@ -636,7 +636,8 @@ mod tests {
     // empties when the switch goes on.
     #[hegel::test(test_cases = 200)]
     fn settings_status_lines_hide_names_under_privacy(tc: TestCase) {
-        let user = tc.draw(gs::text().alphabet("abcdefgh").min_size(3).max_size(8));
+        // Letters no status word holds ("added" holds "dde"), so the search finds only the name.
+        let user = tc.draw(gs::text().alphabet("qjz").min_size(3).max_size(8));
         let id = format!("codex:{user}@example.com");
         let label = tc.draw(gs::text().alphabet("ABCDEFGH").min_size(3).max_size(8));
         let mut s = state(Vec::new());

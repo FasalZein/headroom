@@ -177,6 +177,7 @@ static TAB_PICKS: std::sync::Mutex<Vec<headroom_core::display::DefaultTab>> = st
 fn priority_view(p: &super::Priority, _: &mut rune::Cx<super::Priority>) -> rune::El {
     let mut actions = crate::share::NOOP;
     actions.tab = |t| TAB_PICKS.lock().expect("picks").push(t);
+    actions.fix = |id| FIX_PICKS.lock().expect("picks").push(id.to_owned());
     super::priority_el::<super::Priority>(p, &headroom::hairline::Ink::of(false), &actions, true)
 }
 
@@ -188,7 +189,7 @@ fn fix_button_opens_all_usage_even_when_nothing_could_be_read() {
     let p = super::Priority {
         sections: Vec::new(),
         all_clear: false,
-        notices: vec![("Codex".into(), "login expired".into())],
+        notices: vec![("codex:a".into(), "Codex".into(), "login expired".into())],
         used_up: Vec::new(),
         empty: Some("No account could be read."),
     };
@@ -199,12 +200,34 @@ fn fix_button_opens_all_usage_even_when_nothing_could_be_read() {
         rt.presented("pri-note-0").is_some(),
         "the notice shows under the placeholder"
     );
-    TAB_PICKS.lock().expect("picks").clear();
+    FIX_PICKS.lock().expect("picks").clear();
     rt.click("pri-note-fix");
-    assert_eq!(
-        *TAB_PICKS.lock().expect("picks"),
-        vec![headroom_core::display::DefaultTab::AllUsage]
-    );
+    assert_eq!(*FIX_PICKS.lock().expect("picks"), ["codex:a"]);
+}
+
+static FIX_PICKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+// Requirement (review C popup.rs:494; upstream dashboard.md "Fix opens the account's page"): with a
+// healthy pinned limit and two broken Accounts (indistinguishable names under Privacy Mode), each
+// notice's Fix opens All usage at its own Account, and the page claims no "No account could be read".
+#[test]
+fn each_notice_fix_targets_its_own_account() {
+    let p = super::Priority {
+        sections: Vec::new(),
+        all_clear: false,
+        notices: vec![
+            ("codex:a".into(), "Codex •••".into(), "login expired".into()),
+            ("codex:b".into(), "Codex •••".into(), "login expired".into()),
+        ],
+        used_up: Vec::new(),
+        empty: None,
+    };
+    let mut rt = rune::Runtime::new(p, priority_view, (360.0, 800.0), rune::Env::new(false, 1.0));
+    rt.frame(0.0);
+    FIX_PICKS.lock().expect("picks").clear();
+    rt.click("pri-note-fix-1");
+    rt.click("pri-note-fix");
+    assert_eq!(*FIX_PICKS.lock().expect("picks"), ["codex:b", "codex:a"]);
 }
 
 // Requirement (review P1 dashboard/table.rs:243; design.md:154 focus returns to the row): a selection
@@ -273,7 +296,7 @@ fn privacy_mode_redacts_notice_text_but_keeps_the_reason(tc: TestCase) {
         .priority
         .notices
         .first()
-        .map(|(_, why)| why.clone())
+        .map(|(_, _, why)| why.clone())
         .unwrap_or_default();
     for text in [&notice, &why] {
         assert!(text.contains("is switched off"), "{text}");
@@ -437,8 +460,9 @@ fn only_unify_makes_a_merged_card(tc: TestCase) {
 // for in the model's Debug text (every painted string).
 #[hegel::test(test_cases = 200)]
 fn privacy_scrubs_provider_text_through_the_live_path(tc: TestCase) {
-    let user = tc.draw(gs::text().alphabet("abcdefgh").min_size(3).max_size(8));
-    let other = tc.draw(gs::text().alphabet("QRSTUVWX").min_size(3).max_size(8));
+    // Letters the rest of the model's text never holds in a row, so a match is the name itself.
+    let user = tc.draw(gs::text().alphabet("qjz").min_size(3).max_size(8));
+    let other = tc.draw(gs::text().alphabet("QJZ").min_size(3).max_size(8));
     let privacy = tc.draw(gs::booleans());
     let email = format!("{user}@example.com");
     let mut a = account("claude:a", ProviderId::Claude, Vec::new());

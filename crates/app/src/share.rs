@@ -35,7 +35,7 @@ pub(crate) fn card_priority(p: &view::Priority) -> view::Priority {
         r.who = strip(&r.who);
         r.limit = card_limit(&r.limit);
     }
-    for (who, why) in &mut p.notices {
+    for (_, who, why) in &mut p.notices {
         *who = strip(who);
         *why = strip(why);
     }
@@ -95,6 +95,7 @@ pub(crate) const NOOP: view::Actions = view::Actions {
     provider: |_, _| {},
     tab: |_| {},
     copy_priority: || {},
+    fix: |_| {},
     limit: |_, _, _| {},
     update: crate::updates::ACTIONS,
 };
@@ -364,7 +365,7 @@ mod tests {
         let p = view::Priority {
             sections: Vec::new(),
             all_clear: false,
-            notices: vec![("Codex".into(), "login expired".into())],
+            notices: vec![("codex:a".into(), "Codex".into(), "login expired".into())],
             used_up: Vec::new(),
             empty: Some("No account could be read."),
         };
@@ -471,7 +472,11 @@ mod tests {
                 rows: vec![row.clone()],
             }],
             all_clear: false,
-            notices: vec![(format!("Codex x@y.io {name}"), "login a@b.c expired".into())],
+            notices: vec![(
+                "codex:a".into(),
+                format!("Codex x@y.io {name}"),
+                "login a@b.c expired".into(),
+            )],
             used_up: vec![row],
             empty: None,
         };

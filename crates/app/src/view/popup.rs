@@ -505,18 +505,25 @@ pub(crate) fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions
     }
     if !p.notices.is_empty() {
         c = c.child(headroom::kit::section_header("Needs attention", ink));
-        for (i, (who, why)) in p.notices.iter().enumerate() {
+        // All usage holds each Account's notice with its Sign in / Try again action: each notice's
+        // Fix opens it at that Account (names can be masked alike under Privacy Mode).
+        let go = actions.fix;
+        for (i, (id, who, why)) in p.notices.iter().enumerate() {
             c = c.child(label(format!("{who}: {why}"), ty::SMALL, ink.muted).key(format!("pri-note-{i}")));
-        }
-        // All usage holds each Account's notice with its Sign in / Try again action.
-        let tab = actions.tab;
-        if fix {
-            c = c.child(
-                row().pt(4.0).child(
-                    hairline::button_sm("pri-note-fix", "Fix in All usage", ink)
-                        .on_press(move |_: &mut S| tab(headroom_core::display::DefaultTab::AllUsage)),
-                ),
-            );
+            if fix {
+                let key = if i == 0 {
+                    "pri-note-fix".to_owned()
+                } else {
+                    format!("pri-note-fix-{i}")
+                };
+                let id = id.clone();
+                c = c.child(
+                    row()
+                        .pt(4.0)
+                        .pb(4.0)
+                        .child(hairline::button_sm(&key, "Fix in All usage", ink).on_press(move |_: &mut S| go(&id))),
+                );
+            }
         }
     }
     if !p.used_up.is_empty() {

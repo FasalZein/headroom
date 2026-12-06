@@ -24,6 +24,10 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         provider: provider_action,
         tab: show_tab,
         copy_priority: share_priority,
+        fix: |id| {
+            let id = id.to_owned();
+            ctx().app.update(move |s, _| at_account(s, id));
+        },
         limit: limit_action,
         update: crate::updates::ACTIONS,
     };
@@ -1022,6 +1026,7 @@ pub(crate) fn snap_popup(state: &str) {
             provider: |_, _| {},
             tab: |_| {},
             copy_priority: || {},
+            fix: |_| {},
             limit: |_, _, _| {},
             update: crate::updates::ACTIONS,
         };

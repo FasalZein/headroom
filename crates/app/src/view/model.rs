@@ -311,6 +311,7 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
         .iter()
         .map(|(id, why)| {
             (
+                id.clone(),
                 who(id),
                 private_text(why, accounts.iter().find(|a| a.id == *id).copied(), input),
             )
