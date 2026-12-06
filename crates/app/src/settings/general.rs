@@ -128,7 +128,7 @@ pub(super) fn updates_row(ink: &Ink) -> El {
 pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
     let shown = s.rows.iter().filter(|r| !r.record.hidden);
     // At most 400 wide, so the chips wrap onto more lines instead of running past the window.
-    let mut chips = row().gap(6.0).wrap().w(380.0).justify_end().py(8.0);
+    let mut chips = row().w_full().gap(6.0).wrap();
     let pinned_first = s
         .pinned
         .iter()
@@ -151,7 +151,7 @@ pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
         .on_press(move |s: &mut State| toggle_pin(s, &id));
         chips = chips.child(chip);
     }
-    setting_row(
+    setting_row_below(
         "pinned",
         "Menu bar",
         Some("Pinned accounts show their % (up to 3). None: the tightest."),

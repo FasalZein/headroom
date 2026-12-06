@@ -144,9 +144,10 @@ pub fn snap(page: &str) {
     };
     App::new(AppSpec {
         fonts: &hairline::FONTS,
-        ..AppSpec::new(tab.name(), (WIDTH, 820.0), || init(Tab::Accounts), view)
+        ..AppSpec::new(tab.name(), (WIDTH, 300.0), || init(Tab::Accounts), view)
     })
     .init(move || State { sheet, ..init(tab) })
+    .fit_content_height()
     .run();
 }
 
@@ -331,14 +332,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (dark, _) = crate::appearance(cx.system_dark());
     let ink = Ink::of(dark);
     hairline::focus_ring(cx, &ink);
-    let body = if s.sheet {
-        add_sheet(s, &ink)
-    } else {
-        match s.tab {
-            Tab::Accounts => accounts_tab(s, &ink),
-            Tab::Alerts => alerts_tab(s, &ink),
-            Tab::General => general_tab(s, &ink),
-        }
+    // The Add account sheet sits over the Accounts tab (docs/design.md: 480 wide sheet).
+    let body = match (s.sheet, s.tab) {
+        (true, _) | (false, Tab::Accounts) => accounts_tab(s, &ink),
+        (false, Tab::Alerts) => alerts_tab(s, &ink),
+        (false, Tab::General) => general_tab(s, &ink),
     };
     let mut page = col()
         .w(WIDTH)
@@ -353,8 +351,26 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(hairline::label(m.clone(), ty::SMALL, ink.muted).key("message")),
         );
     }
-    page.child(col().px(32.0).py(16.0).gap(0.0).child(body))
+    page = page.child(col().px(32.0).py(16.0).gap(0.0).child(body));
+    if s.sheet {
+        // Tall enough for the sheet; the scrim covers the whole window.
+        page = page.min_h(SHEET_WINDOW_H).child(
+            col()
+                .key("sheet-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(rune::Color::BLACK.alpha(if dark { 0.45 } else { 0.25 }))
+                .items_center()
+                .pt(20.0)
+                .child(add_sheet(s, &ink)),
+        );
+    }
+    page
 }
+
+/// The window height while the Add account sheet is open.
+const SHEET_WINDOW_H: f32 = 700.0;
 
 fn tabs(s: &State, ink: &Ink) -> El {
     use headroom::kit::{Look, UiIcon, tab_item};
@@ -401,6 +417,22 @@ fn setting_row(key: &str, label: &str, sub: Option<&str>, control: El, ink: &Ink
                 .child(left)
                 .child(control),
         )
+        .child(hairline::hairline(&format!("{key}-line"), ink))
+}
+
+/// A Settings row whose control takes the full width under the label (chip lists).
+fn setting_row_below(key: &str, label: &str, sub: Option<&str>, control: El, ink: &Ink) -> El {
+    let mut left = col()
+        .w_full()
+        .gap(2.0)
+        .child(hairline::label(label.to_owned(), ty::BODY, ink.ink));
+    if let Some(sub) = sub {
+        left = left.child(hairline::label(sub.to_owned(), ty::SMALL, ink.muted).wrap());
+    }
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .child(col().w_full().py(10.0).gap(space::ITEM).child(left).child(control))
         .child(hairline::hairline(&format!("{key}-line"), ink))
 }
 

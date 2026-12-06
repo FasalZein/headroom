@@ -28,19 +28,30 @@ pub(super) fn set_thresholds(s: &mut State, warn: i64, critical: i64) {
 pub(super) fn alerts_tab(s: &State, ink: &Ink) -> El {
     let t = thresholds(s);
     // The scale under the steppers shows the bands.
+    // Mockup: a 4 pt rounded bar in fill / warn / crit, the two thresholds labelled under it.
     let w = WIDTH - 64.0;
-    let scale = row()
+    let (warn_x, crit_x) = (w * f32::from(t.warn()) / 100.0, w * f32::from(t.critical()) / 100.0);
+    let bar = row()
         .key("bands")
         .w(w)
-        .h(6.0)
-        .child(row().w(w * f32::from(t.warn()) / 100.0).h(6.0).fill(ink.fill))
-        .child(
-            row()
-                .w(w * f32::from(t.critical() - t.warn()) / 100.0)
-                .h(6.0)
-                .fill(ink.warn),
-        )
-        .child(row().grow(1.0).h(6.0).fill(ink.crit));
+        .h(4.0)
+        .child(row().w(warn_x).h(4.0).fill(ink.fill).radius(2.0))
+        .child(row().w(crit_x - warn_x).h(4.0).fill(ink.warn))
+        .child(row().grow(1.0).h(4.0).fill(ink.crit).radius(2.0));
+    let mark = |key: &str, x: f32, v: u8| {
+        hairline::label(v.to_string(), ty::MICRO, ink.muted)
+            .key(key.to_owned())
+            .absolute(x - 12.0, 0.0)
+            .w(24.0)
+            .align(rune::Align::Center)
+    };
+    let scale = col().gap(4.0).child(bar).child(
+        row()
+            .w(w)
+            .h(14.0)
+            .child(mark("band-warn", warn_x, t.warn()))
+            .child(mark("band-crit", crit_x, t.critical())),
+    );
     col()
         .w_full()
         .child(setting_row(

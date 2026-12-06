@@ -76,8 +76,8 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
         line = line.child(
             row()
                 .key(format!("signin-{}", p.key()))
-                .w((WIDTH - 64.0 - 2.0 * space::ITEM) / 3.0)
-                .h(40.0)
+                .w((SHEET_W - 40.0 - 2.0 * space::ITEM) / 3.0)
+                .h(34.0)
                 .px(12.0)
                 .gap(space::ITEM)
                 .radius(8.0)
@@ -94,7 +94,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 .role("button")
                 .label(format!("Sign in to {}", p.name()))
                 .child(headroom::kit::provider_badge(p, 14.0, ink.ink))
-                .child(hairline::label(p.name(), ty::BODY, ink.ink))
+                .child(hairline::label(p.name(), ty::BODY, ink.ink).single_line().truncate())
                 .on_press(move |s: &mut State| {
                     if API_KEY.contains(&p) {
                         s.api_key = Some((p, TextEdit::new("")));
@@ -113,7 +113,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 .gap(space::ITEM)
                 .items_center()
                 .child(hairline::label(format!("{} API key", p.name()), ty::SMALL, ink.muted))
-                .child(field(edit, "api-key-field", 240.0, ink).secure().on_edit(
+                .child(field(edit, "api-key-field", 200.0, ink).secure().on_edit(
                     |s: &mut State| match &mut s.api_key {
                         Some((_, e)) => e,
                         None => unreachable!("the key field shows only while a Provider is chosen"),
@@ -127,73 +127,73 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 })),
         );
     }
-    // Proxy Hub.
-    let mut hub = col()
-        .w_full()
-        .gap(space::ITEM)
-        .child(
-            row()
-                .gap(space::ITEM)
-                .items_center()
-                .child(hairline::label("URL", ty::SMALL, ink.muted).w(110.0))
-                .child(field(&s.hub_url, "hub-url", 280.0, ink).on_edit(|s: &mut State| &mut s.hub_url)),
-        )
-        .child(
-            row()
-                .gap(space::ITEM)
-                .items_center()
-                .child(hairline::label("Management key", ty::SMALL, ink.muted).w(110.0))
-                .child(
-                    field(&s.hub_key, "hub-key", 280.0, ink)
-                        .secure()
-                        .on_edit(|s: &mut State| &mut s.hub_key),
-                )
-                .child(hairline::button_sm("hub-connect", "Connect", ink).on_press(connect_hub)),
-        );
+    // Proxy Hub: URL and management key on one line, then Connect.
+    let mut hub = col().w_full().gap(space::ITEM).child(
+        row()
+            .w_full()
+            .gap(space::ITEM)
+            .items_center()
+            .child(
+                field(&s.hub_url, "hub-url", 196.0, ink)
+                    .placeholder("http://127.0.0.1:8317", ink.faint)
+                    .label("Proxy Hub URL")
+                    .on_edit(|s: &mut State| &mut s.hub_url),
+            )
+            .child(
+                field(&s.hub_key, "hub-key", 150.0, ink)
+                    .placeholder("Management key", ink.faint)
+                    .label("Management key")
+                    .secure()
+                    .on_edit(|s: &mut State| &mut s.hub_key),
+            )
+            .child(hairline::button_sm("hub-connect", "Connect", ink).on_press(connect_hub)),
+    );
     if let Some(st) = &s.hub_status {
         hub = hub.child(hairline::label(st.clone(), ty::SMALL, ink.muted).key("hub-status"));
     }
+    let done = headroom::kit::button(
+        "sheet-done",
+        "Done",
+        headroom::kit::ButtonKind::Default,
+        headroom::kit::ButtonSize::Regular,
+        headroom::kit::Look::Rest,
+        ink,
+    )
+    .on_press(|s: &mut State| {
+        s.sheet = false;
+        s.api_key = None;
+        s.message = None;
+        s.sign_in = None;
+        reload(s);
+    });
+    // The 480 wide sheet: raised, radius 12, sheet shadow, 20 inset, Done bottom right.
     col()
-        .w_full()
-        .gap(space::ITEM)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .child(hairline::label("Add account", rune::tok::TextStyle::new(15.0, 600.0), ink.ink).grow(1.0))
-                .child(
-                    headroom::kit::button(
-                        "sheet-done",
-                        "Done",
-                        headroom::kit::ButtonKind::Default,
-                        headroom::kit::ButtonSize::Regular,
-                        headroom::kit::Look::Rest,
-                        ink,
-                    )
-                    .on_press(|s: &mut State| {
-                        s.sheet = false;
-                        s.api_key = None;
-                        s.message = None;
-                        s.sign_in = None;
-                        reload(s);
-                    }),
-                ),
-        )
+        .key("add-sheet")
+        .w(SHEET_W)
+        .padding(20.0)
+        .radius(12.0)
+        .fill(ink.raised)
+        .border(0.5, ink.hair)
+        .shadow(20.0, 50.0, rune::Color::BLACK.alpha(0.4))
+        .role("dialog")
+        .label("Add account")
+        .child(hairline::label(
+            "Add account",
+            rune::tok::TextStyle::new(15.0, 600.0),
+            ink.ink,
+        ))
         .child(heading("Found on this Mac"))
         .child(found)
-        .child(hairline::hairline("sheet-line-1", ink))
         .child(heading("Sign in"))
         .children(s.sign_in.as_ref().map(|line| sign_in_box(line, ink)))
         .child(grid)
-        .child(hairline::hairline("sheet-line-2", ink))
         .child(heading("Proxy Hub"))
-        .child(hairline::label(
-            "Loopback addresses only; the key goes to the keychain.",
-            ty::SMALL,
-            ink.muted,
-        ))
         .child(hub)
+        .child(row().w_full().pt(18.0).justify_end().child(done))
 }
+
+/// Width of the Add account sheet (docs/design.md).
+const SHEET_W: f32 = 480.0;
 
 pub(super) fn connect_hub(s: &mut State) {
     let url = s.hub_url.text.trim().to_owned();
