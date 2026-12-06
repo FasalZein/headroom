@@ -14,7 +14,11 @@ for page in "${pages[@]}"; do
       HEADROOM_APPEARANCE="$mode" HEADROOM_SNAP_SETTINGS="$page" \
       timeout 120 ./target/debug/headroom --snap "$out/settings-$page-$mode.png" >>"$tmp/log" 2>&1 || {
         echo "snap $page $mode failed"; tail -20 "$tmp/log"; exit 1; }
-    echo "$out/settings-$page-$mode.png"
+    # Headless renders are 900 tall: cut the empty bottom (keep full width and the top inset).
+    f="$out/settings-$page-$mode.png"
+    read -r tw th tx ty < <(magick "$f" -format '%w %h %X %Y' -fuzz 2% -trim info: | tr -d '+')
+    magick "$f" -crop "$(magick identify -format %w "$f")x$((ty + th + 32))+0+0" +repage "$f"
+    echo "$f"
   done
 done
 /bin/rm -rf "$tmp"
