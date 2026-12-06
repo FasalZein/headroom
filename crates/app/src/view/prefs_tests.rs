@@ -428,3 +428,57 @@ fn only_unify_makes_a_merged_card(tc: TestCase) {
         assert_eq!(cards, usize::from(display.unify.unifies(p) && read >= 2), "{p:?}");
     }
 }
+
+// Requirement (Privacy Mode hides names/e-mails in everything Headroom shows; review C
+// view/model.rs:336): through the live path (dashboard::displayed, then the view model), a
+// provider window label, plan and balance holding an Account's name or e-mail, and a disabled
+// reason naming another Account (a different stable id), never reach the painted model while
+// Privacy Mode is on; off, they are shown unchanged. Oracle: the raw names drawn here, searched
+// for in the model's Debug text (every painted string).
+#[hegel::test(test_cases = 200)]
+fn privacy_scrubs_provider_text_through_the_live_path(tc: TestCase) {
+    let user = tc.draw(gs::text().alphabet("abcdefgh").min_size(3).max_size(8));
+    let other = tc.draw(gs::text().alphabet("QRSTUVWX").min_size(3).max_size(8));
+    let privacy = tc.draw(gs::booleans());
+    let email = format!("{user}@example.com");
+    let mut a = account("claude:a", ProviderId::Claude, Vec::new());
+    a.label = email.clone();
+    let mut w = window("week", 40.0, 3600, 7 * 86_400);
+    w.label = format!("Weekly scope of {email}");
+    a.status = AccountStatus::Ok(UsageReport {
+        reset_credits: None,
+        subscription: Some(format!("Team {other}")),
+        balances: vec![headroom_core::Balance {
+            id: "b".into(),
+            label: format!("{other} credits"),
+            remaining_usd: 3.0,
+            limit_usd: None,
+        }],
+        windows: vec![w],
+    });
+    let mut b = account("codex:hub-7", ProviderId::Codex, Vec::new());
+    b.label = other.clone();
+    b.status = AccountStatus::Disabled {
+        reason: format!("the auth file of {other} is switched off"),
+    };
+    let listed = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: vec![a, b],
+    };
+    let display = DisplayPrefs {
+        privacy_mode: privacy,
+        ..DisplayPrefs::default()
+    };
+    let shown = crate::dashboard::displayed(&listed, &display, &[], UnixTime(NOW));
+    let mut inp = input(&shown, &[], &[], false);
+    inp.prefs = display;
+    let text = format!("{:?} {:?}", model(&inp), shown);
+    if privacy {
+        assert!(
+            !text.contains(&user) && !text.contains(&other) && !text.contains('@'),
+            "{text}"
+        );
+    } else {
+        assert!(text.contains(&email) && text.contains(&format!("Team {other}")));
+    }
+}

@@ -8,6 +8,82 @@ use headroom::unify::{self, Card, CardAccount};
 use headroom_core::display::DisplayPrefs;
 use headroom_core::{AccountSnapshot, AccountStatus, Snapshot, UnixTime, UsageReport};
 
+/// Every Account name, id and login part of an id (`codex:<who>`) in `s`, read before any
+/// masking: Privacy Mode removes these from provider-supplied text (review C view/model.rs:336).
+pub fn private_names(s: &Snapshot) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in &s.accounts {
+        let who = a.id.split_once(':').map(|(_, w)| w);
+        for n in [Some(a.label.as_str()), Some(a.id.as_str()), who].into_iter().flatten() {
+            if !out.iter().any(|o| o == n) {
+                out.push(n.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// A report with every provider-supplied text (window labels, plan, balance labels) cleared of
+/// `names` and e-mails (Privacy Mode).
+pub fn scrub_report(r: &UsageReport, names: &[&str]) -> UsageReport {
+    let hide = |t: &str| headroom::privacy::redact_text(t, names, true);
+    UsageReport {
+        subscription: r.subscription.as_deref().map(hide),
+        windows: r
+            .windows
+            .iter()
+            .map(|w| headroom_core::UsageWindow {
+                label: hide(&w.label),
+                ..w.clone()
+            })
+            .collect(),
+        balances: r
+            .balances
+            .iter()
+            .map(|b| headroom_core::Balance {
+                label: hide(&b.label),
+                ..b.clone()
+            })
+            .collect(),
+        reset_credits: r.reset_credits,
+    }
+}
+
+/// Accounts with their reports and every status text (errors, URLs, disabled reasons) cleared of
+/// `names` and e-mails (Privacy Mode). Ids stay: they route clicks and menus.
+fn scrub_accounts(accounts: Vec<AccountSnapshot>, names: &[&str]) -> Vec<AccountSnapshot> {
+    use headroom_core::ProviderError as E;
+    let hide = |t: &str| headroom::privacy::redact_text(t, names, true);
+    accounts
+        .into_iter()
+        .map(|mut a| {
+            a.status = match a.status {
+                AccountStatus::Ok(r) => AccountStatus::Ok(scrub_report(&r, names)),
+                AccountStatus::Failed(e) => AccountStatus::Failed(match e {
+                    E::LoginBroken { provider, reason } => E::LoginBroken {
+                        provider,
+                        reason: hide(&reason),
+                    },
+                    E::Network { provider, url, reason } => E::Network {
+                        provider,
+                        url: hide(&url),
+                        reason: hide(&reason),
+                    },
+                    E::UnexpectedResponse { provider, url, reason } => E::UnexpectedResponse {
+                        provider,
+                        url: hide(&url),
+                        reason: hide(&reason),
+                    },
+                    other @ E::BackingOff { .. } => other,
+                }),
+                AccountStatus::Disabled { reason } => AccountStatus::Disabled { reason: hide(&reason) },
+                other @ AccountStatus::Unreadable(_) => other,
+            };
+            a
+        })
+        .collect()
+}
+
 /// The id of a Provider's merged Account (`<provider key>:unified`).
 pub fn unified_id(provider: headroom_core::ProviderId) -> String {
     format!("{}:unified", provider.key())
@@ -40,7 +116,6 @@ fn card_id(provider: headroom_core::ProviderId, s: &Snapshot) -> String {
 /// on their own, so a login problem still shows), names masked while Privacy Mode is on.
 pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: UnixTime) -> Snapshot {
     let read = card_accounts(s, pinned);
-    let names = account_names(s);
     // A merged Account stands where its first member stood; the other members are left out.
     let mut merged: Vec<(String, AccountSnapshot)> = Vec::new();
     let mut absorbed: Vec<String> = Vec::new();
@@ -79,45 +154,22 @@ pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: Uni
         })
         .map(|mut a| {
             a.label = interact::shown_name(&a.label, prefs);
-            if prefs.privacy_mode {
-                scrub_provider_text(&mut a, &names);
-            }
             a
         })
         .collect();
+    // Privacy Mode on the text a Provider supplies (a scoped limit name, the plan, a balance
+    // label, an error or disabled reason): no raw name, id or e-mail survives; ids stay (review
+    // chunk B closure P1 view/model.rs:209, chunk C view/model.rs:336).
+    let accounts = if prefs.privacy_mode {
+        let names = private_names(s);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        scrub_accounts(accounts, &names)
+    } else {
+        accounts
+    };
     Snapshot {
         taken_at: s.taken_at,
         accounts,
-    }
-}
-
-/// Every name an Account of `s` goes by: its label, its id and the part of the id after its
-/// Provider key (`codex:<who>`), which can be the login name.
-fn account_names(s: &Snapshot) -> Vec<String> {
-    s.accounts
-        .iter()
-        .flat_map(|a| {
-            let mut n = vec![a.label.clone(), a.id.clone()];
-            n.extend(a.id.split_once(':').map(|(_, who)| who.to_owned()));
-            n
-        })
-        .collect()
-}
-
-/// Privacy Mode on the text a Provider supplies that the popup and the Dashboard draw (a scoped
-/// limit name, the plan, a balance label): no Account name, id or e-mail survives; ids stay
-/// (review chunk B closure P1 view/model.rs:209).
-fn scrub_provider_text(a: &mut AccountSnapshot, names: &[String]) {
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let scrub = |t: &str| headroom::privacy::redact_text(t, &names, true);
-    if let AccountStatus::Ok(r) = &mut a.status {
-        r.subscription = r.subscription.as_deref().map(scrub);
-        for w in &mut r.windows {
-            w.label = scrub(&w.label);
-        }
-        for b in &mut r.balances {
-            b.label = scrub(&b.label);
-        }
     }
 }
 

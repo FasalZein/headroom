@@ -370,9 +370,26 @@ pub(super) fn model_of(
             order.push(p);
         }
     }
+    // A failed Account shows its last reading: under Privacy Mode its provider text is cleared of
+    // every raw name too (the shown Snapshot already is; review C view/model.rs:336).
+    let prefs = *lock(&PREFS);
+    let last_ok: Vec<view::LastOk> = match (&s.snapshot, prefs.privacy_mode) {
+        (Some(raw), true) => {
+            let names = dashboard::private_names(raw);
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            s.last_ok
+                .iter()
+                .map(|l| view::LastOk {
+                    report: dashboard::scrub_report(&l.report, &names),
+                    ..l.clone()
+                })
+                .collect()
+        }
+        _ => s.last_ok.clone(),
+    };
     let mut model = view::model(&view::Input {
         snapshot: shown,
-        last_ok: &s.last_ok,
+        last_ok: &last_ok,
         retry_at: &retry_at,
         broken_since: &broken_since,
         reading: s.reading > 0,
@@ -382,7 +399,7 @@ pub(super) fn model_of(
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
         thresholds: *lock(&THRESHOLDS),
-        prefs: *lock(&PREFS),
+        prefs,
         pinned,
         limit_prefs,
         use_it_or_lose_it: USE_IT_OR_LOSE_IT.load(std::sync::atomic::Ordering::Relaxed),
