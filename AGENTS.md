@@ -346,6 +346,13 @@ ubuntu-latest for every push and pull request.
   primary, ok, chipN) and clicked with click.swift at `window-id.swift --origin` + offset; it compiles its own copies of
   both (other runs overwrite `$TMPDIR/hr-*`). `HEADROOM_TEST_KEEP_POPUP=1` (test-endpoints) keeps the popup open when
   another run takes focus. `CODEX_MODES=` runs only the Claude part.
+- e2e helpers for what the popup shows (test-endpoints builds only, fake Accounts): one
+  `headroom: test popup tab=<tab> first=<account id> cards=<provider>:<n>,… notices=<n>` log line per change;
+  `headroom: test notification <ledger key>` per post (release builds log neither: ids can be e-mails);
+  `HEADROOM_TEST_NOTIFY_CLICK=<file>`: an Account id written there is handled as a click on its notification.
+  `scripts/ocr-find.swift <png> <text> [min-y]` prints the window-point centre of a text in a screenshot (Vision),
+  for clicking a button by its label. `scripts/e2e-privacy-recovery-macos.sh`: Privacy Mode in Settings, Priority's
+  Fix in All usage.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
