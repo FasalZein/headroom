@@ -280,8 +280,16 @@ fn commit_shortcut(
 ) -> Result<(), rune::ShortcutError> {
     apply(next)?;
     if let Err(e) = save() {
+        let name = |s: Option<&rune::Shortcut>| s.map_or("none".to_owned(), |s| s.to_string());
         if let Err(back) = apply(previous) {
+            // Both failed: the registration stays at `next` (see hotkey::swap), the store at
+            // `previous`. Say so, so Settings shows what is active and what is saved.
             eprintln!("headroom: global shortcut: going back to the stored one failed: {back}");
+            return Err(rune::ShortcutError::Backend(format!(
+                "the shortcut could not be saved ({e}) and going back failed ({back}): {} is active, {} is saved",
+                name(next),
+                name(previous)
+            )));
         }
         return Err(rune::ShortcutError::Backend(format!(
             "the shortcut could not be saved ({e})"
@@ -299,6 +307,42 @@ pub(super) fn switch(key: &str, on: bool, ink: &Ink) -> El {
 mod tests {
     use super::commit_shortcut;
     use rune::{Shortcut, ShortcutError};
+
+    // Requirement (review chunk B closure P2 settings/general.rs:280): when the save fails and going
+    // back to the stored shortcut fails too, the error names both outcomes: which shortcut is
+    // active now and which one is saved.
+    #[test]
+    fn a_failed_save_and_failed_rollback_report_the_active_and_saved_shortcuts() {
+        let old: Shortcut = "ctrl+alt+u".parse().expect("chord");
+        let new: Shortcut = "ctrl+alt+k".parse().expect("chord");
+        let mut calls = 0;
+        let result = commit_shortcut(
+            Some(&new),
+            Some(&old),
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(())
+                } else {
+                    Err(ShortcutError::Backend("refused by the OS".into()))
+                }
+            },
+            || Err("disk full".to_owned()),
+        );
+        let Err(ShortcutError::Backend(m)) = result else {
+            panic!("{result:?}")
+        };
+        for part in [
+            "disk full",
+            "refused by the OS",
+            "active",
+            &new.to_string(),
+            "saved",
+            &old.to_string(),
+        ] {
+            assert!(m.contains(part), "{m:?} lacks {part:?}");
+        }
+    }
 
     // Requirement (review chunk B P2 settings/general.rs:263): a shortcut whose save fails is not
     // reported as changed, and the registration goes back to the stored (previous) one.
