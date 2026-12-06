@@ -177,9 +177,11 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
-  # Linux x64: built in manylinux_2_28 (AlmaLinux 8, glibc 2.28) as Deadbolt does, so the binary runs
+  # Linux x64 and arm64: built in manylinux_2_28 (AlmaLinux 8, glibc 2.28) as Deadbolt does, so the binary runs
   # on any distribution with glibc 2.28 or newer. Rune loads Wayland, X11 and the GPU drivers at run time, so the
-  # binary links only glibc and libgcc_s (checked below; libxkbcommon is linked, then dropped by --as-needed).
+  # binary links only glibc and libgcc_s (checked below). libxkbcommon is on the link line (Rune's xkbcommon crate),
+  # but only unreachable code calls it, so LLD's --as-needed drops it. rustc links x86_64 with LLD by default and
+  # aarch64 with GNU ld, which keeps the library NEEDED; the Build step makes aarch64 link with rust-lld too.
   # Packaging (AppImage + .tar.gz) runs on the host with appimagetool and the type2 runtime pinned by sha256.
   build-linux:
     name: Build Linux (${{ matrix.arch }})
@@ -196,8 +198,14 @@ jobs:
             builder: quay.io/pypa/manylinux_2_28_x86_64:2026.10.31-1@sha256:43f7ce12d79ed98b6dbfa3291d5afe389efd40a7e76de089959ffe99501b6edf
             appimagetool-sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
             runtime-sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-          # arm64 (ubuntu-24.04-arm, manylinux_2_28_aarch64, appimagetool/runtime aarch64) is left out: its binary
-          # NEEDs libxkbcommon.so.0 (not dropped by --as-needed there), which the Check step rejects (#19 follow-up).
+          - arch: arm64
+            runs-on: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            loader: ld-linux-aarch64.so.1
+            appimage-arch: aarch64
+            builder: quay.io/pypa/manylinux_2_28_aarch64:2026.10.31-1@sha256:724b504247662e1cf122590957c857211ec2d16b113ec134f92c570a2d01250f
+            appimagetool-sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+            runtime-sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 90
     env:
@@ -218,7 +226,14 @@ jobs:
             curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             export PATH="$HOME/.cargo/bin:$PATH"
             rustup toolchain install  # reads rust-toolchain.toml
+            if [[ $TARGET == aarch64-* ]]; then
+              # The rust-lld wrapper rustc itself uses for x86_64 (see the comment above the job).
+              gcc_ld="$(rustc --print sysroot)/lib/rustlib/$TARGET/bin/gcc-ld"
+              [[ -x $gcc_ld/ld.lld ]] || { echo "no rust-lld wrapper at $gcc_ld" >&2; exit 1; }
+              export RUSTFLAGS="-C link-arg=-fuse-ld=lld -C link-arg=-B$gcc_ld"
+            fi
             cargo build --release --locked -p headroom --bin headroom --target "$TARGET"
+            readelf -p .comment "target/$TARGET/release/headroom" | grep -i linker
             chown -R "$HOST_UID" target'
       - name: Fetch pinned AppImage tools
         run: |
@@ -282,6 +297,46 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
+  # Tray end-to-end on a virtual display: the AppImage registers a StatusNotifierItem with a minimal host
+  # (scripts/sni-host.py) on Xvfb, and a click on it opens the popup at the top-right corner. Screenshots, D-Bus
+  # replies and logs are artifact e2e-tray-linux-<arch>.
+  e2e-tray-linux:
+    name: Tray end-to-end Linux (${{ matrix.arch }})
+    needs: [plan, build-linux]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runs-on: ubuntu-24.04
+          - arch: arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist
+      - name: Install the display, bus, host and software GPU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb x11-utils xdotool imagemagick dbus python3-dbus \
+            python3-gi python3-tk mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+            libxcursor1 libxi6 libxrandr2
+      - name: Tray end-to-end
+        run: scripts/e2e-tray-linux.sh "$RUNNER_TEMP/dist/Headroom-$VERSION-linux-${{ matrix.arch }}.AppImage" "$RUNNER_TEMP/e2e"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tray-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: error
+
   # Detached GPG signatures (.asc) for the Linux files. Off unless HEADROOM_LINUX_SIGNING is 'true'.
   sign-linux:
     name: Sign Linux (${{ matrix.arch }})
@@ -289,7 +344,7 @@ jobs:
     if: vars.HEADROOM_LINUX_SIGNING == 'true'
     strategy:
       matrix:
-        arch: [x64]
+        arch: [x64, arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
