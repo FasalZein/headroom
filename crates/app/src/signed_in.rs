@@ -5,16 +5,16 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use headroom_core::refresh::{Engine, Event, LoginFingerprint, Outcome, Trigger};
+use headroom_core::refresh::{LoginFingerprint, SignedInRead};
 use headroom_core::token_refresh::{self, Refresher, SignedInAccount};
 use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, ApiKeyProvider,
-    DetectedAccount, HttpTransport, Provider, ProviderError, ProviderId, SecretStore, TokenRecord, UnixTime,
+    AccountId, AccountKey, AccountRecord, AccountSource, ApiKeyProvider, DetectedAccount, HttpRequest, HttpResponse,
+    HttpTransport, Provider, ProviderError, ProviderId, SecretStore, TokenRecord, TransportError, UnixTime,
     UsageReport,
 };
 use headroom_providers::oauth::{self, PendingSignIn};
 use headroom_providers::{
-    ClaudeProvider, CodexProvider, CursorProvider, OllamaProvider, OpenRouterProvider, ZaiProvider,
+    AmpProvider, ClaudeProvider, CodexProvider, CursorProvider, OllamaProvider, OpenRouterProvider, ZaiProvider,
 };
 use headroom_providers::{codex_sign_in, copilot, grok};
 
@@ -62,8 +62,11 @@ pub struct Readers<'a> {
     pub cursor: &'a CursorProvider,
     pub openrouter: &'a OpenRouterProvider,
     pub codex: &'a CodexProvider,
+    pub amp: &'a AmpProvider,
     pub grok: &'a dyn Provider,
     pub devin: &'a dyn Provider,
+    pub muse: &'a dyn Provider,
+    pub opencode: &'a dyn Provider,
 }
 
 /// The single-flight token refresh shared by every round (one gate per Account).
@@ -72,75 +75,38 @@ pub fn refresher() -> &'static Refresher {
     R.get_or_init(Refresher::new)
 }
 
-/// Reads each Account signed in inside Headroom through the refresh lifecycle in `engine`, the
-/// same one Detected Accounts go through (one read in flight, backoff, login broken, popup-open
-/// skip): only a read the lifecycle allows loads the token record, refreshes it when it expires
-/// (single flight, stored before use) and reads usage. A skipped Account keeps its latest reading.
-#[allow(clippy::too_many_arguments)]
-pub fn read_signed_in(
-    engine: &Mutex<Engine>,
+/// The Accounts signed in inside Headroom as a refresh round's second Account Source
+/// (`refresh::round`): the round's lifecycle decides whether each is read; a read loads the token
+/// record, refreshes it when it expires (single flight, stored before use) and reads usage.
+pub fn reads<'a>(
     accounts: &[AccountRecord],
-    readers: &Readers<'_>,
-    http: &dyn HttpTransport,
-    secrets: &dyn SecretStore,
-    refresher: &Refresher,
-    trigger: Trigger,
-    now: &dyn Fn() -> UnixTime,
-) -> Vec<AccountSnapshot> {
-    let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out = Vec::new();
-    for record in accounts {
-        let Some(account) = SignedInAccount::new(record) else {
-            continue;
-        };
-        let provider = account.provider();
-        if matches!(provider, ProviderId::Amp | ProviderId::Muse | ProviderId::OpenCode) {
-            eprintln!(
-                "headroom: {}: no in-app sign-in reader yet; {} skipped",
-                provider.name(),
-                record.id
-            );
-            continue;
-        }
-        let id = record.id.as_str();
-        let status = match token_refresh::load(&account, secrets) {
-            Err(reason) => AccountStatus::Failed(ProviderError::LoginBroken {
+    readers: &'a Readers<'a>,
+    http: &'a dyn HttpTransport,
+    secrets: &'a dyn SecretStore,
+    refresher: &'a Refresher,
+    now: &'a dyn Fn() -> UnixTime,
+) -> Vec<SignedInRead<'a>> {
+    accounts
+        .iter()
+        .filter_map(|record| SignedInAccount::new(record).map(|account| (account, record)))
+        .map(|(account, record)| {
+            let provider = account.provider();
+            let login = token_refresh::load(&account, secrets)
+                .map(|stored| LoginFingerprint::of(&login(record, stored)))
+                .map_err(|reason| ProviderError::LoginBroken {
+                    provider,
+                    reason: format!("{reason}; {}", relogin(provider)),
+                });
+            let record = record.clone();
+            SignedInRead {
+                id: record.id.to_string(),
                 provider,
-                reason: format!("{reason}; {}", relogin(provider)),
-            }),
-            Ok(stored) => {
-                let due = Event::Due {
-                    trigger,
-                    now: now(),
-                    login: LoginFingerprint::of(&login(record, stored)),
-                };
-                if !lock().apply(id, due) {
-                    match lock().latest(id) {
-                        Some(a) => a.status.clone(),
-                        None => continue,
-                    }
-                } else {
-                    let result = read_one(&account, record, readers, http, secrets, refresher, now);
-                    let outcome = Outcome::of(&result);
-                    lock().apply(id, Event::Finished { outcome, now: now() });
-                    match result {
-                        Ok(report) => AccountStatus::Ok(report),
-                        Err(e) => AccountStatus::Failed(e),
-                    }
-                }
+                label: record.label.clone(),
+                login,
+                read: Box::new(move || read_one(&account, &record, readers, http, secrets, refresher, now)),
             }
-        };
-        let a = AccountSnapshot {
-            id: id.to_owned(),
-            provider,
-            source: AccountSource::SignedIn,
-            label: record.label.clone(),
-            status,
-        };
-        lock().record(a.clone());
-        out.push(a);
-    }
-    out
+        })
+        .collect()
 }
 
 fn relogin(provider: ProviderId) -> String {
@@ -159,6 +125,51 @@ fn login(record: &AccountRecord, token: TokenRecord) -> DetectedAccount {
     }
 }
 
+/// A transport that remembers how the last request it sent ended: the token refresh's answer
+/// decides between a refused login and a failure worth retrying.
+struct Watch<'a> {
+    inner: &'a dyn HttpTransport,
+    last: Mutex<Option<Result<HttpResponse, TransportError>>>,
+}
+
+impl HttpTransport for Watch<'_> {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let result = self.inner.send(request);
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+        result
+    }
+}
+
+/// Why a token refresh failed, as a read outcome: no answer or a 5xx is a network failure (read
+/// again on the next round), 429 backs off, anything else (400 invalid_grant, 401, 403, a 2xx the
+/// Provider refuses, no request at all) is a broken login.
+pub fn refresh_failure(
+    provider: ProviderId,
+    answer: Option<&Result<HttpResponse, TransportError>>,
+    reason: String,
+) -> ProviderError {
+    match answer {
+        Some(Err(e)) => ProviderError::Network {
+            provider,
+            url: e.url.clone(),
+            reason: format!("token refresh: {}", e.reason),
+        },
+        Some(Ok(r)) if r.status == 429 => ProviderError::BackingOff {
+            provider,
+            retry_after_secs: r.header("retry-after").and_then(|v| v.trim().parse().ok()),
+        },
+        Some(Ok(r)) if r.status >= 500 => ProviderError::Network {
+            provider,
+            url: String::new(),
+            reason: format!("token refresh: {reason}"),
+        },
+        _ => ProviderError::LoginBroken {
+            provider,
+            reason: format!("{reason}; {}", relogin(provider)),
+        },
+    }
+}
+
 /// One read: the current token record (refreshed first when it expires), then the usage read.
 fn read_one(
     account: &SignedInAccount,
@@ -170,19 +181,22 @@ fn read_one(
     now: &dyn Fn() -> UnixTime,
 ) -> Result<UsageReport, ProviderError> {
     let provider = account.provider();
+    let watch = Watch {
+        inner: http,
+        last: Mutex::new(None),
+    };
     let refresh = |r: &TokenRecord| match provider {
-        ProviderId::Claude => oauth::refresh(&oauth::claude_client(), r, http, now()),
-        ProviderId::Cursor => readers.cursor.refresh(r, http),
-        ProviderId::Codex => codex_sign_in::refresh(&codex_sign_in::codex_client(), r, http, now()),
-        ProviderId::Grok => grok::refresh(r, http, now()),
+        ProviderId::Claude => oauth::refresh(&oauth::claude_client(), r, &watch, now()),
+        ProviderId::Cursor => readers.cursor.refresh(r, &watch),
+        ProviderId::Codex => codex_sign_in::refresh(&codex_sign_in::codex_client(), r, &watch, now()),
+        ProviderId::Grok => grok::refresh(r, &watch, now()),
+        ProviderId::Amp => readers.amp.refresh(r, &watch, now()),
         other => Err(format!("{}: no token refresh", other.name())),
     };
-    let token = refresher
-        .current(account, secrets, now(), &refresh)
-        .map_err(|reason| ProviderError::LoginBroken {
-            provider,
-            reason: format!("{reason}; {}", relogin(provider)),
-        })?;
+    let token = refresher.current(account, secrets, now(), &refresh).map_err(|reason| {
+        let last = watch.last.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_failure(provider, last.as_ref(), reason)
+    })?;
     let login = login(record, token);
     match provider {
         ProviderId::Claude => readers
@@ -203,10 +217,10 @@ fn read_one(
         ProviderId::Codex => readers
             .codex
             .read_with(&login, http, now(), crate::codex_signed_in::RELOGIN),
+        ProviderId::Amp => readers.amp.read_usage(&login, http, now()),
         ProviderId::Grok => readers.grok.read_usage(&login, http, now()),
         ProviderId::Devin => readers.devin.read_usage(&login, http, now()),
-        ProviderId::Amp | ProviderId::Muse | ProviderId::OpenCode => {
-            unreachable!("{} signed-in Accounts are skipped before the read", provider.name())
-        }
+        ProviderId::Muse => readers.muse.read_usage(&login, http, now()),
+        ProviderId::OpenCode => readers.opencode.read_usage(&login, http, now()),
     }
 }

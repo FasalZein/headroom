@@ -12,7 +12,7 @@ use crate::account::AccountSource;
 use crate::http::HttpTransport;
 use crate::provider::{DetectedAccount, Provider, ProviderError, ProviderId};
 use crate::snapshot::{AccountSnapshot, AccountStatus, Snapshot};
-use crate::usage::{UnixTime, UsageWindow};
+use crate::usage::{UnixTime, UsageReport, UsageWindow};
 
 /// First backoff step for HTTP 429: 5 minutes.
 pub const BACKOFF_BASE_SECS: u64 = 300;
@@ -263,14 +263,35 @@ pub struct Built {
     pub snapshot: Snapshot,
 }
 
-/// One refresh: detects every Provider's logins and reads each Account the lifecycle allows,
-/// outside the engine lock. Accounts it skips keep their latest reading. `now` is called per read.
-pub fn round(
+/// An Account signed in inside Headroom, as a round reads it (the second Account Source of a
+/// round). `read` loads the token record, refreshes it when due and reads usage; it runs only when
+/// the lifecycle allows a read, outside the engine lock.
+pub struct SignedInRead<'a> {
+    pub id: String,
+    pub provider: ProviderId,
+    pub label: String,
+    /// The stored login's fingerprint, or why there is no usable stored login (shown as is).
+    pub login: Result<LoginFingerprint, ProviderError>,
+    pub read: Box<dyn FnOnce() -> Result<UsageReport, ProviderError> + 'a>,
+}
+
+/// How a further Account Source (the Proxy Hub) puts its Accounts into the Snapshot; called under
+/// the engine lock when the round builds its Snapshot, after every read.
+pub type Merge<'a> = Box<dyn FnOnce(&Engine, &mut Snapshot) + 'a>;
+
+/// One refresh: detects every Provider's logins, reads each Detected and each signed-in Account the
+/// lifecycle allows (outside the engine lock), runs `more` (further sources), and then, under one
+/// lock, numbers the round and builds its Snapshot from every Account's latest reading. A Detected
+/// Account with the id of a signed-in one is not read (the in-app sign-in wins). Accounts the round
+/// skips keep their latest reading; a skip never writes one. `now` is called per read.
+pub fn round<'a>(
     engine: &Mutex<Engine>,
     providers: &[&dyn Provider],
+    signed_in: Vec<SignedInRead<'a>>,
     http: &dyn HttpTransport,
     trigger: Trigger,
     now: &dyn Fn() -> UnixTime,
+    more: &dyn Fn() -> Option<Merge<'a>>,
 ) -> Built {
     let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
     let mut order = Vec::new();
@@ -290,6 +311,9 @@ pub fn round(
             Ok(found) => {
                 for account in found {
                     let id = account_id(provider.id(), &account);
+                    if signed_in.iter().any(|s| s.id == id) {
+                        continue;
+                    }
                     order.push(id.clone());
                     read_account(
                         engine,
@@ -305,16 +329,72 @@ pub fn round(
             }
         }
     }
+    for s in signed_in {
+        order.push(s.id.clone());
+        let snapshot = |status| AccountSnapshot {
+            id: s.id.clone(),
+            provider: s.provider,
+            source: AccountSource::SignedIn,
+            label: s.label.clone(),
+            status,
+        };
+        let login = match s.login {
+            Ok(login) => login,
+            Err(e) => {
+                lock().record(snapshot(AccountStatus::Failed(e)));
+                continue;
+            }
+        };
+        let due = Event::Due {
+            trigger,
+            now: now(),
+            login,
+        };
+        if !lock().apply(&s.id, due) {
+            continue;
+        }
+        let result = guarded(s.provider, s.read);
+        let outcome = Outcome::of(&result);
+        let mut e = lock();
+        e.apply(&s.id, Event::Finished { outcome, now: now() });
+        e.record(snapshot(status_of(result)));
+    }
+    let merge = more();
     let mut e = lock();
     e.generation += 1;
-    let accounts = order.iter().filter_map(|id| e.latest.get(id).cloned()).collect();
+    let mut snapshot = Snapshot {
+        taken_at: now(),
+        accounts: order.iter().filter_map(|id| e.latest.get(id).cloned()).collect(),
+    };
+    if let Some(merge) = merge {
+        merge(&e, &mut snapshot);
+    }
     Built {
         generation: e.generation,
-        snapshot: Snapshot {
-            taken_at: now(),
-            accounts,
-        },
+        snapshot,
     }
+}
+
+fn status_of(result: Result<UsageReport, ProviderError>) -> AccountStatus {
+    match result {
+        Ok(report) => AccountStatus::Ok(report),
+        Err(e) => AccountStatus::Failed(e),
+    }
+}
+
+/// Runs one read; a read that panics ends as an unexpected response, so the Account's lifecycle
+/// still gets its Finished event and never stays Reading.
+fn guarded(
+    provider: ProviderId,
+    read: impl FnOnce() -> Result<UsageReport, ProviderError>,
+) -> Result<UsageReport, ProviderError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
+        Err(ProviderError::UnexpectedResponse {
+            provider,
+            url: String::new(),
+            reason: "the read panicked".into(),
+        })
+    })
 }
 
 /// Reads one Account if its lifecycle allows it now, through `http` and outside the engine lock,
@@ -339,12 +419,8 @@ pub fn read_account(
     if !lock().apply(id, due) {
         return;
     }
-    let result = provider.read_usage(account, http, now());
+    let result = guarded(provider.id(), || provider.read_usage(account, http, now()));
     let outcome = Outcome::of(&result);
-    let status = match result {
-        Ok(report) => AccountStatus::Ok(report),
-        Err(e) => AccountStatus::Failed(e),
-    };
     let mut e = lock();
     e.apply(id, Event::Finished { outcome, now: now() });
     e.record(AccountSnapshot {
@@ -352,7 +428,7 @@ pub fn read_account(
         provider: provider.id(),
         source,
         label: account.label.clone(),
-        status,
+        status: status_of(result),
     });
 }
 

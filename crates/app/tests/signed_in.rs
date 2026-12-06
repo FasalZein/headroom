@@ -7,15 +7,16 @@
 
 use std::sync::Mutex;
 
-use headroom::signed_in::{Readers, read_signed_in};
-use headroom_core::refresh::{Engine, Trigger};
+use headroom::signed_in::{Readers, reads};
+use headroom_core::refresh::{Engine, Trigger, round};
 use headroom_core::token_refresh::Refresher;
 use headroom_core::{
     AccountId, AccountKey, AccountRecord, AccountSource, AccountStatus, ChunkedStore, HttpResponse, MAX_ENTRY_BYTES,
     MemoryEntries, ProviderError, ProviderId, RecordedTransport, Secret, SecretStore, TokenRecord, UnixTime,
 };
 use headroom_providers::{
-    ClaudeProvider, CodexProvider, CursorProvider, DevinProvider, GrokProvider, OpenRouterProvider,
+    AmpProvider, ClaudeProvider, CodexProvider, CursorProvider, DevinProvider, GrokProvider, MuseProvider,
+    OpenCodeProvider, OpenRouterProvider,
 };
 
 /// One round over the signed-in `accounts` with a fresh engine per call unless one is passed.
@@ -51,24 +52,25 @@ fn read_with(
     let codex = CodexProvider::with_home("/nonexistent");
     let grok = GrokProvider::from_env();
     let devin = DevinProvider::from_env();
+    let (amp, muse) = (AmpProvider::new(), MuseProvider::new());
+    let opencode = OpenCodeProvider::new().with_auth_file("/nonexistent/auth.json");
     let readers = Readers {
         claude,
         cursor: &cursor,
         openrouter: &openrouter,
         codex: &codex,
+        amp: &amp,
         grok: &grok,
         devin: &devin,
+        muse: &muse,
+        opencode: &opencode,
     };
-    read_signed_in(
-        engine,
-        accounts,
-        &readers,
-        http,
-        secrets,
-        &Refresher::new(),
-        trigger,
-        &|| now,
-    )
+    let refresher = Refresher::new();
+    let clock = move || now;
+    let signed = reads(accounts, &readers, http, secrets, &refresher, &clock);
+    round(engine, &[], signed, http, trigger, &clock, &|| None)
+        .snapshot
+        .accounts
 }
 use headroom_providers::oauth::claude_client;
 
@@ -244,4 +246,102 @@ fn signed_in_cursor_account_is_read() {
     );
     assert_eq!(http.requests(), [usage]);
     assert_eq!(snaps[0].id, "cursor:user_1");
+}
+
+// Requirement (round-2 brief item 3): a token refresh that gets no answer is a network failure,
+// not a broken login: the Account is read again on the next scheduled round.
+#[test]
+fn unreachable_token_endpoint_is_retried_not_login_broken() {
+    let secrets = ChunkedStore::new(MemoryEntries::with_limit(MAX_ENTRY_BYTES), "test", MAX_ENTRY_BYTES).unwrap();
+    let key = AccountKey::for_account(&account().id).unwrap();
+    let old = TokenRecord {
+        access_token: Secret::new("old-access"),
+        refresh_token: Some(Secret::new("r1")),
+        expires_at: Some(UnixTime(NOW.0 - 5)),
+        provider_account_id: Some("u1".into()),
+    };
+    secrets.write(&key, &old.encode()).unwrap();
+    // No recorded answer for the token URL: the transport fails as with no network.
+    let http = RecordedTransport::new();
+    let engine = Mutex::new(Engine::new(None));
+    let first = read_with(
+        &engine,
+        Trigger::Scheduled,
+        &[account()],
+        &provider(),
+        &http,
+        &secrets,
+        NOW,
+    );
+    assert!(
+        matches!(first[0].status, AccountStatus::Failed(ProviderError::Network { .. })),
+        "{:?}",
+        first[0].status
+    );
+    read_with(
+        &engine,
+        Trigger::Scheduled,
+        &[account()],
+        &provider(),
+        &http,
+        &secrets,
+        UnixTime(NOW.0 + 600),
+    );
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "the next scheduled round tries the refresh again"
+    );
+    assert_eq!(TokenRecord::decode(&secrets.read(&key).unwrap().unwrap()).unwrap(), old);
+}
+
+// Requirement (round-2 brief item 4): an Amp Account signed in inside Headroom is read through the
+// same path; its 5-minute access token is refreshed at WorkOS first and the rotated refresh token
+// is stored before the usage read.
+#[test]
+fn signed_in_amp_account_refreshes_then_reads() {
+    let secrets = ChunkedStore::new(MemoryEntries::with_limit(MAX_ENTRY_BYTES), "test", MAX_ENTRY_BYTES).unwrap();
+    let amp_account = AccountRecord {
+        id: AccountId::new("amp:user_1"),
+        provider: ProviderId::Amp,
+        source: AccountSource::SignedIn,
+        label: "amp@example.com".into(),
+        hidden: false,
+    };
+    let key = AccountKey::for_account(&amp_account.id).unwrap();
+    let old = TokenRecord {
+        access_token: Secret::new("old"),
+        refresh_token: Some(Secret::new("rt-1")),
+        expires_at: Some(UnixTime(NOW.0 + 30)),
+        provider_account_id: Some("user_1".into()),
+    };
+    secrets.write(&key, &old.encode()).unwrap();
+    let amp = AmpProvider::new();
+    let token_url = amp.device_client().token_url;
+    let http = RecordedTransport::new()
+        .respond(
+            &token_url,
+            HttpResponse::json(200, r#"{"access_token":"new","refresh_token":"rt-2","expires_in":300}"#),
+        )
+        .respond(
+            amp.balance_url(),
+            HttpResponse::json(
+                200,
+                r#"{"result":{"displayText":"Signed in as amp@example.com (x)\nAmp Free: 61% remaining today (resets daily)"}}"#,
+            ),
+        );
+    let snaps = read_with(
+        &Mutex::new(Engine::new(None)),
+        Trigger::Scheduled,
+        &[amp_account],
+        &provider(),
+        &http,
+        &secrets,
+        NOW,
+    );
+    assert_eq!(http.requests(), [token_url, amp.balance_url()]);
+    assert!(matches!(snaps[0].status, AccountStatus::Ok(_)), "{:?}", snaps[0].status);
+    let stored = TokenRecord::decode(&secrets.read(&key).unwrap().unwrap()).unwrap();
+    assert_eq!(stored.refresh_token, Some(Secret::new("rt-2")));
+    assert_eq!(stored.expires_at, Some(UnixTime(NOW.0 + 300)));
 }

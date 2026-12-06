@@ -1,28 +1,20 @@
 //! Codex / ChatGPT Accounts signed in inside Headroom (ticket #12): browser OAuth at
 //! auth.openai.com with the device-code fallback (tray menu Add account → Codex, until the
-//! Settings window exists), the token record in the OS keychain, and its refresh. Detected
+//! Settings window exists), the token record in the OS keychain. Its refresh runs through headroom_core::token_refresh
+//! (signed_in::reads), single flight per Account, because OpenAI rotates refresh tokens. Detected
 //! Accounts (the Codex CLI's auth.json) never come here.
 
-use std::sync::Mutex;
 use std::time::Duration;
 
-use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSource, HttpTransport, ProviderId, SecretStore, TokenRecord, UnixTime,
-};
+use headroom_core::{AccountId, AccountKey, AccountRecord, AccountSource, HttpTransport, ProviderId, SecretStore};
 use headroom_providers::codex_sign_in::{self, DeviceEndpoints};
 use headroom_providers::device_code::{Clock, DeviceCode};
 use headroom_providers::oauth::{OAuthClient, PendingSignIn};
 
 /// How the user is told to sign in again after a broken login.
 pub const RELOGIN: &str = "sign in again with Add account → Codex";
-/// Refresh this long before the recorded expiry, so a read never races it.
-const REFRESH_MARGIN_SECS: i64 = 60;
 /// How long the browser flow waits for the redirect.
 const BROWSER_WAIT: Duration = Duration::from_secs(300);
-
-/// OpenAI rotates refresh tokens: two refreshes with the same token would break the login. Every
-/// refresh of a stored record holds this lock and re-reads the record inside it.
-static REFRESH: Mutex<()> = Mutex::new(());
 
 /// Where the sign-in talks to; `Endpoints::default()` is auth.openai.com.
 #[derive(Clone, Debug)]
@@ -81,44 +73,4 @@ pub fn sign_in_codex(
         .write(&entry, &login.record.encode())
         .map_err(|e| e.to_string())?;
     Ok(account)
-}
-
-fn stored(id: &AccountId, secrets: &dyn SecretStore) -> Result<(AccountKey, TokenRecord), String> {
-    let entry = AccountKey::for_account(id).map_err(|e| e.to_string())?;
-    let bytes = secrets
-        .read(&entry)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no keychain entry for {id}"))?;
-    let record = TokenRecord::decode(&bytes).map_err(|e| e.to_string())?;
-    Ok((entry, record))
-}
-
-fn due(record: &TokenRecord, now: UnixTime) -> bool {
-    record
-        .expires_at
-        .is_some_and(|exp| exp.0 <= now.0 + REFRESH_MARGIN_SECS)
-}
-
-/// The token record of a signed-in Codex Account, refreshed at `client`'s token endpoint (and
-/// stored again) when it expires within a minute.
-pub fn current_record(
-    id: &AccountId,
-    client: &OAuthClient,
-    http: &dyn HttpTransport,
-    secrets: &dyn SecretStore,
-    now: UnixTime,
-) -> Result<TokenRecord, String> {
-    let (_, record) = stored(id, secrets)?;
-    if !due(&record, now) {
-        return Ok(record);
-    }
-    let _one_refresh = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
-    // Another round may have refreshed while this one waited for the lock.
-    let (entry, record) = stored(id, secrets)?;
-    if !due(&record, now) {
-        return Ok(record);
-    }
-    let fresh = codex_sign_in::refresh(client, &record, http, now)?;
-    secrets.write(&entry, &fresh.encode()).map_err(|e| e.to_string())?;
-    Ok(fresh)
 }

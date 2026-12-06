@@ -16,7 +16,7 @@
 
 use headroom_core::{
     Allowance, Balance, DetectedAccount, DetectionError, HttpRequest, HttpTransport, Percent, Provider, ProviderError,
-    ProviderId, Secret, SignInMethod, Span, UnixTime, UsageReport, UsageWindow,
+    ProviderId, Secret, SignInMethod, Span, TokenRecord, UnixTime, UsageReport, UsageWindow,
 };
 use serde_json::Value;
 
@@ -141,6 +141,64 @@ impl AmpProvider {
             record: device_account::record(token, clock.now(), exp, account_id),
         })
     }
+}
+
+impl AmpProvider {
+    /// Refreshes the token record of an Amp Account signed in inside Headroom at WorkOS
+    /// (`user_management/authenticate`, grant_type refresh_token, the CLI's client id). Amp's
+    /// access tokens last about 5 minutes and every refresh rotates the refresh token; the
+    /// caller stores the answer before the next use (headroom_core::token_refresh).
+    pub fn refresh(
+        &self,
+        record: &TokenRecord,
+        http: &dyn HttpTransport,
+        now: UnixTime,
+    ) -> Result<TokenRecord, String> {
+        let refresh = record
+            .refresh_token
+            .as_ref()
+            .ok_or("the stored Amp token record has no refresh token")?;
+        let url = self.device_client().token_url;
+        let request = HttpRequest::post_form(
+            &url,
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", CLIENT_ID),
+                ("refresh_token", refresh.expose()),
+            ],
+        )
+        .header("Accept", "application/json");
+        let response = http.send(&request).map_err(|e| e.to_string())?;
+        if !(200..=299).contains(&response.status) {
+            return Err(format!("POST {url} answered HTTP {}", response.status));
+        }
+        refreshed(&response.body, record, now).map_err(|e| format!("POST {url}: {e}"))
+    }
+}
+
+/// The record after a WorkOS refresh answer: the new access token (its JWT `exp`, else
+/// `expires_in`), the rotated refresh token (the old one when the answer has none).
+pub fn refreshed(body: &[u8], previous: &TokenRecord, now: UnixTime) -> Result<TokenRecord, String> {
+    let doc: Value = serde_json::from_slice(body).map_err(|e| format!("body is not JSON: {e}"))?;
+    let text = |k: &str| doc.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let access = text("access_token").ok_or("access_token is missing or empty")?;
+    let exp = jwt::claims(access)
+        .ok()
+        .and_then(|c| c.get("exp").and_then(Value::as_i64))
+        .map(UnixTime)
+        .or_else(|| {
+            doc.get("expires_in")
+                .and_then(Value::as_i64)
+                .map(|s| UnixTime(now.0.saturating_add(s)))
+        });
+    Ok(TokenRecord {
+        access_token: Secret::new(access),
+        refresh_token: text("refresh_token")
+            .map(Secret::new)
+            .or_else(|| previous.refresh_token.clone()),
+        expires_at: exp,
+        provider_account_id: previous.provider_account_id.clone(),
+    })
 }
 
 fn display_text(doc: &Value) -> Option<String> {

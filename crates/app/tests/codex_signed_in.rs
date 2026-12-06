@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use headroom::codex_signed_in::{Endpoints, SignInUi, current_record, sign_in_codex};
+use headroom::codex_signed_in::{Endpoints, SignInUi, sign_in_codex};
+use headroom_core::token_refresh::{Refresher, SignedInAccount};
 use headroom_core::{
     AccountId, AccountKey, AccountSource, ChunkedStore, HttpRequest, HttpResponse, HttpTransport, MAX_ENTRY_BYTES,
     MemoryEntries, ProviderId, Secret, SecretStore, TokenRecord, TransportError, UnixTime,
@@ -261,10 +262,22 @@ fn expired_token_is_refreshed_once_and_stored() {
         .unwrap();
     let http = Queue::default().answer(TOKEN_URL, token_answer("acct-1", "r2", NOW + 864000));
     let client = endpoints(0).client;
-    let fresh = current_record(&id, &client, &http, &store, UnixTime(NOW)).unwrap();
+    let account = SignedInAccount::new(&headroom_core::AccountRecord {
+        id: id.clone(),
+        provider: headroom_core::ProviderId::Codex,
+        source: headroom_core::AccountSource::SignedIn,
+        label: "me@example.com".into(),
+        hidden: false,
+    })
+    .unwrap();
+    let refresher = Refresher::new();
+    let refresh = |r: &TokenRecord| headroom_providers::codex_sign_in::refresh(&client, r, &http, UnixTime(NOW));
+    let fresh = refresher.current(&account, &store, UnixTime(NOW), &refresh).unwrap();
     assert_eq!(fresh.expires_at, Some(UnixTime(NOW + 864000)));
     assert_eq!(fresh.refresh_token.as_ref().map(Secret::expose), Some("r2"));
-    let again = current_record(&id, &client, &http, &store, UnixTime(NOW + 1)).unwrap();
+    let again = refresher
+        .current(&account, &store, UnixTime(NOW + 1), &refresh)
+        .unwrap();
     assert_eq!(again.refresh_token.as_ref().map(Secret::expose), Some("r2"));
     let sent = http.sent();
     assert_eq!(sent.len(), 1, "the stored fresh record is used, no second refresh");

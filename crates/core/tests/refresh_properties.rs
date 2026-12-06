@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use headroom_core::refresh::{
-    BACKOFF_CAP_SECS, Engine, Event, Lifecycle, LoginFingerprint, Outcome, Trigger, backoff_secs, round, step, tightest,
+    BACKOFF_CAP_SECS, Built, Engine, Event, Lifecycle, LoginFingerprint, Merge, Outcome, SignedInRead, Step, Trigger,
+    backoff_secs, round, step, tightest,
 };
 use headroom_core::{
     AccountSnapshot, AccountSource, AccountStatus, DetectedAccount, DetectionError, HttpTransport, Percent, Provider,
@@ -57,6 +58,29 @@ fn no_read_while_login_broken_or_while_reading(tc: TestCase) {
             }
         };
         let s = step(state, event);
+        // Liveness: the cases where a read must start, with the exact next state.
+        if let Event::Due { trigger, now: t, login } = event {
+            let fresh = |last: Option<UnixTime>| trigger == Trigger::PopupOpen && last.is_some_and(|r| t.0 - r.0 < 30);
+            let must = match state {
+                Lifecycle::Idle { last_read } if !fresh(last_read) => Some(0),
+                Lifecycle::UnexpectedResponse { last_read } if !fresh(Some(last_read)) => Some(0),
+                Lifecycle::LoginBroken { login: broken, .. } if trigger == Trigger::RefreshNow || login != broken => {
+                    Some(0)
+                }
+                Lifecycle::BackingOff { until, strikes, .. } if t >= until => Some(strikes),
+                _ => None,
+            };
+            if let Some(strikes) = must {
+                assert_eq!(
+                    s,
+                    Step {
+                        next: Lifecycle::Reading { strikes, login },
+                        read: true
+                    },
+                    "{state:?} {event:?}"
+                );
+            }
+        }
         if s.read {
             match (state, event) {
                 (Lifecycle::LoginBroken { login: broken, .. }, Event::Due { trigger, login, .. }) => assert!(
@@ -82,6 +106,15 @@ fn backoff_respects_retry_after_and_cap(tc: TestCase) {
     let strikes = tc.draw(gs::integers::<u32>().min_value(1).max_value(80));
     let retry_after = tc.draw(gs::optional(gs::integers::<u64>()));
     let wait = backoff_secs(strikes, retry_after);
+    // The spec formula, computed independently in u128.
+    let oracle = (300u128 << (strikes - 1).min(100))
+        .max(u128::from(retry_after.unwrap_or(0)))
+        .min(3600);
+    assert_eq!(
+        u128::from(wait),
+        oracle,
+        "strikes {strikes}, Retry-After {retry_after:?}"
+    );
     assert!(wait <= BACKOFF_CAP_SECS, "{wait} > cap");
     assert!(
         wait >= retry_after.unwrap_or(0).min(BACKOFF_CAP_SECS),
@@ -306,7 +339,15 @@ fn rounds_isolate_failures_and_popup_opens_send_at_most_one_read(tc: TestCase) {
     let http = RecordedTransport::new();
     let t0 = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
     let at = |t: i64| move || UnixTime(t);
-    let first = round(&engine, &providers, &http, Trigger::Scheduled, &at(t0));
+    let first = round(
+        &engine,
+        &providers,
+        Vec::new(),
+        &http,
+        Trigger::Scheduled,
+        &at(t0),
+        &none,
+    );
     assert_eq!(good.reads[0].load(Ordering::SeqCst), 1);
     assert_eq!(failing.reads[0].load(Ordering::SeqCst), 1);
     let good_snap = first
@@ -318,13 +359,30 @@ fn rounds_isolate_failures_and_popup_opens_send_at_most_one_read(tc: TestCase) {
     assert!(matches!(good_snap.status, AccountStatus::Ok(_)), "{good_snap:?}");
     // Five popup opens within 10 seconds, starting 31 s after the read: at most one more read each.
     for i in 0..5 {
-        round(&engine, &providers, &http, Trigger::PopupOpen, &at(t0 + 31 + i * 2));
+        round(
+            &engine,
+            &providers,
+            Vec::new(),
+            &http,
+            Trigger::PopupOpen,
+            &at(t0 + 31 + i * 2),
+            &none,
+        );
     }
-    assert!(good.reads[0].load(Ordering::SeqCst) <= 2);
+    // Exactly one: the first open (31 s after the read) reads, the next four join or skip it.
+    assert_eq!(good.reads[0].load(Ordering::SeqCst), 2);
     assert!(failing.reads[0].load(Ordering::SeqCst) <= 2);
     // The next scheduled refresh still reads the good Account.
     let before = good.reads[0].load(Ordering::SeqCst);
-    let last = round(&engine, &providers, &http, Trigger::Scheduled, &at(t0 + 300));
+    let last = round(
+        &engine,
+        &providers,
+        Vec::new(),
+        &http,
+        Trigger::Scheduled,
+        &at(t0 + 300),
+        &none,
+    );
     assert_eq!(good.reads[0].load(Ordering::SeqCst), before + 1);
     let good_snap = last
         .snapshot
@@ -362,4 +420,240 @@ fn login_broken_records_when_it_broke(tc: TestCase) {
         },
     );
     assert_eq!(kept.next, Lifecycle::LoginBroken { login, since: at });
+}
+
+fn none<'a>() -> Option<Merge<'a>> {
+    None
+}
+
+fn report(pct: f64) -> UsageReport {
+    UsageReport {
+        subscription: None,
+        windows: vec![window(0, pct, None)],
+        balances: Vec::new(),
+        reset_credits: None,
+    }
+}
+
+fn percent_of(b: &Built, id: &str) -> f64 {
+    b.snapshot
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .and_then(|a| match &a.status {
+            AccountStatus::Ok(r) => Some(r.windows[0].percent_used.value()),
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
+// Requirement (#6 acceptance: after a 401 no further requests until Refresh now): a broken login
+// is not read by scheduled or popup rounds, and Refresh now reads it again every time.
+#[hegel::test(test_cases = 100)]
+fn refresh_now_retries_a_broken_login(tc: TestCase) {
+    let broken = Fake::new(vec![(
+        "x".into(),
+        Err(ProviderError::LoginBroken {
+            provider: ProviderId::Codex,
+            reason: "HTTP 401".into(),
+        }),
+    )]);
+    let providers: [&dyn Provider; 1] = [&broken];
+    let engine = Mutex::new(Engine::new(None));
+    let http = RecordedTransport::new();
+    let mut t = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let at = |t: i64| move || UnixTime(t);
+    round(
+        &engine,
+        &providers,
+        Vec::new(),
+        &http,
+        Trigger::Scheduled,
+        &at(t),
+        &none,
+    );
+    let mut want = 1;
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(10)) {
+        t += tc.draw(gs::integers::<i64>().min_value(0).max_value(7200));
+        let trigger = draw_trigger(&tc);
+        round(&engine, &providers, Vec::new(), &http, trigger, &at(t), &none);
+        if trigger == Trigger::RefreshNow {
+            want += 1;
+        }
+        assert_eq!(broken.reads[0].load(Ordering::SeqCst), want, "after {trigger:?}");
+    }
+}
+
+// Requirement (review P1, spec "in-app sign-in wins"): a Detected Account with the id of a
+// signed-in Account is not read at all, so the two never share a lifecycle.
+#[hegel::test(test_cases = 50)]
+fn a_signed_in_account_shadows_the_detected_one(tc: TestCase) {
+    let detected = Fake::new(vec![("x".into(), Ok(report(10.0)))]);
+    let providers: [&dyn Provider; 1] = [&detected];
+    let engine = Mutex::new(Engine::new(None));
+    let http = RecordedTransport::new();
+    let t = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let signed = vec![SignedInRead {
+        id: "codex:x".into(),
+        provider: ProviderId::Codex,
+        label: "x".into(),
+        login: Ok(LoginFingerprint::from_raw(1)),
+        read: Box::new(|| Ok(report(55.0))),
+    }];
+    let built = round(
+        &engine,
+        &providers,
+        signed,
+        &http,
+        draw_trigger(&tc),
+        &|| UnixTime(t),
+        &none,
+    );
+    assert_eq!(detected.reads[0].load(Ordering::SeqCst), 0);
+    assert_eq!(built.snapshot.accounts.len(), 1);
+    assert_eq!(built.snapshot.accounts[0].source, AccountSource::SignedIn);
+    assert_eq!(percent_of(&built, "codex:x"), 55.0);
+}
+
+// Requirement (review P2): a read that panics still finishes its lifecycle, so the next
+// scheduled round reads the Account again instead of leaving it Reading forever.
+#[test]
+fn a_panicking_read_does_not_leave_the_account_reading() {
+    let engine = Mutex::new(Engine::new(None));
+    let http = RecordedTransport::new();
+    let counter = AtomicUsize::new(0);
+    let reads = &counter;
+    let signed = |panic: bool| {
+        vec![SignedInRead {
+            id: "claude:y".into(),
+            provider: ProviderId::Claude,
+            label: "y".into(),
+            login: Ok(LoginFingerprint::from_raw(1)),
+            read: Box::new(move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if panic {
+                    panic!("provider bug");
+                }
+                Ok(report(1.0))
+            }),
+        }]
+    };
+    round(
+        &engine,
+        &[],
+        signed(true),
+        &http,
+        Trigger::Scheduled,
+        &|| UnixTime(0),
+        &none,
+    );
+    round(
+        &engine,
+        &[],
+        signed(false),
+        &http,
+        Trigger::Scheduled,
+        &|| UnixTime(1000),
+        &none,
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+// Requirement (review P1, PublishedMonotonic): with two overlapping rounds (B starts while A's
+// signed-in read is in flight; B builds before A's read ends or after A published), the published reading of an
+// Account never goes back to an older one, and once both are published the newest reading is shown.
+#[hegel::test(test_cases = 30)]
+fn overlapping_rounds_never_publish_an_older_reading(tc: TestCase) {
+    use std::sync::mpsc::channel;
+    let engine = Mutex::new(Engine::new(None));
+    let http = RecordedTransport::new();
+    let t0 = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let b_trigger = draw_trigger(&tc);
+    // B builds before A's read ends, or after A published.
+    let b_first = tc.draw(gs::booleans());
+    let published: Mutex<(u64, f64)> = Mutex::new((0, 0.0));
+    let publish = |b: &Built| {
+        let mut p = published.lock().unwrap();
+        if b.generation > p.0 {
+            let pct = percent_of(b, "claude:y");
+            assert!(pct >= p.1, "published reading went from {} back to {pct}", p.1);
+            *p = (b.generation, pct);
+        }
+    };
+    let login = LoginFingerprint::from_raw(7);
+    // A first read, so the Account has an older reading (10%).
+    let first = vec![SignedInRead {
+        id: "claude:y".into(),
+        provider: ProviderId::Claude,
+        label: "y".into(),
+        login: Ok(login),
+        read: Box::new(|| Ok(report(10.0))),
+    }];
+    publish(&round(
+        &engine,
+        &[],
+        first,
+        &http,
+        Trigger::Scheduled,
+        &|| UnixTime(t0),
+        &none,
+    ));
+    let (a_reading_tx, a_reading_rx) = channel::<()>();
+    let (a_go_tx, a_go_rx) = channel::<()>();
+    let (a_published_tx, a_published_rx) = channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let read = vec![SignedInRead {
+                id: "claude:y".into(),
+                provider: ProviderId::Claude,
+                label: "y".into(),
+                login: Ok(login),
+                read: Box::new(move || {
+                    a_reading_tx.send(()).unwrap();
+                    a_go_rx.recv().unwrap();
+                    Ok(report(20.0))
+                }),
+            }];
+            let built = round(
+                &engine,
+                &[],
+                read,
+                &http,
+                Trigger::RefreshNow,
+                &|| UnixTime(t0 + 600),
+                &none,
+            );
+            publish(&built);
+            a_published_tx.send(()).unwrap();
+        });
+        a_reading_rx.recv().unwrap();
+        // B: A's read is in flight, so B skips the Account; B builds only after A published.
+        let skipped = vec![SignedInRead {
+            id: "claude:y".into(),
+            provider: ProviderId::Claude,
+            label: "y".into(),
+            login: Ok(login),
+            read: Box::new(|| panic!("B must not read while A's read is in flight")),
+        }];
+        let wait = || -> Option<Merge<'_>> {
+            if !b_first {
+                a_go_tx.send(()).unwrap();
+                a_published_rx.recv().unwrap();
+            }
+            None
+        };
+        publish(&round(
+            &engine,
+            &[],
+            skipped,
+            &http,
+            b_trigger,
+            &|| UnixTime(t0 + 601),
+            &wait,
+        ));
+        if b_first {
+            a_go_tx.send(()).unwrap();
+        }
+    });
+    assert_eq!(published.lock().unwrap().1, 20.0, "the newest reading is published");
 }

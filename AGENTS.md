@@ -44,15 +44,19 @@ ubuntu-latest for every push and pull request.
 - `scripts/herdr-claude-reference.mjs`: herdr reference outputs for the Claude differential test
   (`crates/providers/tests/fixtures/claude/*.herdr.json`; last run against herdr 52f3fef).
 - `crates/app/src/signed_in.rs`: the Claude browser sign-in (tray menu "Add account: Claude") and
-  `read_signed_in`, the one read path for every Account signed in inside Headroom: each read goes through the
-  `refresh::Engine` lifecycle (backoff, login broken, popup-open skip, joins), then
+  `reads`, which turns every Account signed in inside Headroom into a `refresh::SignedInRead`, the second
+  Account Source of `refresh::round`: each read goes through the round's lifecycle (backoff, login broken, popup-open
+  skip, joins), then
   `headroom_core::token_refresh::Refresher::current` (refresh 60 s before expiry, one gate per Account: a second
   caller waits and reads the record the first stored; the new record is written before it is used). Only a
   `SignedInAccount` (built from an AccountRecord with source SignedIn) reaches a token endpoint.
   Token endpoints: Claude `oauth::refresh`, Codex `codex_sign_in::refresh`, Grok `grok::refresh`, Cursor
   `CursorProvider::refresh` (POST api2.cursor.sh/oauth/token, JSON grant_type/client_id
   `KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB`/refresh_token, from OpenUsage; `shouldLogout: true` is a refused refresh; a
-  missing refresh_token keeps the old one). A refused or failed refresh is a broken login.
+  missing refresh_token keeps the old one), Amp `AmpProvider::refresh` (form POST to WorkOS
+  authapi.ampcode.com/user_management/authenticate, grant_type refresh_token + the CLI client id; not run live).
+  `signed_in::refresh_failure`: a refresh with no answer or a 5xx is `Network` (read again next round), 429 backs off,
+  anything else (400 invalid_grant, 401/403, a refused 2xx) is a broken login.
 - Codex in-app sign-in (ticket #12, tray menu "Add account: Codex"): `providers/src/codex_sign_in.rs` + `app/src/codex_signed_in.rs`.
   Client `app_EMoamEEZ73f0CkXaXp7hrann`, redirect `http://localhost:1455/auth/callback` (fixed port: OpenAI accepts no
   other), token endpoint form-encoded. Port 1455 taken (a running Codex CLI login) → OpenAI's device flow, which is not
@@ -61,7 +65,7 @@ ubuntu-latest for every push and pull request.
   (from OpenUsage 98d8243 BrowserProviderLogins.swift; not yet run live). Account id `codex:<chatgpt_account_id>` from
   the access token claim `https://api.openai.com/auth`, the same value as auth.json `tokens.account_id`, so the
   Detected Account of the same login merges (`Snapshot::put_signed_in`). OpenAI rotates refresh tokens: refreshes run
-  through `signed_in::read_signed_in`'s Refresher (one gate per Account, record re-read inside it). Reset Credit count = wham/usage
+  through `token_refresh::Refresher` (one gate per Account, record re-read inside it). Reset Credit count = wham/usage
   `rate_limit_reset_credits.available_count` (herdr `codexCountOf`).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
@@ -74,7 +78,8 @@ ubuntu-latest for every push and pull request.
   keychain entry `proxy_hub`, URL → table `proxy_hub` (migration 4), Accounts → `accounts`). Hub Account id
   `<provider>:<chatgpt_account_id | email | proxy-hub/<auth_index>>`. A refused management key turns every known hub
   Account into login broken. `AccountStatus::Disabled` (feed status `disabled`) is a disabled auth file.
-  App: `crates/app/src/hub.rs` runs after the signed-in reads in `start_round`. Live read-only check:
+  App: `crates/app/src/hub.rs` `reads` is the round's last source (`round`'s `more`); its merge runs under the
+  round's build lock with each hub Account's latest reading. Live read-only check:
   `HEADROOM_HUB_KEY_FILE=<key file> cargo run -p headroom-providers --example proxy_hub_live` (2026-12-06 against the
   owner's CLIProxyAPI 127.0.0.1:8317: Claude, Codex and xAI read OK). CLIProxyAPI auth-files carry `id_token.chatgpt_account_id`
   for Codex (same as a Detected Codex id), only `email` for Claude and xAI.
@@ -99,13 +104,16 @@ ubuntu-latest for every push and pull request.
   server (`HEADROOM_OPENROUTER_BASE_URL`, test-endpoints build); screenshots set and unset, checks the feed.
 - `crates/core/src/refresh.rs`: the refresh scheduler. `Lifecycle` (idle, reading, backing off until, login broken,
   unexpected response) is the one state type and `step` the one transition function; `Engine::apply` is the only write
-  path. `round` detects and reads each Account the lifecycle allows, outside the engine lock, so overlapping rounds
-  (launch, popup open, Refresh now) join a read in flight instead of sending a second one; `Built.generation` lets the
-  app drop a slower round's older Snapshot. `tightest` is the tray's Usage Window selection.
+  path. `round` reads Detected Accounts, then signed-in ones (`SignedInRead`; a Detected Account with a signed-in
+  Account's id is not read), then `more` (the Proxy Hub), each outside the engine lock, so overlapping rounds
+  (launch, popup open, Refresh now) join a read in flight instead of sending a second one. After every read it numbers
+  the round and builds the Snapshot from `Engine.latest` under one lock; a skipped Account never writes `latest`.
+  So a published reading never goes back to an older one (property `overlapping_rounds_never_publish_an_older_reading`).
+  A read that panics finishes as an unexpected response (`catch_unwind`), never stuck in Reading. `tightest` is the tray's Usage Window selection.
 - App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings at launch (`tray_mode`, `pinned`); changing them needs a restart until the
-  Settings window lands. With no Account stored yet, the first 2 entries of `PROVIDERS` stand in for "first 2 added".
+  Settings window lands. With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
 - Notifications: core `notify` (`Notifier::observe` → `Alert`s with ledger keys; `unsent` marks them in the store's
   notification ledger, mark before post), app `notices.rs` (rune-notify post after every published read; a click opens
   the popup with that Account first). Ledger keys are stored, never rename: `threshold|<account>|<window>|<pct>|<cycle>`,
@@ -198,9 +206,9 @@ ubuntu-latest for every push and pull request.
 - Tokens of Detected Accounts are read and never refreshed; no request may go to a token endpoint for them.
 - Accounts signed in inside Headroom: token record in the keychain SecretStore under
   `AccountKey::for_account(<account id>)`, `AccountRecord` with source `SignedIn` in the state store; the app reads
-  them after the Detected round and drops a Detected Account with the same id (in-app sign-in wins,
-  `Snapshot::put_signed_in`). Signed-in readers: Claude, Codex, Cursor, Copilot, Grok, Devin, Ollama, OpenRouter,
-  Z.ai (`signed_in::read_signed_in`); Amp, Muse Code and OpenCode have none yet. The Cursor sign-in saves its
+  them in the same round as the Detected Accounts and does not read a Detected Account with the same id (in-app
+  sign-in wins). Every Provider has a signed-in reader (`signed_in::read_one`). Amp, Muse Code and OpenCode sign in
+  from the tray menu (`crates/app/src/device_sign_in.rs`, Account id `<key>:<provider account id>`). The Cursor sign-in saves its
   AccountRecord (`cursor:<user id>`) since 2026-12-06; a Cursor sign-in before that left a keychain entry only and
   needs a new sign-in to show.
 - Never print or commit a token. `Secret` redacts itself in Debug/Display; keep tokens in it. `HttpRequest` and
@@ -267,8 +275,8 @@ ubuntu-latest for every push and pull request.
 - Amp, Muse Code, OpenCode (ticket #15; endpoints and public clients from OpenUsage 98d8243): modules `amp`, `muse`,
   `opencode` with `device_client()` and `sign_in(http, clock, show)` → `device_account::SignedIn` (label + TokenRecord,
   `provider_account_id` always set). `DeviceClient.start_fields` carries OpenCode's `supports_org_scope=true`;
-  `DeviceToken.org_id` its workspace. Account ids: Amp = JWT `sub` (token lives 5 min, WorkOS refresh rotates; no
-  refresh code yet), Muse = `user_email`, OpenCode = `<user id>:<org id>` (reads send `x-opencode-org-id`, the plan read
+  `DeviceToken.org_id` its workspace. Account ids: Amp = JWT `sub` (token lives 5 min, WorkOS refresh rotates;
+  `AmpProvider::refresh`), Muse = `user_email`, OpenCode = `<user id>:<org id>` (reads send `x-opencode-org-id`, the plan read
   `x-org-id`). Amp usage is the `amp usage` text (result.displayText): tier dollars are a Usage Window only when the line
   names `period A to B`, else a balance; individual credits are a balance. Muse's /muse-code/key answer carries the
   account's Model API key: errors never quote the body. OpenCode Detected Account: `opencode-go` entry (type `api`)

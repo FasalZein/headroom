@@ -9,6 +9,7 @@
 // Windows release builds are GUI-subsystem: no console window opens behind the tray app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod device_sign_in;
 mod grok_sign_in;
 mod notices;
 mod place;
@@ -316,7 +317,7 @@ fn grok() -> GrokProvider {
     provider
 }
 
-fn opencode() -> OpenCodeProvider {
+pub(crate) fn opencode() -> OpenCodeProvider {
     let provider = OpenCodeProvider::new();
     #[cfg(feature = "test-endpoints")]
     let provider = match std::env::var("HEADROOM_OPENCODE_BASE_URL") {
@@ -584,36 +585,31 @@ fn start_round(trigger: Trigger) {
             &devin,
         ];
         let http = DirectTransport::new();
-        let mut built = refresh::round(&c.engine, &providers, &http, trigger, &now);
         let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
+        let (amp, muse) = (device_sign_in::amp(), device_sign_in::muse());
         let signed_openrouter = OpenRouterProvider::with_env_key(None);
         let readers = headroom::signed_in::Readers {
             claude: &claude,
             cursor: &cursor,
             openrouter: &signed_openrouter,
             codex: &codex,
+            amp: &amp,
             grok: &grok,
             devin: &devin,
+            muse: &muse,
+            opencode: &opencode,
         };
-        let signed = headroom::signed_in::read_signed_in(
-            &c.engine,
-            &signed_in,
-            &readers,
-            &http,
-            &system_store(),
-            headroom::signed_in::refresher(),
-            trigger,
-            &now,
-        );
-        // The same Account through two Account Sources shows once, the in-app sign-in first.
-        for a in signed {
-            built.snapshot.put_signed_in(a);
-        }
-        let hub = lock(&c.store)
-            .as_ref()
-            .map_or(Ok(None), |s| headroom_core::proxy_hub::configured(s, &system_store()));
+        let secrets = system_store();
+        let refresher = headroom::signed_in::refresher();
+        let signed = headroom::signed_in::reads(&signed_in, &readers, &http, &secrets, refresher, &now);
         let relayed: [&dyn Provider; 3] = [&claude, &codex, &grok];
-        headroom::hub::read_into(&mut built.snapshot, hub, &c.engine, &relayed, &http, trigger, &now);
+        let hub = || {
+            let hub = lock(&c.store)
+                .as_ref()
+                .map_or(Ok(None), |s| headroom_core::proxy_hub::configured(s, &system_store()));
+            headroom::hub::reads(hub, &c.engine, &relayed, &http, trigger, &now)
+        };
+        let built = refresh::round(&c.engine, &providers, signed, &http, trigger, &now, &hub);
         publish(built);
     });
 }
@@ -967,19 +963,23 @@ fn main() {
                 TrayTarget::Provider(p) => format!("Headroom · {}", p.name()),
                 TrayTarget::Tightest => "Headroom · tightest limit".into(),
             })
-            .menu(vec![
-                TrayItem::action("open", "Open Headroom"),
-                TrayItem::action("refresh", "Refresh now"),
-                TrayItem::Separator,
-                TrayItem::action("add-claude", "Add account: Claude"),
-                TrayItem::action("add:codex", "Add account: Codex"),
-                TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
-                TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
-                TrayItem::action("add:grok", "Add account: Grok"),
-                TrayItem::action("add:devin", "Add account: Devin"),
-                TrayItem::Separator,
-                TrayItem::action("quit", "Quit"),
-            ]);
+            .menu(
+                [
+                    TrayItem::action("open", "Open Headroom"),
+                    TrayItem::action("refresh", "Refresh now"),
+                    TrayItem::Separator,
+                    TrayItem::action("add-claude", "Add account: Claude"),
+                    TrayItem::action("add:codex", "Add account: Codex"),
+                    TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
+                    TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
+                    TrayItem::action("add:grok", "Add account: Grok"),
+                    TrayItem::action("add:devin", "Add account: Devin"),
+                ]
+                .into_iter()
+                .chain(device_sign_in::ITEMS.map(|(id, p)| TrayItem::action(id, format!("Add account: {}", p.name()))))
+                .chain([TrayItem::Separator, TrayItem::action("quit", "Quit")])
+                .collect(),
+            );
         let tray = Tray::new(spec, move |event| {
             let c = ctx();
             match event {
@@ -991,6 +991,9 @@ fn main() {
                 TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(),
                 TrayEvent::Menu(id) if id == "add:codex" => add_codex_account(),
                 TrayEvent::Menu(id) if id == "add:devin" => add_devin_account(),
+                TrayEvent::Menu(id) if let Some((_, p)) = device_sign_in::ITEMS.iter().find(|(i, _)| *i == id) => {
+                    device_sign_in::sign_in(*p)
+                }
                 TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
                     let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
                     open_popup(&c.app, rect, scale);
@@ -1037,12 +1040,29 @@ fn tray_targets(settings: &headroom_core::Settings, store: Option<&Store>) -> Ve
                             })
                         })
                         .unwrap_or_default();
-                    // Before any Account is stored, every Provider module stands in, in order.
-                    let source = if added.is_empty() { PROVIDERS.to_vec() } else { added };
-                    source.into_iter().take(2).collect()
+                    // No Account yet: one meter item, empty (docs/design.md, Tray).
+                    if added.is_empty() {
+                        return vec![TrayTarget::Tightest];
+                    }
+                    added.into_iter().take(2).collect()
                 }
             };
             pinned.into_iter().map(TrayTarget::Provider).collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement (docs/design.md, Tray: "No accounts: one meter item, empty"): with no Account
+    // stored, the default Pinned providers mode shows one item, not two stand-in Providers.
+    #[test]
+    fn no_accounts_one_tray_item() {
+        assert_eq!(
+            tray_targets(&headroom_core::Settings::default(), None),
+            vec![TrayTarget::Tightest]
+        );
     }
 }
