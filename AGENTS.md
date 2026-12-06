@@ -68,6 +68,10 @@ ubuntu-latest for every push and pull request.
   Detected Account of the same login merges (`Snapshot::put_signed_in`). OpenAI rotates refresh tokens: refreshes run
   through `token_refresh::Refresher` (one gate per Account, record re-read inside it). Reset Credit count = wham/usage
   `rate_limit_reset_credits.available_count` (herdr `codexCountOf`).
+- Launch at login (`crates/app/src/login_item.rs`): the Settings switch follows `rune::login_item_status()`, not the
+  stored setting. macOS `SMAppService.mainAppService` reports `notFound` for a bundle never registered (also ad-hoc
+  signed, outside /Applications; register then works), so `NotFound` reads as off. Errors show as sentences.
+  `scripts/e2e-login-item-macos.sh <out-dir>` needs passwordless sudo for `sfltool dumpbtm` (CI only).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
 - Proxy Hub (ticket #17, `crates/core/src/proxy_hub.rs`): `HubUrl` (loopback only: localhost, 127/8, [::1]; no path),

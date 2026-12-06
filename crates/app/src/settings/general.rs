@@ -1,10 +1,12 @@
 //! Settings → General: refresh interval, launch at login, appearance, menu bar mode and pinned providers.
 
 use super::*;
+use headroom::login_item;
 
 pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
     let secs = s.settings.refresh_interval.secs();
-    let launch = s.settings.launch_at_login;
+    let launch = login_item::switch_on(s.login_item);
+    let launch_line = login_item::status_line(s.login_item);
     col()
         .w_full()
         .child(setting_row(
@@ -32,15 +34,18 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
         .child(setting_row(
             "launch",
             "Launch at login",
-            Some(&s.login_item),
+            launch_line.as_deref(),
             switch("launch-switch", launch, ink).on_press(|s: &mut State| {
-                let on = !s.settings.launch_at_login;
+                let on = !login_item::switch_on(s.login_item);
                 match rune::set_login_item(on) {
                     Ok(status) => {
-                        s.login_item = format!("{status:?}");
-                        save_settings(s, |st| st.launch_at_login = on);
+                        s.login_item = status;
+                        save_settings(s, |st| st.launch_at_login = login_item::switch_on(status));
                     }
-                    Err(e) => s.message = Some(format!("Launch at login not changed: {e}")),
+                    Err(e) => {
+                        s.login_item = rune::login_item_status();
+                        s.message = Some(login_item::error_line(&e));
+                    }
                 }
             }),
             ink,

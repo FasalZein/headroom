@@ -9,5 +9,6 @@ pub mod history;
 pub mod hub;
 pub mod keychain;
 pub mod limits;
+pub mod login_item;
 pub mod metrics;
 pub mod signed_in;

@@ -74,7 +74,8 @@ pub struct State {
     hub_status: Option<String>,
     /// The last action's outcome or error, shown at the top of the window.
     message: Option<String>,
-    login_item: String,
+    /// What the OS reports for Headroom's login item; the Launch at login switch follows it.
+    login_item: rune::LoginItemStatus,
     /// A running sign-in's progress line (device code, waiting, done), shown in the sheet.
     sign_in: Option<String>,
     /// A row drag in progress: (row index it started on, index it would land on).
@@ -160,7 +161,7 @@ fn init(tab: Tab) -> State {
         hub_key: TextEdit::new(""),
         hub_status: None,
         message: None,
-        login_item: String::new(),
+        login_item: rune::LoginItemStatus::Disabled,
         sign_in: None,
         drag: None,
     };
@@ -192,7 +193,7 @@ fn reload(s: &mut State) {
         s.message = Some(e.to_string());
         Vec::new()
     });
-    s.login_item = format!("{:?}", rune::login_item_status());
+    s.login_item = rune::login_item_status();
 }
 
 fn rows(store: &Store) -> Result<Vec<Row>, String> {
