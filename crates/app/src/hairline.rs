@@ -117,6 +117,8 @@ impl Ink {
 pub mod ty {
     use rune::tok::TextStyle;
     pub const SUMMARY: TextStyle = TextStyle::new(14.0, 600.0).lh(18.0);
+    /// Dashboard and Settings window summary.
+    pub const WINDOW_SUMMARY: TextStyle = TextStyle::new(15.0, 600.0).lh(20.0);
     pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
     pub const NAME: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
     pub const PROVIDER: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);

@@ -9,6 +9,7 @@
 // Windows release builds are GUI-subsystem: no console window opens behind the tray app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod dashboard;
 mod device_sign_in;
 mod grok_sign_in;
 mod notices;
@@ -211,10 +212,77 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             None => shown,
         }
     });
+    let model = model_of(s, shown.as_ref());
+    let actions = view::Actions {
+        refresh: || start_round(Trigger::RefreshNow),
+        sign_in,
+        dashboard: open_dashboard,
+        // The Settings window is a separate ticket; until it lands the button closes the popup
+        // and says so in the log.
+        settings: || eprintln!("headroom: Settings requested; the Settings window is not built yet"),
+    };
+    view::popup::<Popup>(
+        &model,
+        s.sign_in.as_deref(),
+        &hairline::Ink::of(dark),
+        vibrancy,
+        view::list_cap(),
+        &actions,
+    )
+}
+
+/// The Dashboard window's view: the same model as the popup (no notification focus), plus metrics.
+fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
+    let (dark, _) = appearance(cx.system_dark());
+    let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
+    let model = model_of(s, shown.as_ref());
+    let input = dashboard::Input {
+        model: &model,
+        shown: shown.as_ref(),
+        renewals: &s.renewals,
+        now: now(),
+        today: view::today(),
+        h24: headroom::clock::uses_24h(),
+    };
+    let actions = dashboard::Actions {
+        refresh: || start_round(Trigger::RefreshNow),
+        sign_in,
+    };
+    dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
+}
+
+/// The open Dashboard window, cleared when it closes.
+static DASHBOARD: Mutex<Option<rune::WindowHandle>> = Mutex::new(None);
+
+/// Opens the Dashboard (popup button, tray menu), or brings the open one to the front.
+fn open_dashboard() {
+    let mut open = lock(&DASHBOARD);
+    if let Some(h) = open.as_ref() {
+        h.focus();
+        return;
+    }
+    let spec = rune::SharedWindowSpec::new("dashboard", "Headroom", dashboard::SIZE, dashboard_view)
+        .min_size(dashboard::MIN_SIZE)
+        // A standard titled window (the app's popup uses none).
+        .chrome(rune::Chrome {
+            full_size_content: false,
+            ..Default::default()
+        })
+        .on_close(|_, _| *lock(&DASHBOARD) = None);
+    let h = ctx().app.open_shared_window(spec);
+    h.focus();
+    eprintln!("headroom: Dashboard opened");
+    *open = Some(h);
+    drop(open);
+    start_round(Trigger::PopupOpen);
+}
+
+/// The popup's model for the shown Snapshot; the Dashboard draws the same one.
+fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
-    let model = view::model(&view::Input {
-        snapshot: shown.as_ref(),
+    view::model(&view::Input {
+        snapshot: shown,
         last_ok: &s.last_ok,
         retry_at: &retry_at,
         broken_since: &broken_since,
@@ -226,23 +294,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         today: view::today(),
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
-    });
-    let actions = view::Actions {
-        refresh: || start_round(Trigger::RefreshNow),
-        sign_in,
-        // The Dashboard (#24) and Settings windows are separate tickets; until they land the
-        // buttons close the popup and say so in the log.
-        dashboard: || eprintln!("headroom: Dashboard requested; the Dashboard window is not built yet"),
-        settings: || eprintln!("headroom: Settings requested; the Settings window is not built yet"),
-    };
-    view::popup::<Popup>(
-        &model,
-        s.sign_in.as_deref(),
-        &hairline::Ink::of(dark),
-        vibrancy,
-        view::list_cap(),
-        &actions,
-    )
+    })
 }
 
 /// Providers whose sign-in the tray menu starts; the popup's Sign in runs the same flow.
@@ -967,6 +1019,7 @@ fn main() {
                 [
                     TrayItem::action("open", "Open Headroom"),
                     TrayItem::action("refresh", "Refresh now"),
+                    TrayItem::action("dashboard", "Open Dashboard"),
                     TrayItem::Separator,
                     TrayItem::action("add-claude", "Add account: Claude"),
                     TrayItem::action("add:codex", "Add account: Codex"),
@@ -985,6 +1038,7 @@ fn main() {
             match event {
                 TrayEvent::Menu(id) if id == "quit" => c.app.quit(),
                 TrayEvent::Menu(id) if id == "refresh" => start_round(Trigger::RefreshNow),
+                TrayEvent::Menu(id) if id == "dashboard" => open_dashboard(),
                 TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
                 TrayEvent::Menu(id) if id == "add:copilot" => sign_in_copilot(),
                 TrayEvent::Menu(id) if id == "add:grok" => grok_sign_in::sign_in_grok(),

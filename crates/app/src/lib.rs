@@ -7,4 +7,5 @@ pub mod hairline;
 pub mod hub;
 pub mod keychain;
 pub mod limits;
+pub mod metrics;
 pub mod signed_in;
