@@ -15,6 +15,9 @@ pub(super) fn spend_hooks() -> reset_spend::Hooks {
         changed: |focus| {
             ctx().app.update(move |_, tx| {
                 if let Some(k) = focus {
+                    // The confirm step opens under its credit row; in the Dashboard drawer that can
+                    // be below the window's bottom edge, so scroll the focused button into view.
+                    tx.scroll_into_view(k.clone());
                     tx.focus_when_shown(k, true);
                 }
             })

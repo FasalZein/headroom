@@ -30,6 +30,7 @@ swiftc -O -o "$bin/window-id" scripts/window-id.swift 2>/dev/null
 swiftc -O -o "$bin/click" scripts/click.swift 2>/dev/null
 swiftc -O -o "$bin/key" scripts/key.swift 2>/dev/null
 swiftc -O -o "$bin/move" scripts/move.swift 2>/dev/null
+swiftc -O -o "$bin/window-bounds" scripts/window-bounds.swift 2>/dev/null
 port=$((20000 + RANDOM % 20000))
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$tmp"; }
@@ -65,6 +66,17 @@ open_popup() {
   done
   fail "cannot click the tray item of pid $app"
 }
+# Captures the popup: by window id, else (screencapture cannot always make an image from the
+# popup's window on the CI runner) the screen region of the window's bounds.
+cap() { # <window id> <png>
+  local b
+  /bin/rm -f "$2"
+  screencapture -x -o -l "$1" "$2" 2>/dev/null && [ -s "$2" ] && return
+  b=($("$bin/window-bounds" "$app"))
+  [ ${#b[@]} = 4 ] || return 1
+  echo "e2e: window capture failed; capturing the region ${b[*]}"
+  screencapture -x -R "${b[0]},${b[1]},${b[2]},${b[3]}" "$2"
+}
 press() { # <use|useN|cancel|primary|ok|toggle> [wait]: finds the button in a capture, clicks its centre
   local w xy
   for _ in $(seq 10); do
@@ -75,7 +87,7 @@ press() { # <use|useN|cancel|primary|ok|toggle> [wait]: finds the button in a ca
     sleep 0.5
   done
   [ ${#w[@]} = 3 ] || fail "no popup window to press $1 in"
-  screencapture -x -o -l "${w[0]}" "$tmp/press.png"
+  cap "${w[0]}" "$tmp/press.png"
   xy=($(python3 scripts/find-button.py "$tmp/press.png" "$1")) || fail "no $1 button"
   echo "e2e: press $1 at window ${w[1]},${w[2]} + ${xy[*]}"
   "$bin/click" "$(( w[1] + xy[0] ))" "$(( w[2] + xy[1] ))"
@@ -97,7 +109,7 @@ shoot() { # <png>
     sleep 0.3
   done
   [ -n "$id" ] || fail "no popup window for $1"
-  screencapture -x -o -l "$id" "$1"
+  cap "$id" "$1"
   echo "e2e: $1"
 }
 # Other e2e runs on this Mac click their own windows and take focus, which closes the popup:
@@ -108,7 +120,7 @@ press_until() { # <button> <expect> [wait]
     ensure_open
     id=$("$bin/window-id" "$app")
     [ -n "$id" ] || continue
-    screencapture -x -o -l "$id" "$tmp/check.png" || { sleep 0.5; continue; }
+    cap "$id" "$tmp/check.png" || { sleep 0.5; continue; }
     [ -n "$pressed" ] && python3 scripts/find-button.py "$tmp/check.png" "$2" >/dev/null 2>&1 && return
     if python3 scripts/find-button.py "$tmp/check.png" "$1" >/dev/null 2>&1; then
       press "$1" "${3:-0.8}"
@@ -130,7 +142,7 @@ expand() { # <n>
     id=$("$bin/window-id" "$app")
     [ -n "$id" ] || continue
     # A window that has just appeared may not be capturable yet.
-    screencapture -x -o -l "$id" "$tmp/check.png" || { sleep 0.5; continue; }
+    cap "$id" "$tmp/check.png" || { sleep 0.5; continue; }
     [ "$(uses "$tmp/check.png")" = $(( $1 + 1 )) ] && return
     press toggle 0.3
     w=($("$bin/window-id" "$app" --origin))
