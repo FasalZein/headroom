@@ -28,6 +28,7 @@ pub enum ProviderId {
     Muse,
     /// OpenCode Go, the OpenCode Console subscription.
     OpenCode,
+    Devin,
 }
 
 impl ProviderId {
@@ -44,6 +45,7 @@ impl ProviderId {
             ProviderId::Amp => "Amp",
             ProviderId::Muse => "Muse Code",
             ProviderId::OpenCode => "OpenCode",
+            ProviderId::Devin => "Devin",
         }
     }
 
@@ -61,6 +63,7 @@ impl ProviderId {
             ProviderId::Amp => "amp",
             ProviderId::Muse => "muse",
             ProviderId::OpenCode => "opencode",
+            ProviderId::Devin => "devin",
         }
     }
 
@@ -78,6 +81,7 @@ impl ProviderId {
             "amp" => Some(ProviderId::Amp),
             "muse" => Some(ProviderId::Muse),
             "opencode" => Some(ProviderId::OpenCode),
+            "devin" => Some(ProviderId::Devin),
             _ => None,
         }
     }
@@ -96,6 +100,7 @@ impl ProviderId {
             // Signed in inside Headroom only: the device-code sign-in is the way back.
             ProviderId::Amp | ProviderId::Muse => "Headroom (Add account)",
             ProviderId::OpenCode => "the OpenCode CLI (opencode auth login, with a new OpenCode Console API key)",
+            ProviderId::Devin => "the Devin CLI (devin auth login)",
         }
     }
 }

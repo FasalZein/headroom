@@ -109,28 +109,27 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// One sign-in attempt: the PKCE verifier, the state and the loopback listener.
-pub struct PendingSignIn {
-    client: OAuthClient,
-    verifier: Secret,
-    state: String,
+/// The loopback redirect listener on 127.0.0.1 with the state it expects back.
+pub struct Loopback {
     listener: TcpListener,
     redirect_uri: String,
+    path: &'static str,
+    state: String,
 }
 
-impl PendingSignIn {
-    /// Binds a loopback port on 127.0.0.1 and makes a fresh verifier and state.
-    pub fn start(client: OAuthClient) -> Result<Self, String> {
-        let listener = TcpListener::bind(("127.0.0.1", client.port))
-            .map_err(|e| format!("cannot bind 127.0.0.1:{}: {e}", client.port))?;
+impl Loopback {
+    /// Binds `port` (0: any free port) on 127.0.0.1 and makes a fresh state. `uri_host` is the
+    /// host written into the redirect URI (`localhost` or `127.0.0.1`, whichever the Provider
+    /// accepts); `path` its path.
+    pub fn bind(uri_host: &str, port: u16, path: &'static str) -> Result<Self, String> {
+        let listener =
+            TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let redirect_uri = format!("http://localhost:{port}{}", client.redirect_path);
         Ok(Self {
-            client,
-            verifier: Secret::new(random_token(32)?),
-            state: random_token(32)?,
             listener,
-            redirect_uri,
+            redirect_uri: format!("http://{uri_host}:{port}{path}"),
+            path,
+            state: random_token(32)?,
         })
     }
 
@@ -138,21 +137,9 @@ impl PendingSignIn {
         &self.redirect_uri
     }
 
-    /// The URL to open in the browser.
-    pub fn authorize_url(&self) -> String {
-        let mut url = format!(
-            "{}?client_id={}&response_type=code&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
-            self.client.authorize_url,
-            url_encode(self.client.client_id),
-            url_encode(&self.redirect_uri),
-            url_encode(&self.client.scopes.join(" ")),
-            pkce_challenge(self.verifier.expose()),
-            url_encode(&self.state),
-        );
-        for (k, v) in self.client.extra_params {
-            url.push_str(&format!("&{}={}", url_encode(k), url_encode(v)));
-        }
-        url
+    /// The state the redirect must carry back.
+    pub fn state(&self) -> &str {
+        &self.state
     }
 
     /// Waits for the browser's redirect and returns the authorization code. A redirect with a
@@ -186,7 +173,7 @@ impl PendingSignIn {
         BufReader::new(&stream).read_line(&mut line).ok()?;
         let target = line.split_whitespace().nth(1)?.to_string();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-        if path != self.client.redirect_path {
+        if path != self.path {
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             return None;
         }
@@ -214,11 +201,57 @@ impl PendingSignIn {
         );
         Some(result)
     }
+}
+
+/// One sign-in attempt: the PKCE verifier and the loopback listener with its state.
+pub struct PendingSignIn {
+    client: OAuthClient,
+    verifier: Secret,
+    loopback: Loopback,
+}
+
+impl PendingSignIn {
+    /// Binds a loopback port on 127.0.0.1 and makes a fresh verifier and state.
+    pub fn start(client: OAuthClient) -> Result<Self, String> {
+        let loopback = Loopback::bind("localhost", client.port, client.redirect_path)?;
+        Ok(Self {
+            client,
+            verifier: Secret::new(random_token(32)?),
+            loopback,
+        })
+    }
+
+    pub fn redirect_uri(&self) -> &str {
+        self.loopback.redirect_uri()
+    }
+
+    /// The URL to open in the browser.
+    pub fn authorize_url(&self) -> String {
+        let mut url = format!(
+            "{}?client_id={}&response_type=code&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
+            self.client.authorize_url,
+            url_encode(self.client.client_id),
+            url_encode(self.loopback.redirect_uri()),
+            url_encode(&self.client.scopes.join(" ")),
+            pkce_challenge(self.verifier.expose()),
+            url_encode(self.loopback.state()),
+        );
+        for (k, v) in self.client.extra_params {
+            url.push_str(&format!("&{}={}", url_encode(k), url_encode(v)));
+        }
+        url
+    }
+
+    /// Waits for the browser's redirect and returns the authorization code.
+    pub fn wait_for_code(&self, timeout: Duration) -> Result<Secret, String> {
+        self.loopback.wait_for_code(timeout)
+    }
 
     /// Exchanges the code for a token record at the client's token endpoint.
     pub fn exchange(&self, code: &Secret, http: &dyn HttpTransport, now: UnixTime) -> Result<TokenRecord, String> {
-        let state = self.client.exchange_sends_state.then_some(self.state.as_str());
-        exchange_code(&self.client, code, &self.verifier, &self.redirect_uri, state, http, now)
+        let state = self.client.exchange_sends_state.then_some(self.loopback.state());
+        let uri = self.loopback.redirect_uri();
+        exchange_code(&self.client, code, &self.verifier, uri, state, http, now)
     }
 }
 

@@ -20,6 +20,8 @@ ureq.workspace = true
 rusqlite.workspace = true
 # PKCE (SHA-256, OS random) for the Cursor and Claude sign-ins; already in the tree through rustls.
 ring = "0.17"
+# The Devin CLI's credentials.toml; the version already in the tree through Rune.
+toml = "1"
 
 [dev-dependencies]
 hegeltest.workspace = true

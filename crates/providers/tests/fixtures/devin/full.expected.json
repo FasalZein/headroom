@@ -1,0 +1,1 @@
+{"subscription":"Max","windows":[{"id":"devin:daily","label":"Daily","percent_used":0.0,"resets_at":1774080000,"duration_secs":86400},{"id":"devin:weekly","label":"Weekly","percent_used":60.0,"resets_at":1774166400,"duration_secs":604800}],"balances":[{"id":"devin:extra","label":"Extra usage balance","remaining_usd":964.22,"limit_usd":null}],"reset_credits":null}

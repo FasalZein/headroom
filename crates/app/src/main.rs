@@ -27,8 +27,8 @@ use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
 use headroom_providers::device_code::SystemClock;
 use headroom_providers::{
-    ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DirectTransport, GrokProvider, OllamaProvider,
-    OpenCodeProvider, OpenRouterProvider, ZaiProvider,
+    ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DevinProvider, DirectTransport, GrokProvider,
+    OllamaProvider, OpenCodeProvider, OpenRouterProvider, ZaiProvider,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
@@ -39,7 +39,7 @@ const POPUP_WIDTH: f32 = 360.0;
 /// The popup's height in points before its content is laid out (the AppSpec size).
 const POPUP_HEIGHT: f32 = 200.0;
 /// Every Provider module this build has, in the order they were added to Headroom.
-const PROVIDERS: [ProviderId; 8] = [
+const PROVIDERS: [ProviderId; 9] = [
     ProviderId::Codex,
     ProviderId::Claude,
     ProviderId::Cursor,
@@ -48,6 +48,7 @@ const PROVIDERS: [ProviderId; 8] = [
     ProviderId::OpenRouter,
     ProviderId::Zai,
     ProviderId::Grok,
+    ProviderId::Devin,
 ];
 
 struct Popup {
@@ -280,6 +281,53 @@ fn claude() -> ClaudeProvider {
     provider
 }
 
+fn devin() -> DevinProvider {
+    let provider = DevinProvider::from_env();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_DEVIN_BASE_URL") {
+        Ok(url) => provider.with_server(url),
+        Err(_) => provider,
+    };
+    provider
+}
+
+/// Tray menu Add account → Devin: browser sign-in off the UI thread, then a refresh.
+fn add_devin_account() {
+    let app = ctx().app.clone();
+    std::thread::spawn(move || {
+        let sign_in = match headroom_providers::devin::BrowserSignIn::start() {
+            Ok(s) => s,
+            Err(e) => return eprintln!("headroom: Devin sign-in: {e}"),
+        };
+        #[cfg(feature = "test-endpoints")]
+        let sign_in = match std::env::var("HEADROOM_DEVIN_TOKEN_URL") {
+            Ok(url) => sign_in.with_token_url(url),
+            Err(_) => sign_in,
+        };
+        let open = move |url: String| {
+            app.update(move |_, tx| {
+                if let Err(e) = tx.open_url(&url) {
+                    eprintln!("headroom: cannot open the browser for sign-in: {e}");
+                }
+            })
+        };
+        let (http, secrets) = (DirectTransport::new(), system_store());
+        let wait = Duration::from_secs(300);
+        match headroom::devin::sign_in_devin(sign_in, &devin(), &http, &secrets, wait, open) {
+            Ok(account) => {
+                if let Some(store) = lock(&ctx().store).as_ref()
+                    && let Err(e) = store.save_account(&account)
+                {
+                    eprintln!("headroom: Devin account not saved: {e}");
+                }
+                eprintln!("headroom: Devin account signed in: {}", account.id);
+                start_round(Trigger::RefreshNow);
+            }
+            Err(e) => eprintln!("headroom: Devin sign-in failed: {e}"),
+        }
+    });
+}
+
 /// Opens `url` in the default browser.
 fn open_in_browser(url: &str) -> std::io::Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
@@ -454,7 +502,17 @@ fn start_round(trigger: Trigger) {
         let claude = claude();
         let grok = grok();
         let opencode = opencode();
-        let providers: [&dyn Provider; 7] = [&codex, &cursor, &copilot, &openrouter, &claude, &grok, &opencode];
+        let devin = devin();
+        let providers: [&dyn Provider; 8] = [
+            &codex,
+            &cursor,
+            &copilot,
+            &openrouter,
+            &claude,
+            &grok,
+            &opencode,
+            &devin,
+        ];
         let http = DirectTransport::new();
         let mut built = refresh::round(&c.engine, &providers, &http, trigger, &now);
         let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
@@ -562,7 +620,8 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
             | ProviderId::Ollama
             | ProviderId::OpenRouter
             | ProviderId::Zai
-            | ProviderId::Grok => {
+            | ProviderId::Grok
+            | ProviderId::Devin => {
                 let record = match account.provider {
                     // Codex in-app sign-ins refresh their token (ticket #12).
                     ProviderId::Codex => headroom::codex_signed_in::current_record(
@@ -605,6 +664,7 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
                                 }
                                 ProviderId::Copilot => copilot::read_usage(&login, http, now()),
                                 ProviderId::Grok => grok().read_usage(&login, http, now()),
+                                ProviderId::Devin => devin().read_usage(&login, http, now()),
                                 other => {
                                     let provider: Box<dyn ApiKeyProvider> = match other {
                                         ProviderId::Ollama => Box::new(OllamaProvider::new()),
@@ -929,6 +989,7 @@ fn main() {
                 TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
                 TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
                 TrayItem::action("add:grok", "Add account: Grok"),
+                TrayItem::action("add:devin", "Add account: Devin"),
                 TrayItem::Separator,
                 TrayItem::action("quit", "Quit"),
             ]);
@@ -942,6 +1003,7 @@ fn main() {
                 TrayEvent::Menu(id) if id == "add:grok" => grok_sign_in::sign_in_grok(),
                 TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(),
                 TrayEvent::Menu(id) if id == "add:codex" => add_codex_account(),
+                TrayEvent::Menu(id) if id == "add:devin" => add_devin_account(),
                 TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
                     let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
                     open_popup(&c.app, rect, scale);

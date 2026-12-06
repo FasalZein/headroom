@@ -201,6 +201,16 @@ ubuntu-latest for every push and pull request.
   HTTP 412 "No personal team" = no Usage Window. `scripts/herdr-grok-reference.mjs` regenerates the differential reference.
   Fixtures are shaped from OpenUsage tests, not a live answer: the only local xAI token (pi's grok-cli) got HTTP 401 on
   2026-12-06. Test builds: `HEADROOM_GROK_BILLING_URL`.
+- Devin (`ProviderId::Devin`, key `devin`; endpoints and fields from OpenUsage 98d8243, no live Devin login on this Mac
+  on 2026-12-06): Detected Account from the Devin CLI's `~/.local/share/devin/credentials.toml` (`windsurf_api_key`,
+  optional `api_server_url`, used only when https), label "Devin CLI login" (the file names no user). Usage: Connect
+  POST `<server>/exa.seat_management_pb.SeatManagementService/GetUserStatus` with the key in the JSON body
+  (`metadata.apiKey`), not a header; shares arrive as *remaining* percent, int64 resets as strings, proto3 omits a
+  zero share (a reset with no share = used up). Sign-in (tray "Add account: Devin", `crates/app/src/devin.rs`): PKCE
+  at app.devin.ai/auth/cli/continue, redirect only `http://127.0.0.1:<port>/callback` (Devin refuses localhost),
+  POST api.devin.ai/auth/cli/token `{code, code_verifier}` → `{token}`, stored as `devin-session-token$<token>`
+  with no expiry or refresh, Account `devin:<email>[/<teamId>]`. `oauth::Loopback` is the shared redirect listener.
+  test-endpoints: `HEADROOM_DEVIN_BASE_URL` (usage server), `HEADROOM_DEVIN_TOKEN_URL`.
 - e2e scripts: other workers' headroom e2e runs may be up at the same time; address the app through System Events by
   pid (`first process whose unix id is $app`), not by the name "headroom" (that clicked another run's tray item).
 - Provider facts (checked live 2026-12-05 for OpenRouter; Ollama and Z.ai from OpenUsage v0.8 98d8243 + their 401 answers):
