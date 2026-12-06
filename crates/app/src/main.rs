@@ -1071,6 +1071,12 @@ fn main() {
         let rect = lock(&c.trays).first().and_then(|(_, t)| t.rect());
         open_popup(&c.app, rect, scale);
     });
+    // Test builds: open the Dashboard at launch (dark-mode e2e runs, where the opaque test popup
+    // never fades in).
+    #[cfg(feature = "test-endpoints")]
+    if std::env::var("HEADROOM_OPEN_DASHBOARD").as_deref() == Ok("1") {
+        open_dashboard();
+    }
     // The first poll reads at launch, so the Usage Feed exists before the popup first opens.
     app.handle().wake();
     app.run();

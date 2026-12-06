@@ -24,7 +24,7 @@ set -euo pipefail
 out=${1:?usage: scripts/e2e-dashboard-macos.sh <out-dir> [state ...]}
 shift
 states=("$@")
-[ ${#states[@]} -gt 0 ] || states=(populated first-fetch no-accounts)
+[ ${#states[@]} -gt 0 ] || states=(populated first-fetch no-accounts popup-button)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/.."
@@ -54,7 +54,10 @@ pids+=($!)
 app=
 start() { # <mode> <codex-home>
   local root="${ROOT:-$tmp/root-$RANDOM}"
-  HOME="$tmp/home" CODEX_HOME="$2" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
+  # The Dashboard opens at launch (HEADROOM_OPEN_DASHBOARD) for the state screenshots: the opaque
+  # dark test popup stays at window alpha 0 (seen 2026-12-06) and tray clicks are flaky while other
+  # runs share the menu bar. The popup's Dashboard button is driven once, in "popup-button".
+  HEADROOM_OPEN_DASHBOARD=${OPEN_AT_LAUNCH:-1} HOME="$tmp/home" CODEX_HOME="$2" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
     RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")
@@ -90,6 +93,17 @@ dash_refresh() {
   "$TMPDIR/hr-click" "$((x + w - 24 - 40))" "$((y + 28 + 30))"
   sleep 3
 }
+# Light: the popup (screenshot), then its Dashboard button. Dark: already open from launch.
+open_dash() { # <mode> [popup wait]
+  [ "${OPEN_AT_LAUNCH:-1}" = 1 ] && return 0
+  # A click on the tray item sometimes opens nothing while other runs share the menu bar: retry.
+  for _ in 1 2 3; do
+    open_popup "${2:-1.5}"
+    [ -n "$("$TMPDIR/hr-window-id" "$app")" ] && break
+  done
+  [ "${2:-}" = 0.5 ] || shoot "$out/popup-$1.png"
+  popup_dashboard
+}
 windows() { osascript -e "$(P) to count windows"; }
 shoot() { # <png>
   local id
@@ -114,23 +128,31 @@ state() { # <name> <mode>
     stop
     sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v+13d +%F)', 'monthly')"
     start "$2" "$tmp/codex"; unset ROOT
-    open_popup; shoot "$out/popup-$2.png"
-    popup_dashboard
-    echo "e2e: windows after the popup's Dashboard button: $(windows)"
+    open_dash "$2"
+    echo "e2e: windows after opening the Dashboard: $(windows)"
     echo "e2e: Dashboard opened count: $(grep -c "Dashboard opened" "$tmp/app.log" || true)"
     shoot "$out/dashboard-populated-$2.png"
     control '{"status":200,"used":97,"weekly":12}'; dash_refresh
     shoot "$out/dashboard-live-$2.png"
     control '{"status":401}'; dash_refresh
     shoot "$out/dashboard-login-expired-$2.png" ;;
+  popup-button)
+    [ "$2" = light ] || return 0
+    control '{"status":200,"used":42,"weekly":88}'
+    export OPEN_AT_LAUNCH=0; start "$2" "$tmp/codex"
+    before=$(grep -c 'Dashboard opened' "$tmp/app.log" || true)
+    open_dash "$2"; export OPEN_AT_LAUNCH=1
+    after=$(grep -c 'Dashboard opened' "$tmp/app.log" || true)
+    echo "e2e: popup Dashboard button: windows $(windows), Dashboard opened $((after - before)) time(s) by the button"
+    shoot "$out/dashboard-from-popup-$2.png" ;;
   first-fetch)
-    control '{"status":200,"used":42,"weekly":88,"delay":8}'; start "$2" "$tmp/codex"; open_popup 0.5; popup_dashboard
+    control '{"status":200,"used":42,"weekly":88,"delay":8}'; start "$2" "$tmp/codex"; open_dash "$2" 0.5
     shoot "$out/dashboard-first-fetch-$2.png" ;;
-  no-accounts) start "$2" "$tmp/nocodex"; open_popup; popup_dashboard; shoot "$out/dashboard-no-accounts-$2.png" ;;
+  no-accounts) start "$2" "$tmp/nocodex"; open_dash "$2"; shoot "$out/dashboard-no-accounts-$2.png" ;;
   esac
   stop
 }
-for mode in light dark; do
+for mode in ${MODES:-light dark}; do
   for s in "${states[@]}"; do state "$s" "$mode"; done
 done
 echo "e2e: usage reads served: $(grep -c 'wham/usage' "$tmp/srv/requests.log")"

@@ -152,6 +152,19 @@ ubuntu-latest for every push and pull request.
   server (control.json `delay`, `primary_reset_in`), captured with `screencapture -l <window id>` (scripts/window-id.swift)
   so other windows cannot cover the popup; then Escape and outside-click (scripts/click.swift) close checks. A popup
   open reads again only when the last read is over 30 s old (`POPUP_FRESH_SECS`): reopening sooner shows the old values.
+- Dashboard (#24, `crates/app/src/dashboard.rs`): a second window opened with Rune
+  `AppHandle::open_shared_window(SharedWindowSpec)`; it shares the popup's state `Popup`, so every `app.update` (each
+  published read) redraws it. It draws `view::model()` (the popup's model, without notification focus) plus
+  `headroom::metrics` (by_status, ranked, next_resets, next_renewals; Hegel properties) and `headroom::calendar`
+  (#26). A second window needs `.chrome(rune::Chrome { full_size_content: false, .. })`, else its content draws
+  under the traffic lights. Opened from the popup's Dashboard button and the tray menu's Open Dashboard (`open_dashboard`,
+  one window: a second open focuses it). Test-endpoints builds open it at launch with `HEADROOM_OPEN_DASHBOARD=1`.
+- `scripts/e2e-dashboard-macos.sh <out-dir> [state ...]` (MODES="light dark"): Dashboard states against the fake Codex
+  server. System Events cannot press Rune buttons by name: it clicks by window position (`scripts/click.swift`). On
+  2026-12-06 the opaque test popup with `HEADROOM_APPEARANCE=dark` on a dark system stayed at NSWindow alpha 0 (CGWindow
+  list: on-screen nil, alpha 0) and could not be clicked or captured; light and the real vibrancy popup showed. Tray
+  item clicks also opened nothing at times while other runs shared the menu bar, and a posted Control-click did not open
+  the Rune tray menu. Hence the launch hook.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
