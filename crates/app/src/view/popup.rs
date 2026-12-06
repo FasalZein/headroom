@@ -530,9 +530,10 @@ fn limit_menu_el<S: 'static>(
     row: El,
     account: &str,
     l: &hairline::Limit,
-    on_pick: fn(&str, &str, headroom::interact::LimitAction),
+    on_pick: fn(&[String], &str, headroom::interact::LimitAction),
 ) -> El {
-    let (account, window, pinned) = (account.to_owned(), l.window_id.clone(), l.pinned);
+    // The Accounts the pick writes to are the ones this row was built for (review C windows.rs:503).
+    let (account, window, pinned) = (l.pick_targets(account), l.window_id.clone(), l.pinned);
     row.on_secondary_press(move |_: &mut S, at, tx| {
         eprintln!("headroom: limit menu open");
         let entries = headroom::interact::limit_menu(pinned);

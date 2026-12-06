@@ -73,6 +73,7 @@ pub fn sheet(dark: bool) -> El {
         amount: None,
         amount_tip: None,
         reset_tip: None,
+        targets: None,
     };
     col()
         .w(720.0)

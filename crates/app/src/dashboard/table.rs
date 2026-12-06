@@ -92,9 +92,9 @@ pub(super) fn attach_menu<S: 'static>(
     if let Some(l) = limit {
         // The popup's limit menu: pin the limit to Priority or hide it (state store limit_prefs);
         // on a merged row it acts on every member's copy (windows::limit_action).
-        let (g, window) = (actions.limit, l.window_id.clone());
+        let (g, window, targets) = (actions.limit, l.window_id.clone(), l.pick_targets(id));
         return with_menu::<S, _>(e, input, actions, interact::limit_menu(l.pinned), move |a| {
-            g(&id_s, &window, a)
+            g(&targets, &window, a)
         });
     }
     // The popup's Account menu, from the same view model (one capability rule for both windows).
@@ -682,7 +682,12 @@ mod stale_tests {
             flip: |_| {},
             account: |_, _| {},
             provider: |_, _| {},
-            limit: |a, w, act| PICKS.lock().expect("picks").push(format!("{a} {w} {act:?}")),
+            limit: |a, w, act| {
+                PICKS
+                    .lock()
+                    .expect("picks")
+                    .push(format!("{} {w} {act:?}", a.join("+")))
+            },
             menu: |m| *OPENED.lock().expect("menu") = Some(m),
         };
         window::<S>(&input, &Ink::of(false), &actions)

@@ -326,6 +326,7 @@ mod tests {
             amount_tip: None,
             reset_tip: None,
             thresholds: headroom_core::AlertThresholds::DEFAULT,
+            targets: None,
         }
     }
 

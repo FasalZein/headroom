@@ -217,6 +217,7 @@ pub(super) fn limit_of(
                 pace: percent.zip(elapsed).map(|(p, e)| Pace::of(p, e).text()),
                 stale,
                 thresholds,
+                targets: None,
             }
         }
     }

@@ -145,8 +145,9 @@ pub struct Actions {
     pub account: fn(&str, AccountAction),
     /// A merged Account's right-click menu item (the popup's Provider menu).
     pub provider: fn(ProviderId, ProviderAction),
-    /// A limit row's right-click menu item: Account id, Usage Window id.
-    pub limit: fn(&str, &str, LimitAction),
+    /// A limit row's right-click menu item: the Accounts it writes to (`Limit::pick_targets`),
+    /// Usage Window id.
+    pub limit: fn(&[String], &str, LimitAction),
     /// Opens (Some) or closes (None) the in-window menu.
     pub menu: fn(Option<Menu>),
 }

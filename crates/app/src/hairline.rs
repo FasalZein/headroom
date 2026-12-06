@@ -195,6 +195,16 @@ pub struct Limit {
     pub reset_tip: Option<String>,
     /// The user's warn and critical thresholds (Settings → Alerts).
     pub thresholds: AlertThresholds,
+    /// The stored Accounts a limit menu pick writes to, fixed when the row was built: a merged
+    /// card's members reporting this window (review C windows.rs:503). None: the row's own Account.
+    pub targets: Option<Vec<String>>,
+}
+
+impl Limit {
+    /// The Accounts a limit menu pick on this row of Account `account` acts on.
+    pub fn pick_targets(&self, account: &str) -> Vec<String> {
+        self.targets.clone().unwrap_or_else(|| vec![account.to_owned()])
+    }
 }
 
 impl Limit {

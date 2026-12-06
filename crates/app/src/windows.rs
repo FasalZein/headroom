@@ -246,6 +246,9 @@ pub(super) fn presented_model(s: &Popup, listed: Option<&Snapshot>) -> (view::Mo
         Some(p) => {
             let mut model = model_of(s, Some(&p.shown), &p.pinned, &p.limit_prefs, &p.merged);
             view::attach_owners(&mut model, &p.visible, &prefs, now());
+            if let Some(listed) = listed {
+                attach_limit_targets(&mut model, listed, &p.shown);
+            }
             model
         }
         None => {
@@ -509,36 +512,60 @@ pub(crate) static LIMIT_PREFS: Mutex<Vec<headroom_core::LimitPref>> = Mutex::new
 /// A limit menu pick (popup, Dashboard): stores the choice, then redraws. On a merged card (Unify
 /// Accounts) it acts on every member Account's copy of the limit (OpenUsage "Pin and Hide on a
 /// unified row act on every account's copy"): the merged card is no stored Account.
-pub(crate) fn limit_action(account: &str, window: &str, action: headroom::interact::LimitAction) {
+pub(crate) fn limit_action(accounts: &[String], window: &str, action: headroom::interact::LimitAction) {
     eprintln!("headroom: limit menu {window} {action:?}");
-    let (account, window) = (account.to_owned(), window.to_owned());
-    ctx().app.update(move |s, _| {
-        // A merged card is told by the presentation, never by its id's text (review chunk B
-        // closure P1 view/model.rs:439): a stored Account may have an id like `<provider>:unified`.
-        let presented_now = s.snapshot.as_ref().map(|snap| {
-            let listed = in_user_order(view::without_hidden(snap, &s.hidden));
-            let p = presented(s, &listed, &lock(&PREFS));
-            (listed, p)
-        });
-        let Some((listed, p)) = presented_now.filter(|(_, p)| p.merged.contains(&account)) else {
-            save_limit_action(std::slice::from_ref(&account), &window, action);
-            return;
-        };
-        let Some(card) = p.shown.accounts.iter().find(|a| a.id == account) else {
-            eprintln!("headroom: limit menu: the merged card is no longer shown");
-            return;
-        };
-        let reports = |id: &str| {
-            listed.accounts.iter().any(|a| {
-                a.id == id && matches!(&a.status, headroom_core::AccountStatus::Ok(r) if r.windows.iter().any(|w| w.id == window))
-            })
-        };
-        let members: Vec<String> = view::unified_members(&listed, &p.shown, card.provider)
+    // The targets were fixed when the row was drawn (a merged card's members then).
+    if accounts.is_empty() {
+        return eprintln!("headroom: limit menu: no stored Account to change");
+    }
+    save_limit_action(accounts, window, action);
+    ctx().app.update(|_, _| {});
+}
+
+/// Fixes on each limit row of a merged card (All usage and Priority) the member Accounts of
+/// `listed` reporting that window: a pick writes to exactly these, whatever reads land before it
+/// (review C windows.rs:503).
+/// Merged cards are told by the presentation (`dashboard::merged_ids`), never by an id's text.
+pub(super) fn attach_limit_targets(model: &mut view::Model, listed: &Snapshot, shown: &Snapshot) {
+    let merged = dashboard::merged_ids(listed, shown);
+    let merged_provider = |id: &str| {
+        merged
+            .iter()
+            .any(|m| m == id)
+            .then(|| shown.accounts.iter().find(|a| a.id == id).map(|a| a.provider))
+            .flatten()
+    };
+    let targets = |provider: ProviderId, window: &str| -> Vec<String> {
+        view::unified_members(listed, shown, provider)
             .into_iter()
-            .filter(|m| reports(m))
-            .collect();
-        save_limit_action(&members, &window, action);
-    });
+            .filter(|m| {
+                listed.accounts.iter().any(|a| {
+                    a.id == *m
+                        && matches!(&a.status, headroom_core::AccountStatus::Ok(r) if r.windows.iter().any(|w| w.id == window))
+                })
+            })
+            .collect()
+    };
+    for sec in &mut model.sections {
+        for a in &mut sec.accounts {
+            if let Some(p) = merged_provider(&a.id) {
+                for l in &mut a.limits {
+                    l.targets = Some(targets(p, &l.window_id));
+                }
+            }
+        }
+    }
+    let pri = &mut model.priority;
+    for r in pri
+        .sections
+        .iter_mut()
+        .flat_map(|s| s.rows.iter_mut())
+        .chain(pri.used_up.iter_mut())
+    {
+        if let Some(p) = merged_provider(&r.account_id) {
+            r.limit.targets = Some(targets(p, &r.limit.window_id));
+        }
+    }
 }
 
 /// Stores `action` on the limit `window` of each Account in `accounts` (no redraw).
@@ -995,4 +1022,88 @@ pub(crate) fn snap_popup(state: &str) {
         ..AppSpec::new("Headroom", (360.0, 900.0), || (), snap_view)
     })
     .run();
+}
+
+#[cfg(test)]
+mod limit_target_tests {
+    use super::*;
+    use headroom_core::{
+        AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderError, UsageReport, UsageWindow,
+    };
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn acct(id: &str, ok: bool) -> AccountSnapshot {
+        AccountSnapshot {
+            id: id.into(),
+            provider: ProviderId::Claude,
+            source: AccountSource::Detected,
+            label: id.into(),
+            status: if ok {
+                AccountStatus::Ok(UsageReport {
+                    subscription: None,
+                    balances: Vec::new(),
+                    reset_credits: None,
+                    windows: vec![UsageWindow {
+                        id: "week".into(),
+                        label: "Weekly".into(),
+                        percent_used: Percent::clamped(40.0).expect("finite"),
+                        resets_at: Some(UnixTime(NOW + 3600)),
+                        duration_secs: Some(7 * 86_400),
+                    }],
+                })
+            } else {
+                AccountStatus::Failed(ProviderError::LoginBroken {
+                    provider: ProviderId::Claude,
+                    reason: "expired".into(),
+                })
+            },
+        }
+    }
+
+    fn merged_week_targets(listed: &Snapshot) -> Vec<String> {
+        let mut prefs = headroom_core::display::DisplayPrefs::default();
+        prefs.unify.claude = true;
+        let shown = dashboard::displayed(listed, &prefs, &[], UnixTime(NOW));
+        let merged = dashboard::merged_ids(listed, &shown);
+        let mut model = view::model(&view::Input {
+            merged: &merged,
+            snapshot: Some(&shown),
+            last_ok: &[],
+            retry_at: &|_| None,
+            broken_since: &|_| None,
+            reading: false,
+            interval_secs: 300,
+            order: &[ProviderId::Claude],
+            now: UnixTime(NOW),
+            h24: true,
+            sign_in: &[],
+            thresholds: headroom_core::AlertThresholds::DEFAULT,
+            prefs,
+            pinned: &[],
+            limit_prefs: &[],
+            use_it_or_lose_it: false,
+        });
+        attach_limit_targets(&mut model, listed, &shown);
+        let card = model
+            .sections
+            .iter()
+            .flat_map(|s| &s.accounts)
+            .find(|a| a.id == "claude:unified")
+            .expect("merged card");
+        card.limits[0].pick_targets(&card.id)
+    }
+
+    // Requirement (review C windows.rs:503; upstream "Pin and Hide on a unified row act on every
+    // account's copy"): a merged row's menu writes to the members it was drawn for: A+B while B
+    // reads, A+C after a read swaps them, and never the merged card's own id.
+    #[test]
+    fn merged_rows_carry_the_members_they_were_drawn_for() {
+        let snap = |b: bool, c: bool| Snapshot {
+            taken_at: UnixTime(NOW),
+            accounts: vec![acct("claude:a", true), acct("claude:b", b), acct("claude:c", c)],
+        };
+        assert_eq!(merged_week_targets(&snap(true, false)), ["claude:a", "claude:b"]);
+        assert_eq!(merged_week_targets(&snap(false, true)), ["claude:a", "claude:c"]);
+    }
 }
