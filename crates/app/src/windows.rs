@@ -38,9 +38,11 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         .iter()
         .flat_map(|snap| snap.accounts.iter().flat_map(|a| [a.label.as_str(), a.id.as_str()]))
         .collect();
+    // Sign-in progress wins over a share's outcome (separate lines, one place).
     let top = s
         .sign_in
         .as_deref()
+        .or(s.shares.line.as_deref())
         .map(|l| headroom::privacy::redact_text(l, &names, model.prefs.privacy_mode));
     view::popup::<Popup>(
         &model,
@@ -535,7 +537,7 @@ pub(crate) fn share_account(id: &str) {
             },
             dark: false,
         };
-        copy_card(card);
+        copy_card(card, s.shares.begin());
     });
 }
 
@@ -547,29 +549,25 @@ pub(crate) fn share_priority() {
             .as_ref()
             .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
         let model = popup_model(s, shown.as_ref());
-        copy_card(crate::share::Card {
-            body: crate::share::Body::Priority(crate::share::card_priority(&model.priority)),
-            dark: false,
-        });
+        let generation = s.shares.begin();
+        copy_card(
+            crate::share::Card {
+                body: crate::share::Body::Priority(crate::share::card_priority(&model.priority)),
+                dark: false,
+            },
+            generation,
+        );
     });
 }
 
-/// Renders a share card on a worker, copies it and shows the outcome at the top of the popup.
-fn copy_card(card: crate::share::Card) {
+/// Renders share request `generation` on a worker; the UI thread copies it unless a newer request
+/// came (share::deliver) and shows the outcome at the top of the popup.
+fn copy_card(card: crate::share::Card, generation: u64) {
     std::thread::spawn(move || {
-        let result =
-            crate::share::render(card).and_then(|(w, h, rgba)| crate::share::copy(w, h, rgba).map(|()| (w, h)));
-        let line = match result {
-            Ok((w, h)) => {
-                eprintln!("headroom: share card copied {w}x{h}");
-                "Card copied to the clipboard.".to_owned()
-            }
-            Err(e) => {
-                eprintln!("headroom: {e}");
-                e
-            }
-        };
-        ctx().app.update(move |s, _| s.sign_in = Some(line));
+        let rendered = crate::share::render(card);
+        ctx()
+            .app
+            .update(move |s, tx| crate::share::deliver(s, tx, |s: &mut Popup| &mut s.shares, generation, rendered));
     });
 }
 

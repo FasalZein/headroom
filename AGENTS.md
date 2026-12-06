@@ -387,7 +387,7 @@ build, `HEADROOM_SNAP_SETTINGS=<page>` seeds a temp store and renders through Ru
 bubble look is `kit::tooltip_look`, installed by `hairline::focus_ring`; CI proof `scripts/e2e-tooltip-macos.sh`.
 Unify in the popup: `windows::popup_model` merges through `dashboard::displayed` (as the Dashboard) and
 `view::attach_owners` gives a unified card one credit view per owning Account (Use spends that Account's credit).
-`scripts/e2e-unify-macos.sh` uses `CLIPROXY_SECOND_CODEX=1` (fake hub lists two enabled Codex logins). Share screenshot: `share.rs` (Rune `render::{Gpu, Offscreen, Renderer}` + `Runtime` offscreen, arboard clipboard);
+`scripts/e2e-unify-macos.sh` uses `CLIPROXY_SECOND_CODEX=1` (fake hub lists two enabled Codex logins). Share screenshot: `share.rs` (Rune `render::{Gpu, Offscreen, Renderer}` + `Runtime` offscreen; the PNG goes through Rune's clipboard worker, `Tx::copy_rich_then`, newest request only: `share::Shares` / `share::deliver`);
 `HEADROOM_SNAP_SHARE=<png>` (test-endpoints) writes the card PNG with no window. Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]` (fixture = mockup key 1 data) (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
 `windows::snap_popup`: a fixed Snapshot under each display-preference state, light + dark). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
 <png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).

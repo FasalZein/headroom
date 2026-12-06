@@ -109,6 +109,8 @@ struct Popup {
     /// A pop-up menu drawn in the window where the platform has no native menus (Linux), and
     /// whether the Dashboard (not the popup) asked for it.
     menu: Option<(bool, rune::PopupMenuRequest)>,
+    /// Share screenshot / Priority copy requests and their outcome line.
+    shares: share::Shares,
     /// JetBrains Mono registered (first poll).
     fonts_added: bool,
 }
@@ -184,6 +186,7 @@ fn init() -> Popup {
         dash_selected: None,
         dash_range: headroom::history::Range::default(),
         menu: None,
+        shares: share::Shares::default(),
         fonts_added: false,
     }
 }

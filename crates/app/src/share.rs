@@ -1,6 +1,7 @@
 //! Share screenshot (OpenUsage parity): one Account card rendered offscreen through Rune's public
 //! render API (`rune::render::{Gpu, Offscreen, Renderer}` + `Runtime`, the path `--snap` uses) and
-//! put on the clipboard as an image (arboard). E-mails are always left out (`privacy::strip_emails`),
+//! put on the clipboard as an image through Rune's clipboard worker (`Tx::copy_rich_then`: it owns
+//! and serves the X11 selection and speaks Wayland natively). E-mails are always left out (`privacy::strip_emails`),
 //! names masked while Privacy Mode is on (the model already did that).
 
 use crate::view::{self, AccountView};
@@ -155,15 +156,130 @@ fn trimmed_height(w: u32, h: u32, rgba: &[u8]) -> u32 {
     (last + 24).min(h)
 }
 
-/// Puts the RGBA image on the clipboard.
-pub(crate) fn copy(w: u32, h: u32, rgba: Vec<u8>) -> Result<(), String> {
-    let mut clip = arboard::Clipboard::new().map_err(|e| format!("open clipboard: {e}"))?;
-    clip.set_image(arboard::ImageData {
-        width: w as usize,
-        height: h as usize,
-        bytes: rgba.into(),
-    })
-    .map_err(|e| format!("copy share card ({w}x{h}) to the clipboard: {e}"))
+/// Share requests: each click takes the next generation; only the newest request's render may
+/// write the clipboard, so a slow older render never replaces a newer copy. `line` is the outcome
+/// shown at the top of the popup (sign-in progress, a separate line, wins over it).
+#[derive(Debug, Default)]
+pub(crate) struct Shares {
+    generation: u64,
+    pub line: Option<String>,
+}
+
+impl Shares {
+    /// A new share request (a click): its generation.
+    pub fn begin(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+}
+
+/// A finished render of request `generation`, on the UI thread: copies the image unless a newer
+/// request superseded it. `shares` reaches the state's `Shares` for the copy's outcome.
+pub(crate) fn deliver<S: 'static>(
+    s: &mut S,
+    tx: &mut rune::Tx,
+    shares: fn(&mut S) -> &mut Shares,
+    generation: u64,
+    rendered: Result<(u32, u32, Vec<u8>), String>,
+) {
+    if !shares(s).current(generation) {
+        eprintln!("headroom: share card {generation} superseded, not copied");
+        return;
+    }
+    let (w, h, rgba) = match rendered {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("headroom: {e}");
+            shares(s).line = Some(e);
+            return;
+        }
+    };
+    let Some(image) = rune::ClipboardImage::from_rgba(w, h, &rgba) else {
+        shares(s).line = Some(format!("copy share card ({w}x{h}): not an image the clipboard takes"));
+        return;
+    };
+    tx.copy_rich_then(
+        rune::ClipboardContent::default().with_image(image),
+        move |s: &mut S, result, _| {
+            let shares = shares(s);
+            if !shares.current(generation) {
+                return;
+            }
+            shares.line = Some(match result {
+                Ok(()) => {
+                    eprintln!("headroom: share card copied {w}x{h}");
+                    "Card copied to the clipboard.".to_owned()
+                }
+                Err(e) => format!("copy share card ({w}x{h}) to the clipboard: {e}"),
+            });
+        },
+    );
+}
+
+/// Share screenshot copies the requested card (docs/spec.md, Share): an older render finishing
+/// after a newer one leaves the newer card on the clipboard (review chunk C, windows.rs:447).
+#[cfg(test)]
+mod deliver_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct S {
+        shares: Shares,
+    }
+
+    fn shares(s: &mut S) -> &mut Shares {
+        &mut s.shares
+    }
+
+    fn image(shade: u8) -> Result<(u32, u32, Vec<u8>), String> {
+        Ok((2, 1, vec![shade, shade, shade, 255, shade, shade, shade, 255]))
+    }
+
+    fn runtime() -> (rune::Runtime<S>, rune::clipboard::MemoryClipboard) {
+        let mut rt = rune::Runtime::new(
+            S::default(),
+            |_, _| rune::el(),
+            (10.0, 10.0),
+            rune::Env::new(false, 1.0),
+        );
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        (rt, clip)
+    }
+
+    fn png(clip: &rune::clipboard::MemoryClipboard) -> Option<Vec<u8>> {
+        clip.content().and_then(|c| c.image().map(|i| i.png().to_vec()))
+    }
+
+    #[test]
+    fn a_slow_older_share_does_not_replace_a_newer_copy() {
+        let (mut rt, clip) = runtime();
+        let a = rt.state.shares.begin();
+        let b = rt.state.shares.begin();
+        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, b, image(200)));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let after_b = png(&clip).expect("B on the clipboard");
+        assert_eq!(rt.state.shares.line.as_deref(), Some("Card copied to the clipboard."));
+        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10)));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(png(&clip), Some(after_b), "A's late render replaced B");
+    }
+
+    #[test]
+    fn the_newest_share_reaches_the_clipboard() {
+        let (mut rt, clip) = runtime();
+        let a = rt.state.shares.begin();
+        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10)));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(clip.content().and_then(|c| c.image().map(|i| i.size())), Some((2, 1)));
+    }
 }
 
 #[cfg(test)]
