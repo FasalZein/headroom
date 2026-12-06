@@ -11,7 +11,7 @@ use headroom_core::notify::{
     Alert, AlertKind, LedgerKey, Notifier, PaceBucket, Rules, notify_each, pace_bucket, unused_near_reset,
 };
 use headroom_core::{
-    AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderId, Snapshot, Store, UnixTime, UsageReport,
+    AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderError, ProviderId, Snapshot, Store, UnixTime, UsageReport,
     UsageWindow,
 };
 use hegel::TestCase;
@@ -385,3 +385,84 @@ fn use_it_or_lose_it_once_per_cycle(tc: TestCase) {
         oracle_unused(r.percent, Some(r.reset), d, r.at)
     });
 }
+
+/// Like [`posted`], but every reading is also stored the way the app stores a finished read
+/// (`Store::record_read`), and after reading `restart_at` a failed read is stored (it replaces the
+/// last Snapshot) and the app restarts: the Notifier is rebuilt with `Notifier::from_store`.
+fn posted_across_restart(
+    store: &Store,
+    readings: &[Reading],
+    restart_at: usize,
+    rules: &Rules,
+    kind: fn(&AlertKind) -> bool,
+) -> Vec<usize> {
+    let mut notifier = Notifier::default();
+    let mut out = Vec::new();
+    for (i, r) in readings.iter().enumerate() {
+        if i == restart_at {
+            let failed = Snapshot {
+                taken_at: UnixTime(readings[i - 1].at),
+                accounts: vec![AccountSnapshot {
+                    status: AccountStatus::Failed(ProviderError::Network {
+                        provider: ProviderId::Claude,
+                        url: "https://example.invalid".into(),
+                        reason: "offline".into(),
+                    }),
+                    ..snapshot(r).accounts.remove(0)
+                }],
+            };
+            store.record_read(&failed).expect("record failed read");
+            notifier = Notifier::from_store(store).expect("notifier from store");
+        }
+        let snap = snapshot(r);
+        let alerts = notifier.observe(&snap, rules);
+        store.record_read(&snap).expect("record read");
+        let mut sent: Vec<Alert> = Vec::new();
+        notify_each(store, alerts, UnixTime(r.at), &mut |a| sent.push(a.clone())).expect("ledger");
+        for a in sent.iter().filter(|a| kind(&a.kind)) {
+            let LedgerKey::Near { at, .. } = a.key else {
+                panic!("a cycle event has a Window Reset key: {:?}", a.key)
+            };
+            out.push(readings.iter().find(|x| x.reset == at.0).expect("a known reset").cycle);
+        }
+    }
+    out
+}
+
+/// A restart after a failed read, at any reading, posts exactly what an uninterrupted run posts.
+fn same_across_restart(tc: &TestCase, kind: fn(&AlertKind) -> bool, on: Rules, holds: &dyn Fn(&Reading) -> bool) {
+    let period = tc.draw(gs::sampled_from(vec![18_000u64, 86_400, 604_800, 2_592_000]));
+    let readings = draw_readings(tc, period, true);
+    if readings.len() < 2 {
+        return;
+    }
+    let restart_at = tc.draw(gs::integers::<usize>().min_value(1).max_value(readings.len() - 1));
+    let want = expected(&readings, holds);
+    let db = TempDb::new();
+    let got = posted_across_restart(&db.open(), &readings, restart_at, &on, kind);
+    assert_eq!(
+        got.iter().copied().collect::<BTreeSet<_>>(),
+        want,
+        "restart before reading {restart_at}: {readings:?}"
+    );
+    assert_eq!(got.len(), want.len(), "each cycle at most once: {got:?}");
+}
+
+// Requirement (spec:238 "did not hold at the previous reading"; review chunk B closure P1
+// notify.rs:391): a restart after a failed read still judges the previous reading by the window
+// length that reading reported, so it fabricates no Burning fast crossing.
+#[hegel::test(test_cases = 300)]
+fn burning_fast_same_across_a_restart_after_a_failed_read(tc: TestCase) {
+    same_across_restart(&tc, is_burning, rules(true, false), &|r| {
+        oracle_bucket(r.percent, Some(r.reset), r.duration, r.at) == PaceBucket::RunningOut
+    });
+}
+
+// Requirement: as above, for Use it or lose it.
+#[hegel::test(test_cases = 300)]
+fn use_it_or_lose_it_same_across_a_restart_after_a_failed_read(tc: TestCase) {
+    same_across_restart(&tc, is_use_it, rules(false, true), &|r| {
+        oracle_unused(r.percent, Some(r.reset), r.duration, r.at)
+    });
+}
+

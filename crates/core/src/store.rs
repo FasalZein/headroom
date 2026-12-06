@@ -132,6 +132,10 @@ const MIGRATIONS: &[&str] = &[
         hidden INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (account_id, window_id)
     );",
+    // 16: each history sample keeps the window length its read reported (NULL: not reported, or
+    // stored before this version), so the Notifier rebuilt at launch judges "did not hold at the
+    // previous reading" by that reading's own length (review chunk B closure P1 notify.rs:391).
+    "ALTER TABLE usage_history ADD COLUMN duration_secs INTEGER;",
 ];
 
 /// One limit's choices from the limit menu.
@@ -204,6 +208,12 @@ fn bad(column: &'static str, value: impl fmt::Display) -> StoreError {
         column,
         value: value.to_string(),
     }
+}
+
+/// A window length as the `usage_history.duration_secs` column stores it (SQLite integers are i64).
+fn duration_column(d: Option<u64>) -> Result<Option<i64>, StoreError> {
+    d.map(|d| i64::try_from(d).map_err(|_| bad("usage_history.duration_secs", d)))
+        .transpose()
 }
 
 /// How often usage refreshes: 1 minute to 1 day.
@@ -407,6 +417,9 @@ pub struct HistorySample {
     pub at: UnixTime,
     pub percent_used: Percent,
     pub resets_at: Option<UnixTime>,
+    /// The window length the read reported; None when it reported none (or the sample predates
+    /// schema 16).
+    pub duration_secs: Option<u64>,
 }
 
 pub struct Store {
@@ -1071,14 +1084,16 @@ impl Store {
                 .map_err(sql("save last read time"))?;
                 for w in &report.windows {
                     tx.execute(
-                        "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        "INSERT OR REPLACE INTO usage_history
+                         (account_id, window_id, at, percent_used, resets_at, duration_secs)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             a.id,
                             w.id,
                             snapshot.taken_at.0,
                             w.percent_used.value(),
-                            w.resets_at.map(|t| t.0)
+                            w.resets_at.map(|t| t.0),
+                            duration_column(w.duration_secs)?
                         ],
                     )
                     .map_err(sql("add history sample"))?;
@@ -1093,14 +1108,16 @@ impl Store {
     pub fn add_sample(&self, s: &HistorySample) -> Result<(), StoreError> {
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR REPLACE INTO usage_history
+                 (account_id, window_id, at, percent_used, resets_at, duration_secs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     s.account_id.as_str(),
                     s.window_id,
                     s.at.0,
                     s.percent_used.value(),
-                    s.resets_at.map(|t| t.0)
+                    s.resets_at.map(|t| t.0),
+                    duration_column(s.duration_secs)?
                 ],
             )
             .map_err(sql("add history sample"))?;
@@ -1128,7 +1145,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT account_id, window_id, at, percent_used, resets_at FROM usage_history
+                "SELECT account_id, window_id, at, percent_used, resets_at, duration_secs FROM usage_history
                  WHERE at >= ?1 ORDER BY account_id, window_id, at",
             )
             .map_err(sql("list history"))?;
@@ -1140,18 +1157,23 @@ impl Store {
                     r.get::<_, i64>(2)?,
                     r.get::<_, f64>(3)?,
                     r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
                 ))
             })
             .map_err(sql("list history"))?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, window_id, at, pct, resets) = row.map_err(sql("list history"))?;
+            let (id, window_id, at, pct, resets, duration) = row.map_err(sql("list history"))?;
+            let duration_secs = duration
+                .map(|d| u64::try_from(d).map_err(|_| bad("usage_history.duration_secs", d)))
+                .transpose()?;
             out.push(HistorySample {
                 account_id: AccountId::new(id),
                 window_id,
                 at: UnixTime(at),
                 percent_used: Percent::clamped(pct).map_err(|_| bad("usage_history.percent_used", pct))?,
                 resets_at: resets.map(UnixTime),
+                duration_secs,
             });
         }
         Ok(out)

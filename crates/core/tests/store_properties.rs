@@ -119,6 +119,7 @@ fn pruning_keeps_exactly_the_samples_inside_retention(tc: TestCase) {
                 at: UnixTime(*at),
                 percent_used: Percent::clamped(10.0).expect("finite"),
                 resets_at: None,
+                duration_secs: None,
             })
             .expect("add");
     }
@@ -149,6 +150,7 @@ fn history_since_is_history_filtered_at_or_after(tc: TestCase) {
                 at: UnixTime(*at),
                 percent_used: Percent::clamped(n as f64).expect("finite"),
                 resets_at: None,
+                duration_secs: None,
             })
             .expect("add");
     }

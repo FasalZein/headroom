@@ -387,8 +387,8 @@ impl Notifier {
             let last = Last {
                 percent: s.percent_used,
                 resets_at: s.resets_at,
-                // History keeps no length; the last Snapshot (below) supplies it when it has one.
-                duration_secs: None,
+                // The length that read reported (stored with the sample since schema 16).
+                duration_secs: s.duration_secs,
                 at: s.at,
             };
             let e = n.windows.entry((id, s.window_id.clone())).or_insert(last);
