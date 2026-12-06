@@ -70,9 +70,9 @@ press_shot() { # <kind> <png name>: finds the button in the screenshot and click
   read -r id x y w h < <(win)
   front; "$bin/click" "$((x + xy[0]))" "$((y + xy[1]))"; sleep 1.5
 }
-expand() { # clicks the collapsed row, moves the pointer off it (its hover fill reads as a button)
+expand() { # clicks the collapsed row, moves the pointer off it onto the drawer's chart (its hover fill reads as a button)
   local id x y w h
-  click $TOGGLE; read -r id x y w h < <(win); "$bin/move" "$((x + w / 2))" "$((y + 8))"; sleep 0.5
+  click $TOGGLE; read -r id x y w h < <(win); "$bin/move" "$((x + 950))" "$((y + 470))"; sleep 0.8
 }
 # 1. The 5-hour row opens the drawer with the collapsed "2 reset credits ▸" row (no Use yet).
 click 300 $ROW; shot 01-drawer
