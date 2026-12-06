@@ -58,7 +58,7 @@ pub fn update_el<S: 'static>(u: &UpdateView, ink: &Ink, a: &UpdateActions) -> El
         .gap(2.0)
         .child(label(format!("Update available: {}", u.version), ty::SMALL, ink.ink).key("update-title"));
     if let Some(s) = &u.status {
-        text = text.child(label(s.clone(), ty::SMALL, ink.muted).key("update-status"));
+        text = text.child(label(s.clone(), ty::SMALL, ink.muted).key("update-status").wrap());
     }
     let mut buttons = row().gap(6.0).items_center().wrap();
     if !u.busy {

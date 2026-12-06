@@ -13,6 +13,7 @@ mod dashboard;
 mod device_sign_in;
 mod grok_sign_in;
 mod hotkey;
+mod instance;
 mod notices;
 mod place;
 mod reset_spend;
@@ -299,10 +300,24 @@ fn main() {
         return;
     }
     // The update helper (ADR 0005): waits for the app to exit, installs, relaunches on success. No window.
-    if std::env::args().nth(1).as_deref() == Some("--update-helper") {
-        let args: Vec<String> = std::env::args().skip(2).collect();
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--update-helper") {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         std::process::exit(updates::helper_main(&args));
     }
+    // One Headroom per user (ADR 0005): a packaged second launch hands off to the running one (rune: Windows,
+    // Linux; Launch Services on macOS), which opens its popup. Any second process on the same app data (another
+    // copy, a direct start) exits: one updater owns the store's preferences and the install.
+    if updates::packaged() && !rune::single_instance(BUNDLE_ID) {
+        return;
+    }
+    let _instance = match rune::dirs::AppDirs::new(BUNDLE_ID).map(|d| instance::claim(d.data())) {
+        Some(Ok(lock)) => Some(lock),
+        Some(Err(e)) => {
+            eprintln!("headroom: {e}; exiting");
+            return;
+        }
+        None => None,
+    };
     // The 12/24-hour setting is read once here (macOS runs /usr/bin/defaults), not from the first
     // view function that formats a time.
     let h24 = headroom::clock::system_24h();
@@ -381,6 +396,13 @@ fn main() {
         .accessory()
         .fit_content_height()
         .configured_options(options)
+        .on_reopen(|_, _, _| {
+            // A second launch of the app: show the popup of this one.
+            if let (Some(c), Some(scale)) = (CTX.get(), SCALE.get()) {
+                open_popup(&c.app, tray_rect(), *scale, None);
+            }
+            true
+        })
         .on_focus(|s, focused, tx| {
             let close = s.popup_focus.on_focus(focused);
             eprintln!("headroom: popup focus {focused}, {:?}, close {close}", s.popup_focus);

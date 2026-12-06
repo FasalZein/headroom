@@ -6,6 +6,7 @@ tree to System Events at the pinned rev). Prints its centre in window points: "<
 
 primary: the tallest run of the pri colour (Reset now, Try again). cancel: left of primary.
 keyfield: the API-key field left of the Add account sheet's Add button.
+lowest-primary: the bottom-most pri button across the whole width (Settings → General: update Install).
 use / useN / ok: the first (Nth) flat fill 18-28 pt tall in the column 20 pt from the right edge
 (or at column-x points), below min-y points, that is not the column's most common colour (Use, OK;
 in the popup the last one is Settings). uses: prints how many there are.
@@ -149,6 +150,18 @@ elif what in ("primary", "cancel", "keyfield"):
     print(x // S, cy // S)
 elif what == "toggle":
     toggle()
+elif what == "lowest-primary":
+    # The bottom-most pri-coloured button across the whole width (Settings → General's update row: Install).
+    for y in range(h - 1, 0, -1):
+        xs = [x for x in range(w) if blue(px(x, y))]
+        if len(xs) >= 30 * S:
+            run = [x for x in xs if x - xs[0] < 120 * S]
+            mid = run[len(run) // 2]
+            ys = [yy for yy in range(max(0, y - 30 * S), y + 1) if blue(px(mid, yy))]
+            if len(ys) >= 14 * S:
+                print((run[0] + run[-1]) // 2 // S, (ys[0] + ys[-1]) // 2 // S)
+                sys.exit(0)
+    sys.exit("no primary button")
 else:
     x = int(sys.argv[3]) * S if len(sys.argv) > 3 else w - 20 * S
     ymin = int(sys.argv[4]) * S if len(sys.argv) > 4 else 0

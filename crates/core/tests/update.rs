@@ -2,8 +2,8 @@
 //! the real GitHub), the SHA256SUMS + minisign check, and the update lifecycle.
 
 use headroom_core::update::{
-    Asset, Blocker, Channel, Effect, Event, Gen, Install, Offer, OfferFiles, TrustKey, UpdateError, UpdateState,
-    Updater, Version, build_version, check, download, msi_version, verify,
+    Asset, Blocker, Channel, CheckOutcome, Effect, Event, Gen, Install, Offer, OfferFiles, TrustKey, UpdateError,
+    UpdateState, Updater, Version, build_version, check, download, msi_version, verify,
 };
 use headroom_core::{HttpResponse, RecordedTransport};
 use hegel::TestCase;
@@ -102,11 +102,6 @@ fn channel_draft_and_skip_rules() {
 // before any file request.
 #[test]
 fn placeholder_key_notifies_but_refuses_to_install() {
-    assert_eq!(
-        TrustKey::embedded(),
-        TrustKey::Placeholder,
-        "release key is still the placeholder"
-    );
     let http = server(&[release("v0.2.0", false, false, FILES)]);
     let o = check(
         &http,
@@ -258,206 +253,281 @@ fn a_result(tc: &TestCase) -> Result<(), String> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
-    Download,
-    Verify,
-    Install,
+/// An independent model of ADR 0005's lifecycle, written from the ADR's rules (not from `Updater::step`): its own
+/// phase, generation and preferences; it predicts the next phase and the exact effects of every event.
+#[derive(Clone, Debug, PartialEq)]
+enum MPhase {
+    Idle,
+    Checking,
+    Available(Offer),
+    Downloading(Offer),
+    Verifying(Offer),
+    Ready(Offer),
+    Installing(Offer),
+    Failed(Option<Offer>),
 }
 
-/// The independent model of the lifecycle's safety rules; it never calls `Updater::step` to decide.
 struct Model {
+    phase: MPhase,
+    generation: Gen,
     channel: Channel,
     skipped: Option<Version>,
-    /// Bumped by every accepted channel change and skip.
-    epoch: u64,
-    /// Checks started: (generation, epoch).
-    checks: Vec<(Gen, u64)>,
-    /// Operations started and not yet answered: (op, generation).
-    in_flight: Vec<(Op, Gen)>,
-    /// Downloads started: generation -> (offer, epoch).
-    downloads: std::collections::HashMap<Gen, (Offer, u64)>,
-    /// The epoch of the check that published the shown offer.
-    published: Option<u64>,
-    /// Generations rows were drawn for (old rows can still be pressed).
-    drawn: Vec<Gen>,
+    packaged: bool,
+    /// A channel change during a download, verification or install: its result is dropped for a new check.
+    dropped: bool,
 }
 
-// Requirements (ADR 0005, review P1s): no install without a verification of the same offer generation; at most one
-// download/verify/install in flight; a skip or channel change never yields a stale offer or install; a skipped
-// version is never offered; actions of an old row and results of another generation change nothing; and a current,
-// successful verification always starts exactly one install. Random interleavings of timer checks, UI actions on
-// fresh and stale rows, delayed and duplicate completions, and channel changes, checked against [`Model`].
+impl Model {
+    fn shown(&self) -> Option<&Offer> {
+        match &self.phase {
+            MPhase::Available(o)
+            | MPhase::Downloading(o)
+            | MPhase::Verifying(o)
+            | MPhase::Ready(o)
+            | MPhase::Installing(o) => Some(o),
+            MPhase::Failed(o) => o.as_ref(),
+            MPhase::Idle | MPhase::Checking => None,
+        }
+    }
+    fn working(&self) -> bool {
+        matches!(
+            self.phase,
+            MPhase::Downloading(_) | MPhase::Verifying(_) | MPhase::Ready(_) | MPhase::Installing(_)
+        )
+    }
+    fn new_check(&mut self) -> Vec<Effect> {
+        self.generation += 1;
+        self.dropped = false;
+        self.phase = MPhase::Checking;
+        vec![Effect::StartCheck {
+            generation: self.generation,
+            channel: self.channel,
+            skipped: self.skipped.clone(),
+        }]
+    }
+    /// The ADR's rules, event by event.
+    fn apply(&mut self, e: &Event) -> Vec<Effect> {
+        let g = self.generation;
+        match e {
+            Event::Check => {
+                if self.packaged && !self.working() && self.phase != MPhase::Checking {
+                    return self.new_check();
+                }
+            }
+            Event::Checked { generation, result } if *generation == g && self.phase == MPhase::Checking => {
+                self.phase = match result {
+                    Ok(Some(o)) if self.skipped.as_ref() == Some(&o.version) => MPhase::Idle,
+                    Ok(Some(o)) => MPhase::Available(o.clone()),
+                    Ok(None) => MPhase::Idle,
+                    Err(_) => MPhase::Failed(None),
+                };
+            }
+            Event::Install(generation) if *generation == g => {
+                let retryable = matches!(self.phase, MPhase::Available(_) | MPhase::Failed(Some(_)));
+                if let (true, Some(o)) = (retryable, self.shown().cloned())
+                    && o.blocker.is_none()
+                {
+                    self.generation += 1;
+                    self.phase = MPhase::Downloading(o.clone());
+                    return vec![Effect::StartDownload {
+                        generation: self.generation,
+                        offer: o,
+                    }];
+                }
+            }
+            Event::Downloaded { generation, result } if *generation == g => {
+                if let MPhase::Downloading(o) = self.phase.clone() {
+                    if self.dropped {
+                        return self.new_check();
+                    }
+                    if result.is_ok() {
+                        self.phase = MPhase::Verifying(o);
+                        return vec![Effect::StartVerify { generation: g }];
+                    }
+                    self.phase = MPhase::Failed(Some(o));
+                }
+            }
+            Event::Verified { generation, result } if *generation == g => {
+                if let MPhase::Verifying(o) = self.phase.clone() {
+                    if self.dropped {
+                        return self.new_check();
+                    }
+                    if result.is_ok() {
+                        self.phase = MPhase::Ready(o);
+                        return vec![Effect::StartInstall { generation: g }];
+                    }
+                    self.phase = MPhase::Failed(Some(o));
+                }
+            }
+            Event::Installed { generation, result } if *generation == g => match (self.phase.clone(), result) {
+                (MPhase::Ready(o), Ok(())) => self.phase = MPhase::Installing(o),
+                (MPhase::Ready(o) | MPhase::Installing(o), Err(_)) => {
+                    if self.dropped {
+                        return self.new_check();
+                    }
+                    self.phase = MPhase::Failed(Some(o));
+                }
+                _ => {}
+            },
+            Event::Later(generation)
+                if *generation == g && matches!(self.phase, MPhase::Available(_) | MPhase::Failed(_)) =>
+            {
+                self.phase = MPhase::Idle;
+            }
+            Event::Skip(generation)
+                if *generation == g && matches!(self.phase, MPhase::Available(_) | MPhase::Failed(Some(_))) =>
+            {
+                let v = self.shown().map(|o| o.version.clone()).expect("an offer is shown");
+                self.skipped = Some(v.clone());
+                self.generation += 1;
+                self.phase = MPhase::Idle;
+                return vec![Effect::SaveSkipped(v)];
+            }
+            Event::SetChannel(c) if *c != self.channel => {
+                self.channel = *c;
+                let mut fx = vec![Effect::SaveChannel(*c)];
+                if self.working() {
+                    self.dropped = true;
+                } else if self.packaged {
+                    fx.extend(self.new_check());
+                } else {
+                    self.generation += 1;
+                }
+                return fx;
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+}
+
+fn same_phase(m: &MPhase, s: &UpdateState) -> bool {
+    match (m, s) {
+        (MPhase::Idle, UpdateState::Idle) | (MPhase::Checking, UpdateState::Checking) => true,
+        (MPhase::Available(a), UpdateState::Available(b))
+        | (MPhase::Downloading(a), UpdateState::Downloading(b))
+        | (MPhase::Verifying(a), UpdateState::Verifying(b))
+        | (MPhase::Ready(a), UpdateState::Ready(b))
+        | (MPhase::Installing(a), UpdateState::Installing(b)) => a == b,
+        (MPhase::Failed(a), UpdateState::Failed { offer, .. }) => a == offer,
+        _ => false,
+    }
+}
+
+// Requirements (ADR 0005, review P1s): from any history of timer checks, UI actions on fresh and stale rows,
+// delayed, duplicate and wrong-phase completions and channel changes, the machine takes exactly the phase,
+// generation and effects the independent [`Model`] predicts. On top: no install without a successful
+// verification of the same generation, at most one download/verify/install in flight, and a skipped version is never
+// shown. Half of the events follow the happy path of the current phase, so every phase is reached.
 #[hegel::test(test_cases = 2000)]
 fn lifecycle_matches_model(tc: TestCase) {
     let packaged = tc.draw(gs::integers::<u8>().max_value(9)) > 0;
-    let mut m = Updater::new(Channel::Stable, None, packaged);
+    let channel = tc.draw(gs::sampled_from(vec![Channel::Stable, Channel::Beta]));
+    let mut m = Updater::new(channel, None, packaged);
     let mut md = Model {
-        channel: Channel::Stable,
+        phase: MPhase::Idle,
+        generation: 0,
+        channel,
         skipped: None,
-        epoch: 0,
-        checks: Vec::new(),
-        in_flight: Vec::new(),
-        downloads: Default::default(),
-        published: None,
-        drawn: vec![0],
+        packaged,
+        dropped: false,
     };
-    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(60)) {
-        let before = m.clone();
-        let g_any = |tc: &TestCase, md: &Model| -> Gen {
-            if tc.draw(gs::booleans()) {
-                before.generation()
-            } else {
-                tc.draw(gs::sampled_from(md.drawn.clone()))
+    let mut seen: Vec<Gen> = vec![0];
+    let mut in_flight: Option<Gen> = None;
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(80)) {
+        let g = if tc.draw(gs::integers::<u8>().max_value(3)) > 0 {
+            md.generation
+        } else {
+            tc.draw(gs::sampled_from(seen.clone()))
+        };
+        let happy = tc.draw(gs::booleans());
+        let e = if happy {
+            match &md.phase {
+                MPhase::Idle | MPhase::Failed(None) => Event::Check,
+                MPhase::Checking => Event::Checked {
+                    generation: g,
+                    result: Ok(Some(an_offer(&tc))),
+                },
+                MPhase::Available(_) | MPhase::Failed(Some(_)) => Event::Install(g),
+                MPhase::Downloading(_) => Event::Downloaded {
+                    generation: g,
+                    result: a_result(&tc),
+                },
+                MPhase::Verifying(_) => Event::Verified {
+                    generation: g,
+                    result: a_result(&tc),
+                },
+                MPhase::Ready(_) | MPhase::Installing(_) => Event::Installed {
+                    generation: g,
+                    result: a_result(&tc),
+                },
+            }
+        } else {
+            match tc.draw(gs::integers::<u8>().max_value(9)) {
+                0 => Event::Check,
+                1 => Event::Checked {
+                    generation: g,
+                    result: match tc.draw(gs::integers::<u8>().max_value(2)) {
+                        0 => Ok(None),
+                        1 => Err("x".into()),
+                        _ => Ok(Some(an_offer(&tc))),
+                    },
+                },
+                2 => Event::Install(g),
+                3 => Event::Later(g),
+                4 => Event::Skip(g),
+                5 => Event::SetChannel(tc.draw(gs::sampled_from(vec![Channel::Stable, Channel::Beta]))),
+                6 => Event::Downloaded {
+                    generation: g,
+                    result: a_result(&tc),
+                },
+                7 => Event::Verified {
+                    generation: g,
+                    result: a_result(&tc),
+                },
+                _ => Event::Installed {
+                    generation: g,
+                    result: a_result(&tc),
+                },
             }
         };
-        let mut answered: Option<(Op, Gen)> = None;
-        let mut answered_check: Option<(Gen, u64)> = None;
-        let e = match tc.draw(gs::integers::<u8>().max_value(8)) {
-            0 => Event::Check,
-            1 if !md.checks.is_empty() => {
-                let i = tc.draw(gs::integers::<usize>().max_value(md.checks.len() - 1));
-                let (generation, epoch) = md.checks.remove(i);
-                answered_check = Some((generation, epoch));
-                let result = match tc.draw(gs::integers::<u8>().max_value(3)) {
-                    0 => Ok(None),
-                    1 => Err("x".into()),
-                    _ => Ok(Some(an_offer(&tc))),
-                };
-                Event::Checked { generation, result }
-            }
-            2 => Event::Install(g_any(&tc, &md)),
-            3 => Event::Later(g_any(&tc, &md)),
-            4 => Event::Skip(g_any(&tc, &md)),
-            5 if !md.in_flight.is_empty() => {
-                let i = tc.draw(gs::integers::<usize>().max_value(md.in_flight.len() - 1));
-                let (op, generation) = md.in_flight.remove(i);
-                answered = Some((op, generation));
-                let result = a_result(&tc);
-                match op {
-                    Op::Download => Event::Downloaded { generation, result },
-                    Op::Verify => Event::Verified { generation, result },
-                    Op::Install => Event::Installed { generation, result },
-                }
-            }
-            6 => Event::SetChannel(tc.draw(gs::sampled_from(vec![Channel::Stable, Channel::Beta]))),
-            // A duplicate or stale completion nobody is waiting for.
-            _ => {
-                let generation = g_any(&tc, &md);
-                let result = a_result(&tc);
-                match tc.draw(gs::integers::<u8>().max_value(2)) {
-                    0 => Event::Downloaded { generation, result },
-                    1 => Event::Verified { generation, result },
-                    _ => Event::Installed { generation, result },
-                }
-            }
-        };
-        // Phantom completions only reach the machine when no such operation runs (a real worker answers once).
-        if answered.is_none()
-            && matches!(
-                e,
-                Event::Downloaded { .. } | Event::Verified { .. } | Event::Installed { .. }
-            )
-            && !md.in_flight.is_empty()
-        {
-            continue;
-        }
+        let before_phase = md.phase.clone();
         let fx = m.step(e.clone());
-
-        // Model: preference changes.
-        let skip_accepted = matches!(e, Event::Skip(g) if g == before.generation())
-            && matches!(
-                before.phase(),
-                UpdateState::Available(_) | UpdateState::Failed { offer: Some(_), .. }
-            );
-        if skip_accepted {
-            md.skipped = before.phase().shown_offer().map(|o| o.version.clone());
-            md.epoch += 1;
-            assert!(
-                fx.contains(&Effect::SaveSkipped(md.skipped.clone().unwrap())),
-                "{e:?} {fx:?}"
-            );
-        }
-        if let Event::SetChannel(c) = e
-            && c != md.channel
-        {
-            md.channel = c;
-            md.epoch += 1;
-            assert!(fx.contains(&Effect::SaveChannel(c)), "{fx:?}");
-        }
-        // Old rows and other generations change nothing.
-        if let Event::Install(g) | Event::Later(g) | Event::Skip(g) = e
-            && g != before.generation()
-        {
-            assert_eq!((&m, fx.len()), (&before, 0), "stale action {e:?}");
-        }
-        let expect_install = matches!(e, Event::Verified { generation, result: Ok(()) } if generation == before.generation())
-            && matches!(before.phase(), UpdateState::Verifying(_))
-            && md
-                .downloads
-                .get(&before.generation())
-                .is_some_and(|(_, ep)| *ep == md.epoch);
-        let mut installs = 0;
+        let want = md.apply(&e);
+        assert_eq!(fx, want, "effects of {e:?} in {before_phase:?}");
+        assert!(
+            same_phase(&md.phase, m.phase()),
+            "{e:?}: model {:?}, machine {:?}",
+            md.phase,
+            m.phase()
+        );
+        assert_eq!(m.generation(), md.generation, "{e:?}");
+        assert_eq!((m.channel(), m.skipped()), (md.channel, md.skipped.as_ref()));
         for f in &fx {
             match f {
-                Effect::StartCheck {
-                    generation,
-                    channel,
-                    skipped,
-                } => {
-                    assert!(packaged, "a development build never checks");
-                    assert_eq!((channel, skipped), (&md.channel, &md.skipped), "check with stale prefs");
-                    md.checks.push((*generation, md.epoch));
-                }
+                Effect::StartCheck { .. } => assert!(packaged, "a development build checked"),
                 Effect::StartDownload { generation, offer } => {
                     assert_eq!(offer.blocker, None);
-                    assert_eq!(
-                        md.published,
-                        Some(md.epoch),
-                        "download of an offer from before a pref change"
-                    );
-                    assert!(md.in_flight.is_empty(), "second operation {:?}", md.in_flight);
-                    md.in_flight.push((Op::Download, *generation));
-                    md.downloads.insert(*generation, (offer.clone(), md.epoch));
-                }
-                Effect::StartVerify { generation } => {
-                    assert_eq!(
-                        answered,
-                        Some((Op::Download, *generation)),
-                        "verify without its download"
-                    );
-                    assert!(matches!(e, Event::Downloaded { result: Ok(()), .. }));
-                    md.in_flight.push((Op::Verify, *generation));
+                    in_flight = Some(*generation);
                 }
                 Effect::StartInstall { generation } => {
-                    installs += 1;
-                    assert_eq!(
-                        answered,
-                        Some((Op::Verify, *generation)),
-                        "install without verify of generation {generation}"
+                    assert!(
+                        matches!(&before_phase, MPhase::Verifying(_))
+                            && matches!(e, Event::Verified { result: Ok(()), generation: eg } if eg == *generation),
+                        "install without a verification of generation {generation}"
                     );
-                    assert!(matches!(e, Event::Verified { result: Ok(()), .. }));
-                    let (o, ep) = &md.downloads[generation];
-                    assert_eq!((o.blocker, *ep), (None, md.epoch), "stale install");
-                    md.in_flight.push((Op::Install, *generation));
+                    assert_eq!(in_flight, Some(*generation), "install of another download");
                 }
-                Effect::SaveSkipped(_) | Effect::SaveChannel(_) => {}
+                _ => {}
             }
         }
-        assert_eq!(installs, usize::from(expect_install), "{before:?} {e:?}");
-        assert!(md.in_flight.len() <= 1, "{:?}", md.in_flight);
-        // A shown offer is never the skipped one and comes from a check of the current preferences.
+        if !md.working() {
+            in_flight = None;
+        }
         if let UpdateState::Available(o) = m.phase() {
-            if !matches!(before.phase(), UpdateState::Available(_)) {
-                md.published = answered_check.map(|(_, ep)| ep);
-            }
-            assert_ne!(Some(&o.version), md.skipped.as_ref(), "skipped version offered");
-            assert_eq!(md.published, Some(md.epoch), "offer from a check before a pref change");
+            assert_ne!(Some(&o.version), m.skipped(), "skipped version shown");
         }
-        if matches!(m.phase(), UpdateState::Idle | UpdateState::Checking) {
-            md.published = None;
-        }
-        md.drawn.push(m.generation());
+        seen.push(m.generation());
     }
 }
 
@@ -524,6 +594,38 @@ fn skip_and_channel_change_drop_racing_checks() {
         result: Ok(Some(offer_of("0.3.0-beta.2"))),
     });
     assert_eq!(u.phase(), &UpdateState::Checking);
+}
+
+// Closure review P1 (stale status): a check that started on Beta and answers after the switch to Stable must not
+// set the status Settings shows; the accepted check of the new channel does.
+#[test]
+fn stale_check_does_not_set_the_status() {
+    let mut u = Updater::new(Channel::Beta, None, true);
+    let Some(Effect::StartCheck { generation: beta, .. }) = u.step(Event::Check).first().cloned() else {
+        panic!()
+    };
+    let fx = u.step(Event::SetChannel(Channel::Stable));
+    let Some(Effect::StartCheck { generation: stable, .. }) = fx.get(1).cloned() else {
+        panic!("{fx:?}")
+    };
+    u.step(Event::Checked {
+        generation: beta,
+        result: Ok(Some(offer_of("0.3.0-beta.1"))),
+    });
+    assert_eq!(u.last_check(), None, "a stale check set the status");
+    u.step(Event::Checked {
+        generation: stable,
+        result: Ok(None),
+    });
+    assert_eq!(u.last_check(), Some(&CheckOutcome::UpToDate));
+    let Some(Effect::StartCheck { generation, .. }) = u.step(Event::Check).first().cloned() else {
+        panic!()
+    };
+    u.step(Event::Checked {
+        generation,
+        result: Err("offline".into()),
+    });
+    assert_eq!(u.last_check(), Some(&CheckOutcome::Failed("offline".into())));
 }
 
 // Review P1: a channel change during a download drops it; its failure leaves no retryable obsolete offer.
@@ -595,32 +697,59 @@ fn verified_offer_installs_once() {
     );
 }
 
-fn msi_candidate(tc: &TestCase) -> String {
-    let n = |m: u64| gs::integers::<u64>().max_value(m);
-    let mut s = format!("{}.{}.{}", tc.draw(n(3)), tc.draw(n(3)), tc.draw(n(64)));
-    if tc.draw(gs::booleans()) {
-        s.push_str(&format!(
-            "-{}.{}",
-            tc.draw(gs::sampled_from(vec!["alpha", "beta", "rc"])),
-            tc.draw(n(299))
-        ));
+/// A version text across the MSI domain's edges: fields at 255/256 and patch at 64/65, N at 299/300, supported and
+/// unsupported pre-release forms; `like` (when given) shares its core, so beta → beta → release pairs come up.
+fn msi_candidate(tc: &TestCase, like: Option<(u64, u64, u64)>) -> (String, (u64, u64, u64)) {
+    let field = |tc: &TestCase| tc.draw(gs::sampled_from(vec![0u64, 1, 2, 3, 254, 255, 256]));
+    let core = match like {
+        Some(c) if tc.draw(gs::booleans()) => c,
+        _ => (field(tc), field(tc), tc.draw(gs::integers::<u64>().max_value(66))),
+    };
+    let mut s = format!("{}.{}.{}", core.0, core.1, core.2);
+    match tc.draw(gs::integers::<u8>().max_value(4)) {
+        0 | 1 => {}
+        2 | 3 => {
+            let tag = tc.draw(gs::sampled_from(vec!["alpha", "beta", "rc", "gamma"]));
+            let n = tc.draw(gs::sampled_from(vec![0u64, 1, 2, 10, 298, 299, 300, 301]));
+            s.push_str(&format!("-{tag}.{n}"));
+        }
+        _ => s.push_str(tc.draw(gs::sampled_from(vec!["-beta", "-beta.1.2", "-1", "-rc.x"]))),
     }
-    s
+    (s, core)
 }
 
-// Review P1 (release identity): MSI versions keep SemVer order for the supported pre-releases, so a beta
-// upgrades to a later beta and to its release (semver crate as the oracle), and fit Windows Installer's fields.
-#[hegel::test(test_cases = 1000)]
+/// The supported domain, from ADR 0005 (independent of `msi_version`).
+fn msi_supported(s: &semver::Version) -> bool {
+    let pre_ok = match s.pre.as_str() {
+        "" => true,
+        p => match p.split('.').collect::<Vec<_>>()[..] {
+            [tag, n] => ["alpha", "beta", "rc"].contains(&tag) && n.parse::<u64>().is_ok_and(|n| n < 300),
+            _ => false,
+        },
+    };
+    s.major <= 255 && s.minor <= 255 && s.patch <= 64 && pre_ok
+}
+
+// Review P1 (release identity) and closure review P2: MSI versions exist exactly for the supported domain (fields
+// within Windows Installer's limits, alpha/beta/rc.N with N < 300) and keep SemVer order there, so a beta upgrades
+// to a later beta and to its release (semver crate as the oracle).
+#[hegel::test(test_cases = 2000)]
 fn msi_version_order_matches_semver(tc: TestCase) {
-    let (a, b) = (msi_candidate(&tc), msi_candidate(&tc));
-    let key = |s: &str| -> (u64, u64, u64) {
-        let m = msi_version(&v(s)).unwrap_or_else(|| panic!("{s} has no MSI version"));
+    let (a, core) = msi_candidate(&tc, None);
+    let (b, _) = msi_candidate(&tc, Some(core));
+    let (sa, sb) = (semver::Version::parse(&a).unwrap(), semver::Version::parse(&b).unwrap());
+    let key = |s: &str| -> Option<(u64, u64, u64)> {
+        let m = msi_version(&v(s))?;
         let f: Vec<u64> = m.split('.').map(|x| x.parse().expect("number")).collect();
         assert!(f[0] <= 255 && f[1] <= 255 && f[2] <= 65535, "{m}");
-        (f[0], f[1], f[2])
+        Some((f[0], f[1], f[2]))
     };
-    let (sa, sb) = (semver::Version::parse(&a).unwrap(), semver::Version::parse(&b).unwrap());
-    assert_eq!(key(&a).cmp(&key(&b)), sa.cmp_precedence(&sb), "{a} vs {b}");
+    let (ka, kb) = (key(&a), key(&b));
+    assert_eq!(ka.is_some(), msi_supported(&sa), "{a}");
+    assert_eq!(kb.is_some(), msi_supported(&sb), "{b}");
+    if let (Some(ka), Some(kb)) = (ka, kb) {
+        assert_eq!(ka.cmp(&kb), sa.cmp_precedence(&sb), "{a} vs {b}");
+    }
 }
 
 // Review P1 (release identity): the binary takes the tag's version, pre-release suffix included, and refuses a

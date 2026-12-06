@@ -34,26 +34,43 @@ push a tag or change the workflow or the build can get modified assets signed. U
 hand, or editing them afterwards, cannot produce a valid signature. A protected GitHub environment with a required
 approver would narrow this; the owner chose not to add one for now.
 
+## One updater per user
+
+Headroom runs once per user. A packaged second launch hands off to the running process, which opens its popup
+(`rune::single_instance` on Windows and Linux, Launch Services on macOS), and any second process on the same app
+data (another copy of the app, a direct start) exits: `instance.lock` in the app data folder is held for the life
+of the process. So one updater owns the stored channel and skipped version and one installer acts at a time.
+Installers of other users (a shared /Applications) are covered by the identity checks below.
+
 ## Install per OS
 
-Every install stages the verified bytes in a new private folder (created exclusively, mode 0700, never an existing
-one) whose parent must belong to the user (or root, as /Applications) and must not be writable by every user; files
-are created exclusively and synced. No shell runs: every process gets native arguments. macOS and Windows hand off
-to a helper (`headroom --update-helper …`) whose stdin is a pipe only the app holds, so it starts work when the app
-has exited; it appends every step to `update.log` (macOS `~/Library/Logs/Headroom`, Windows
-`%LOCALAPPDATA%\Headroom`).
+Every install stages the verified bytes in a new private folder (`.headroom-update-<pid>-<time>`, created
+exclusively, mode 0700, never an existing one). The folder it is made in, and every folder above it, must belong
+to the user or root and must not be writable by others, except a sticky folder (as /tmp) and a group of
+administrators who could act as root anyway (root's group; admin on macOS, as /Applications). ACL entries are not
+inspected. Files are created exclusively and synced. Any failure before the handoff removes the stage. No shell
+runs: every process gets native arguments (paths as OS strings, not necessarily UTF-8). macOS and Windows hand off
+to a helper (`headroom --update-helper …`) whose stdin is a pipe only the app holds: it starts work on a clean end
+of file (the app has exited); data on the pipe or a read error installs nothing. It appends every step to
+`update.log` (macOS `~/Library/Logs/Headroom`, Windows `%LOCALAPPDATA%\Headroom`).
 
 - macOS: unpack the .zip with ditto into the private stage next to Headroom.app and require a real bundle with
-  `Contents/MacOS/Headroom`. The helper exchanges the new and the installed bundle in one atomic step
+  `Contents/MacOS/Headroom`. The helper takes the app and the stage, accepts only a staging folder beside the app
+  and derives the new bundle (`<stage>/unpacked/Headroom.app`) itself. It swaps only while the installed bundle is
+  still the one the download was staged for (device and inode recorded by the app), in one atomic exchange
   (`renameatx_np` RENAME_SWAP, so the path always holds an app), launches it with `open -n`, and only then deletes
-  the old one. A failed launch exchanges back, removes the stage (it then holds only the failed app; a failed rollback
-  keeps it, with the old app, for recovery) and relaunches the old app.
-- Windows: write the .msi into a private stage under `%LOCALAPPDATA%\Headroom\updates`; the helper runs from a copy
-  of headroom.exe in that stage, checks the .msi's SHA-256 against the verified bytes, runs
-  `msiexec /i <msi> /qn /norestart /l*v <log>` (per-user, no elevation), and starts the installed headroom.exe only
-  when msiexec exits 0, 3010 or 1641. On failure Headroom is not relaunched and the log says why.
+  the old one. A failed launch exchanges back, but only while the path still holds the bundle the helper put there
+  (another installer's commit is never undone), removes the stage (it then holds only the failed app; a failed
+  rollback keeps it, with the old app, for recovery) and relaunches the old app.
+- Windows: write the .msi and a copy of headroom.exe into a private stage under `%LOCALAPPDATA%\Headroom\updates`;
+  the helper (the copy) opens the .msi read-only with a read-only share mode, checks its SHA-256 against the
+  verified bytes, keeps that handle open (no writes, renames or deletes) while it runs
+  `msiexec /i <msi> /qn /norestart /l*v <log>` (per-user, no elevation), and starts the installed headroom.exe
+  only when msiexec exits 0, 3010 or 1641. On failure Headroom is not relaunched and the log says why. The stage's
+  ACL is the profile's (not checked); the next launch removes old stages (a helper cannot delete its running copy).
 - Linux AppImage (`APPIMAGE` set): write the new file to a new private sibling (an existing file is never touched),
-  make it 0755, rename it over the AppImage, start it, exit.
+  make it 0755, and rename it over the AppImage only while that path is still the file Headroom started from;
+  start it, exit. A failure removes the sibling.
 - Linux .tar.gz installs: notify only, with a manual-update note.
 
 ## Release identity
@@ -64,26 +81,30 @@ update comparison) and refuses one that is not the crate version or that version
 the packaged marker checks for updates: a development binary never does, from launch, the timer, Check now or a
 channel change. The MSI ProductVersion comes from `update::msi_version`: Windows Installer orders only
 major.minor.build, so build = patch × 1000 + stage (alpha.N = N, beta.N = 300 + N, rc.N = 600 + N, release = 999).
+Supported versions: major and minor up to 255, patch up to 64, and an optional `-alpha.N`, `-beta.N` or `-rc.N`
+with N < 300. The release workflow's plan job refuses any other tag before building.
 
 ## Lifecycle
 
 `headroom_core::update::Updater` holds the phase (`UpdateState`: idle, checking, available, downloading, verifying,
-ready, installing, failed), a generation, the channel and the skipped version; `Updater::step` is its only
-transition function and the app's `updates::send` the only write path. Every check, published offer, started
-install and skip takes a new generation. Rows bind Install, Later, Skip and Release notes to the generation they
-were drawn for; worker results carry theirs; anything of another generation changes nothing. A check runs with the
-machine's channel and skipped version (not a fresh store read) and a skipped version is never offered. A channel
-change during a download or verification drops its result and checks again; during an install it drops the offer
-if the install fails. The verified bytes are kept per generation, so an install consumes only the verification of
-its own offer. Preferences are written field by field (`save_update_channel`, `save_skipped_version`), so two
-Headroom processes never lose each other's choice. The updater redraws the popup and Settings without reloading
+ready, installing, failed), a generation, the channel, the skipped version and the last accepted check's outcome;
+`Updater::step` is its only transition function and the app's `updates::send` the only write path. Every check,
+published offer, started install and skip takes a new generation. Rows bind Install, Later, Skip and Release notes
+to the generation they were drawn for; worker results carry theirs; anything of another generation changes nothing.
+Settings' status line ("is available", "is up to date", a failure) is written by the transition that accepts a
+check, so a stale check never shows. A check runs with the machine's channel and skipped version (not a fresh store
+read) and a skipped version is never offered. A channel change during a download or verification drops its result
+and checks again; during an install it drops the offer if the install fails. The verified bytes are kept per
+generation, so an install consumes only the verification of its own offer, and a payload no transition will
+consume (a stale or failed generation) is dropped at once. Preferences are written field by field
+(`save_update_channel`, `save_skipped_version`). The updater redraws the popup and Settings without reloading
 Settings' data.
 
-Hegel property `lifecycle_matches_model` (`crates/core/tests/update.rs`) runs random interleavings of timer
-checks, UI actions on fresh and stale rows, delayed and duplicate completions and channel changes against an
-independent model: no install without a verification of the same generation, at most one download/verify/install
-in flight, no stale offer or install after a skip or channel change, and a current successful verification starts
-exactly one install.
+Hegel property `lifecycle_matches_model` (`crates/core/tests/update.rs`) compares the machine with an independent
+model written from these rules: from random histories of timer checks, UI actions on fresh and stale rows, delayed,
+duplicate and wrong-phase completions and channel changes (half of the events follow the current phase's happy
+path, so every phase is reached), the machine must take exactly the model's phase, generation and effects; on top,
+no install starts without a successful verification of the same generation and a skipped version is never shown.
 
 ## Consequences
 

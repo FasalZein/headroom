@@ -54,6 +54,13 @@ jobs:
               exit 1
             fi
           fi
+          # The versions the Windows .msi can carry (headroom_core::update::msi_version, ADR 0005): fail here, not
+          # after every build, for a tag outside them.
+          re='^([0-9]+)\.([0-9]+)\.([0-9]+)(-(alpha|beta|rc)\.(0|[1-9][0-9]?|[12][0-9][0-9]))?$'
+          if ! [[ $version =~ $re ]] || ((BASH_REMATCH[1] > 255 || BASH_REMATCH[2] > 255 || BASH_REMATCH[3] > 64)); then
+            echo "::error::version $version is outside the supported domain: major/minor <= 255, patch <= 64, optional -alpha.N/-beta.N/-rc.N with N < 300"
+            exit 1
+          fi
           prerelease=false
           [[ $version != *-* ]] || prerelease=true
           echo "version=$version" >>"$GITHUB_OUTPUT"

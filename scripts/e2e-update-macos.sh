@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # In-app update end to end on macOS (ADR 0005), against a fake GitHub release server and a throwaway minisign
 # key made here (never the release key). Two packaged test builds (Headroom.app bundles of the test-endpoints
-# binary, versions <crate>-e2e.1 and <crate>); the app runs through scripts/e2e-env.sh isolated.
+# binary built with the packaged marker, versions <crate>-e2e.1 and <crate>-e2e.2); the app runs through scripts/e2e-env.sh isolated.
 # Proves, in order:
 #   1. placeholder key: the update row shows without Install (log: blocker PlaceholderKey); popup and
 #      Settings → General screenshots, light and dark;
 #   2. test key: the row offers Install (screenshots, light and dark);
+#   (versions <crate>-e2e.1 → <crate>-e2e.2 on the Beta channel: neither is a prefix of the other, and the
+#   relaunch checks match the release-list request's User-Agent exactly, after a mark taken once the app under
+#   test has made its own first request)
 #   3. a tampered asset is refused with "does not match its SHA256SUMS line"; the .app is unchanged;
 #   4. a new app that cannot launch (its executable is not executable) is rolled back: the old version is in
 #      place again and relaunched; update.log says "rolling back";
@@ -36,10 +39,9 @@ fail() { echo "e2e: FAIL $*"; tail -30 "$tmp/app.log.cur" 2>/dev/null || true; c
 ok() { echo "e2e: ok $*"; }
 
 crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-# A pre-release updates to its release on the Stable channel (the default).
-old="$crate-e2e.1" new="$crate"
+old="$crate-e2e.1" new="$crate-e2e.2"
 build() { # <version> <out-binary>
-  HEADROOM_RELEASE_VERSION=$1 cargo build -q -p headroom --features test-endpoints --locked
+  HEADROOM_PACKAGED=1 HEADROOM_RELEASE_VERSION=$1 cargo build -q -p headroom --features test-endpoints --locked
   cp target/debug/headroom "$2"
   [ "$("$2" --version)" = "headroom $1" ] || fail "built binary is not $1: $("$2" --version)"
 }
@@ -63,6 +65,8 @@ PLIST
 mkdir -p "$tmp/bin" "$tmp/b-new" "$tmp/b-bad" "$tmp/home" "$tmp/root" "$tmp/srv/dl" "$apps"
 build "$new" "$tmp/bin/new"
 build "$old" "$tmp/bin/old"
+# Leave target/debug as the unpackaged test build the other scripts of this runner expect.
+cargo build -q -p headroom --features test-endpoints --locked
 bundle "$tmp/b-new/Headroom.app" "$tmp/bin/new" "$new"
 bundle "$tmp/b-bad/Headroom.app" "$tmp/bin/new" "$new"
 chmod 644 "$tmp/b-bad/Headroom.app/Contents/MacOS/Headroom" # LaunchServices cannot start it
@@ -83,7 +87,7 @@ release() { # <name> <bundle-dir> [tamper]: publishes v<new> with that app as th
   minisign -S -s "$tmp/test.key" -m "$d/SHA256SUMS" -x "$d/SHA256SUMS.minisig" >/dev/null
   if [ "${3:-}" = tamper ]; then printf 'tampered' >>"$d/$asset"; fi
   cat >"$tmp/srv/releases.json" <<JSON
-[{"tag_name":"v$new","html_url":"$base/notes","draft":false,"prerelease":false,"assets":[
+[{"tag_name":"v$new","html_url":"$base/notes","draft":false,"prerelease":true,"assets":[
  {"name":"$asset","browser_download_url":"$base/dl/$1/$asset"},
  {"name":"SHA256SUMS","browser_download_url":"$base/dl/$1/SHA256SUMS"},
  {"name":"SHA256SUMS.minisig","browser_download_url":"$base/dl/$1/SHA256SUMS.minisig"}]}]
@@ -104,7 +108,7 @@ app=
 start() { # <appearance> <settings page or -> [key]
   local extra=()
   if [ "$2" != - ]; then extra+=(HEADROOM_TEST_SETTINGS="$2"); fi
-  if [ -n "${3:-}" ]; then extra+=(HEADROOM_TEST_UPDATE_PUBKEY="$3"); fi
+  extra+=(HEADROOM_TEST_UPDATE_PUBKEY="$3")
   : >"$tmp/app.log.cur"
   isolated "$tmp/home" RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 HEADROOM_APPEARANCE="$1" \
     HEADROOM_TEST_RELEASES_URL="$base/releases.json" ${extra[@]+"${extra[@]}"} \
@@ -129,47 +133,10 @@ shot() { # <png>
   echo "e2e: shot $out/$1"
 }
 open_popup() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $app) to click menu bar item 1 of menu bar 1" >/dev/null; sleep 1.5; }
-# The bottom-most primary (blue) button in a capture, in window points: the update row is the last row of
-# Settings → General, and Install its only primary button.
-cat >"$tmp/find.py" <<'PY'
-import struct, sys, zlib, os
-data = open(sys.argv[1], "rb").read(); pos = 8; idat = b""
-while pos < len(data):
-    n, kind = struct.unpack(">I4s", data[pos:pos + 8]); body = data[pos + 8:pos + 8 + n]
-    if kind == b"IHDR": w, h, depth, ctype = struct.unpack(">IIBB", body[:10]); bpp = 4 if ctype == 6 else 3
-    elif kind == b"IDAT": idat += body
-    pos += 12 + n
-raw = zlib.decompress(idat); stride = w * bpp; rows = []; prev = bytearray(stride)
-for y in range(h):
-    f = raw[y * (stride + 1)]; line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-    for i in range(stride):
-        a = line[i - bpp] if i >= bpp else 0; b = prev[i]; c = prev[i - bpp] if i >= bpp else 0
-        if f == 1: line[i] = (line[i] + a) & 255
-        elif f == 2: line[i] = (line[i] + b) & 255
-        elif f == 3: line[i] = (line[i] + (a + b) // 2) & 255
-        elif f == 4:
-            p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-            line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-    rows.append(line); prev = line
-s = int(os.environ.get("E2E_SCALE", "2"))
-def blue(x, y):
-    p = rows[y][x * bpp:x * bpp + 3]
-    return p[2] - p[0] > 90 and p[2] > 150
-for y in range(h - 1, 0, -1):
-    xs = [x for x in range(w) if blue(x, y)]
-    if len(xs) >= 30 * s:
-        run = [x for x in xs if x - xs[0] < 120 * s]
-        mid = run[len(run) // 2]
-        ys = [yy for yy in range(max(0, y - 30 * s), y + 1) if blue(mid, yy)]
-        if len(ys) >= 14 * s:
-            print((run[0] + run[-1]) // 2 // s, (ys[0] + ys[-1]) // 2 // s)
-            sys.exit(0)
-sys.exit("no primary button")
-PY
 click_install() { # <png>: in the Settings window
   local xy bx by x y w _h
   shot "$1"
-  xy=$(python3 "$tmp/find.py" "$out/$1") || fail "no Install button in $1"
+  xy=$(python3 scripts/find-button.py "$out/$1" lowest-primary) || fail "no Install button in $1"
   read -r bx by <<<"$xy"
   read -r x y w _h < <("$TMPDIR/hr-window-bounds" "$app")
   osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $app) to true" >/dev/null
@@ -179,13 +146,30 @@ click_install() { # <png>: in the Settings window
   echo "e2e: clicked Install at $bx $by in $1"
 }
 
-# 1-2. The row: placeholder key (no Install) and test key (Install), popup and Settings, light and dark.
+# requests after the mark (a line count of requests.log): the exact release-list request of <version>.
+requested_since() { # <mark> <version>
+  tail -n +"$(($1 + 1))" "$tmp/requests.log" | grep -qx "/releases.json Headroom-updater/$2"
+}
+mark() { wc -l <"$tmp/requests.log" | tr -d ' '; }
+
 install_old
 [ "$(installed)" = "headroom $old" ] || fail "installed app is $(installed)"
 release good "$tmp/b-new"
+# The store's first launch, on Stable: the pre-release is not offered. Then the Beta channel for the rest.
+: >"$tmp/app.log.cur"
+isolated "$tmp/home" RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 HEADROOM_TEST_RELEASES_URL="$base/releases.json"   HEADROOM_TEST_UPDATE_PUBKEY="$pub" "$apps/Headroom.app/Contents/MacOS/Headroom" >"$tmp/app.log.cur" 2>&1 &
+app=$!
+pids+=("$app")
+for _ in $(seq 60); do grep -qE 'updates: (offer|failed|no update)' "$tmp/app.log.cur" && break; sleep 0.5; done
+grep -q 'updates: no update offered' "$tmp/app.log.cur" || fail "Stable offered a pre-release or did not check"
+stop
+sqlite3 "$tmp/root/data/io.github.fasalzein.headroom/state.sqlite3"   "INSERT INTO update_prefs (id, channel) VALUES (1, 'beta') ON CONFLICT(id) DO UPDATE SET channel = 'beta'"
+ok "Stable ignores the pre-release; Beta from here on"
+
+# 1-2. The row: placeholder key (no Install) and test key (Install), popup and Settings, light and dark.
 for mode in light dark; do
   for key in placeholder test; do
-    k=
+    k=PLACEHOLDER-E2E # passed explicitly: the embedded key may be a real one
     if [ $key = test ]; then k=$pub; fi
     start "$mode" general "$k"
     if [ $key = placeholder ]; then
@@ -201,8 +185,8 @@ for mode in light dark; do
     stop
   done
 done
-python3 "$tmp/find.py" "$out/settings-general-placeholder-light.png" >/dev/null 2>&1 && fail "Install shown with the placeholder key"
-python3 "$tmp/find.py" "$out/settings-general-test-light.png" >/dev/null || fail "no Install with the test key"
+python3 scripts/find-button.py "$out/settings-general-placeholder-light.png" lowest-primary >/dev/null 2>&1 && fail "Install shown with the placeholder key"
+python3 scripts/find-button.py "$out/settings-general-test-light.png" lowest-primary >/dev/null || fail "no Install with the test key"
 ok "placeholder key: row without Install; test key: row with Install (light and dark)"
 
 # 3. Tampered asset: refused with the message, nothing replaced.
@@ -222,29 +206,32 @@ ok "tampered asset refused with its message; the app was not replaced"
 # 4. The new app does not launch: rolled back to the old one, which is relaunched.
 release bad "$tmp/b-bad"
 start light general "$pub"
+m=$(mark)
 click_install rollback-before.png
 for _ in $(seq 60); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
 kill -0 "$app" 2>/dev/null && fail "the app did not exit for the install"
 for _ in $(seq 60); do grep -qE 'rolled back|failed' "$ulog" 2>/dev/null && break; sleep 0.5; done
 grep -q 'rolling back' "$ulog" || fail "no rollback in update.log"
 [ "$(installed)" = "headroom $old" ] || fail "after rollback the app is $(installed)"
-for _ in $(seq 40); do pgrep -f "$apps/Headroom.app/Contents/MacOS/Headroom" >/dev/null && break; sleep 0.5; done
-pgrep -f "$apps/Headroom.app/Contents/MacOS/Headroom" >/dev/null || fail "the old app was not relaunched after the rollback"
+for _ in $(seq 60); do requested_since "$m" "$old" && break; sleep 0.5; done
+requested_since "$m" "$old" || fail "the old app was not relaunched after the rollback: $(tail -n +"$((m + 1))" "$tmp/requests.log")"
+requested_since "$m" "$new" && fail "the failed new app made a request"
 pkill -f "$apps/" || true
 sleep 2
 ok "failed launch rolled back to $old and relaunched it"
 
 # 5. Install: the .app is swapped and the new version relaunches.
 release good "$tmp/b-new"
-: >"$tmp/requests.log"
 start light general "$pub"
+m=$(mark)
 click_install install-before.png
 for _ in $(seq 60); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
 kill -0 "$app" 2>/dev/null && fail "the app did not exit for the install"
 for _ in $(seq 60); do [ "$(installed)" = "headroom $new" ] && break; sleep 0.5; done
 [ "$(installed)" = "headroom $new" ] || fail "the app was not replaced: $(installed)"
-for _ in $(seq 60); do grep -q "releases.json Headroom-updater/$new" "$tmp/requests.log" && break; sleep 0.5; done
-grep -q "releases.json Headroom-updater/$new" "$tmp/requests.log" || fail "the relaunched app did not check as $new: $(cat "$tmp/requests.log")"
+for _ in $(seq 60); do requested_since "$m" "$new" && break; sleep 0.5; done
+requested_since "$m" "$new" || fail "the relaunched app did not check as $new: $(tail -n +"$((m + 1))" "$tmp/requests.log")"
+requested_since "$m" "$old" && fail "the old app was relaunched instead"
 left=$(find "$apps" -mindepth 1 -maxdepth 1 ! -name Headroom.app)
 [ -z "$left" ] || fail "staging left next to the app: $left"
 ok "Install swapped the .app to $new, the new version relaunched (User-Agent) and the staging folder is gone"

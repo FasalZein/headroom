@@ -611,6 +611,16 @@ impl UpdateState {
     }
 }
 
+/// The outcome of the last accepted check, for Settings' status line. Only the transition that accepts a check
+/// result writes it, so a stale check never shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Available(Version),
+    /// No newer release on the channel, or only the skipped one.
+    UpToDate,
+    Failed(String),
+}
+
 /// The update lifecycle of one process: the phase, the current generation and the preferences it checks with.
 /// [`Updater::step`] is the one transition function.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -624,6 +634,7 @@ pub struct Updater {
     /// The channel changed while a download, verification or install was in flight: its result is dropped and a
     /// new check starts instead of a verify or install.
     stale: bool,
+    last_check: Option<CheckOutcome>,
 }
 
 impl Updater {
@@ -635,7 +646,12 @@ impl Updater {
             skipped,
             packaged,
             stale: false,
+            last_check: None,
         }
+    }
+    /// The outcome of the last accepted check.
+    pub fn last_check(&self) -> Option<&CheckOutcome> {
+        self.last_check.as_ref()
     }
     pub fn phase(&self) -> &UpdateState {
         &self.phase
@@ -674,11 +690,22 @@ impl Updater {
         match (&self.phase, event) {
             (s, Event::Check) if self.packaged && !s.busy() => self.check(),
             (S::Checking, Event::Checked { generation, result }) if generation == cur => {
-                self.phase = match result {
-                    Ok(Some(o)) if Some(&o.version) != self.skipped.as_ref() => S::Available(o),
-                    Ok(_) => S::Idle,
-                    Err(reason) => S::Failed { reason, offer: None },
+                let (phase, outcome) = match result {
+                    Ok(Some(o)) if Some(&o.version) != self.skipped.as_ref() => {
+                        let v = o.version.clone();
+                        (S::Available(o), CheckOutcome::Available(v))
+                    }
+                    Ok(_) => (S::Idle, CheckOutcome::UpToDate),
+                    Err(reason) => (
+                        S::Failed {
+                            reason: reason.clone(),
+                            offer: None,
+                        },
+                        CheckOutcome::Failed(reason),
+                    ),
                 };
+                self.phase = phase;
+                self.last_check = Some(outcome);
                 Vec::new()
             }
             (S::Available(o) | S::Failed { offer: Some(o), .. }, Event::Install(generation))
@@ -692,10 +719,12 @@ impl Updater {
                     offer,
                 }]
             }
-            (
-                S::Downloading(_) | S::Verifying(_),
-                Event::Downloaded { generation, .. } | Event::Verified { generation, .. },
-            ) if generation == cur && self.stale => self.check(),
+            (S::Downloading(_), Event::Downloaded { generation, .. })
+            | (S::Verifying(_), Event::Verified { generation, .. })
+                if generation == cur && self.stale =>
+            {
+                self.check()
+            }
             (S::Downloading(o), Event::Downloaded { generation, result }) if generation == cur => match result {
                 Ok(()) => {
                     self.phase = S::Verifying(o.clone());
