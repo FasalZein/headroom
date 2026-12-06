@@ -322,8 +322,7 @@ pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction
             }
         }
         A::Rename | A::SignInAgain | A::ReplaceKey | A::Remove => open_settings(),
-        // Not offered: the menu builds it only with a card renderer (can_share).
-        A::ShareScreenshot => {}
+        A::ShareScreenshot => share_account(id),
     }
 }
 
@@ -358,6 +357,109 @@ pub(crate) fn limit_action(account: &str, window: &str, action: headroom::intera
         }
         Some(Err(e)) => eprintln!("headroom: limit {account} {window}: {e}"),
         None => eprintln!("headroom: limit {account} {window}: no state store"),
+    }
+}
+
+/// Share screenshot: renders the Account's card (popup model, e-mails stripped) offscreen on a
+/// worker and copies the PNG to the clipboard; the outcome shows at the top of the popup.
+pub(crate) fn share_account(id: &str) {
+    let id = id.to_owned();
+    ctx().app.update(move |s, _| {
+        let shown = s
+            .snapshot
+            .as_ref()
+            .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
+        let model = model_of(s, shown.as_ref());
+        let found = model.sections.iter().find_map(|sec| {
+            sec.accounts
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| (sec.provider, a.clone()))
+        });
+        let Some((provider, account)) = found else {
+            eprintln!("headroom: share {id}: not shown");
+            return;
+        };
+        let card = crate::share::Card {
+            provider,
+            account: crate::share::card_account(&account),
+            dark: false,
+        };
+        std::thread::spawn(move || {
+            let result =
+                crate::share::render(card).and_then(|(w, h, rgba)| crate::share::copy(w, h, rgba).map(|()| (w, h)));
+            let line = match result {
+                Ok((w, h)) => {
+                    eprintln!("headroom: share card copied {w}x{h}");
+                    "Card copied to the clipboard.".to_owned()
+                }
+                Err(e) => {
+                    eprintln!("headroom: {e}");
+                    e
+                }
+            };
+            ctx().app.update(move |s, _| s.sign_in = Some(line));
+        });
+    });
+}
+
+/// Test builds: renders the snap fixture's first card through the share path to a PNG file.
+#[cfg(feature = "test-endpoints")]
+pub(crate) fn snap_share(path: &std::path::Path) {
+    let t = now().0;
+    let w = |id: &str, label: &str, pct: f64, ahead: i64| headroom_core::UsageWindow {
+        id: id.into(),
+        label: label.into(),
+        percent_used: headroom_core::Percent::clamped(pct).expect("finite"),
+        resets_at: Some(UnixTime(t + ahead)),
+        duration_secs: Some(604_800),
+    };
+    let snap = Snapshot {
+        taken_at: UnixTime(t),
+        accounts: vec![headroom_core::AccountSnapshot {
+            id: "claude:work".into(),
+            provider: ProviderId::Claude,
+            source: headroom_core::AccountSource::Detected,
+            label: "Work work@example.com".into(),
+            status: headroom_core::AccountStatus::Ok(headroom_core::UsageReport {
+                reset_credits: None,
+                subscription: Some("Max 5x".into()),
+                balances: Vec::new(),
+                windows: vec![
+                    w("five_hour", "Session", 91.0, 1_320),
+                    w("seven_day", "Weekly", 58.0, 432_000),
+                ],
+            }),
+        }],
+    };
+    let model = view::model(&view::Input {
+        snapshot: Some(&snap),
+        last_ok: &[],
+        retry_at: &|_| None,
+        broken_since: &|_| None,
+        reading: false,
+        interval_secs: 300,
+        order: &[ProviderId::Claude],
+        now: UnixTime(t),
+        h24: true,
+        sign_in: &SIGN_IN,
+        thresholds: headroom_core::AlertThresholds::DEFAULT,
+        prefs: headroom_core::display::DisplayPrefs::default(),
+        pinned: &[],
+        limit_prefs: &[],
+    });
+    let account = model.sections[0].accounts[0].clone();
+    let card = crate::share::Card {
+        provider: ProviderId::Claude,
+        account: crate::share::card_account(&account),
+        dark: false,
+    };
+    match crate::share::render(card) {
+        Ok((w, h, rgba)) => match rune::render::write_png(path, w, h, &rgba) {
+            Ok(()) => println!("share card {w}x{h} -> {}", path.display()),
+            Err(e) => eprintln!("headroom: write {}: {e}", path.display()),
+        },
+        Err(e) => eprintln!("headroom: {e}"),
     }
 }
 

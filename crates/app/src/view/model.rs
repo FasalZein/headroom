@@ -339,7 +339,7 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
                 _ => headroom::interact::Relogin::None,
             },
             removable: a.source == AccountSource::SignedIn,
-            can_share: false,
+            can_share: true,
         },
     }
 }

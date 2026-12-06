@@ -380,7 +380,8 @@ Provider must choose). Settings offscreen: `scripts/snap-settings.sh <out> [acco
 build, `HEADROOM_SNAP_SETTINGS=<page>` seeds a temp store and renders through Rune `--snap`; no title bar, headless ignores
 `fit_content_height` so the script trims the empty bottom). Tooltips: `El::help` + `kit::TOOLTIP_DELAY_SECS` (400 ms); the
 bubble look is `kit::tooltip_look`, installed by `hairline::focus_ring`; CI proof `scripts/e2e-tooltip-macos.sh`.
-Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]` (fixture = mockup key 1 data) (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
+Share screenshot: `share.rs` (Rune `render::{Gpu, Offscreen, Renderer}` + `Runtime` offscreen, arboard clipboard);
+`HEADROOM_SNAP_SHARE=<png>` (test-endpoints) writes the card PNG with no window. Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]` (fixture = mockup key 1 data) (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
 `windows::snap_popup`: a fixed Snapshot under each display-preference state, light + dark). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
 <png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).
 
@@ -521,8 +522,5 @@ Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]
   zero share (a reset with no share = used up). Sign-in (tray "Add account: Devin", `crates/app/src/devin.rs`): PKCE
   at app.devin.ai/auth/cli/continue, redirect only `http://127.0.0.1:<port>/callback` (Devin refuses localhost),
   POST api.devin.ai/auth/cli/token `{code, code_verifier}` → `{token}`, stored as `devin-session-token$<token>`
-  with no expiry or refresh, Account `devin:<email>[/<teamId>]`. `oauth::Loopback` is the shared redirect listener.
-  test-endpoints: `HEADROOM_DEVIN_BASE_URL` (usage server), `HEADROOM_DEVIN_TOKEN_URL`.
 
-
-[Showing lines 1-509 of 510 (50.0KB limit). Use offset=510 to continue.]
+[Showing lines 1-508 of 513 (50.0KB limit). Use offset=509 to continue.]

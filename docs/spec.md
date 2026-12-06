@@ -334,7 +334,7 @@ An example-based test is written only where none of the three kinds reaches the 
 4. **Balance-only Providers.** OpenRouter, Amp, Ollama and similar report a balance with no span of time. The glossary has no term for it. Proposed: show it as an Account detail; the owner may add a glossary term.
 5. **Remote Proxy Hubs.** v1 accepts loopback URLs only (as herdr does). Allow HTTPS remote hubs later?
 9. **Screen-share detection.** Decided 2026-12-06 (owner): none. Privacy Mode is a manual switch on every OS; OpenUsage's SkyLight probe needs `unsafe` and has no Windows/Linux equivalent.
-10. **Share card as PNG.** OpenUsage copies a card or the Priority tab as a picture (e-mails left out). Rune at the pinned rev (a4221e7) has no headless render-to-PNG and no clipboard-image API, so it is not built. The UI step needs one of them from Rune, or a separate rasteriser; `privacy::redact(.., hide_emails = true)` is ready for the card text.
+10. **Share card as PNG.** Built 2026-12-06: `crates/app/src/share.rs` renders one Account card through Rune's public offscreen API (`rune::render::{Gpu, Offscreen, Renderer}` + `rune::Runtime`, the same path as `--snap`) and copies the RGBA image with arboard (account menu > Share screenshot). E-mails are always stripped; Privacy Mode masks names. The Priority-tab copy button is not built yet.
 8. **Walking skeleton vs Design direction.** The walking skeleton's popup is an unstyled list and is not blocked by Design direction; the designed popup is.
 
 ### Sources

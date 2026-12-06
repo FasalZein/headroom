@@ -99,7 +99,7 @@ pub(super) fn notice_el<S: 'static>(key: &str, n: &Notice, ink: &Ink, actions: &
     }
 }
 
-pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actions) -> El {
+pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actions) -> El {
     let k = &a.id;
     let mut name = row()
         .grow(1.0)

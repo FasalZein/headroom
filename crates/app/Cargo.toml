@@ -18,6 +18,8 @@ rune.workspace = true
 rune-notify.workspace = true
 rune-headless.workspace = true
 rune-kit.workspace = true
+# Share screenshot: the card PNG onto the clipboard (unsafe stays inside the crate; Rune already locks it).
+arboard = "3.7"
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 

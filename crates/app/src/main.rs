@@ -17,6 +17,7 @@ mod notices;
 mod place;
 mod reset_spend;
 mod settings;
+mod share;
 mod ui_thread;
 mod updates;
 mod view;
@@ -404,6 +405,11 @@ fn main() {
     #[cfg(feature = "test-endpoints")]
     if let Ok(page) = std::env::var("HEADROOM_SNAP_SETTINGS") {
         settings::snap(&page);
+        return;
+    }
+    #[cfg(feature = "test-endpoints")]
+    if let Ok(path) = std::env::var("HEADROOM_SNAP_SHARE") {
+        windows::snap_share(std::path::Path::new(&path));
         return;
     }
     #[cfg(feature = "test-endpoints")]
