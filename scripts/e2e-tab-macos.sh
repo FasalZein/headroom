@@ -47,7 +47,12 @@ launch() { # <name> <env...>
 }
 front() { osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $HR_PID) to true" >/dev/null; sleep 0.5; }
 key() { "$bin/key" "$HR_PID" "$@"; sleep 0.4; }
-shot() { local id; id=$("$bin/window-list" "$HR_PID" | head -1 | cut -d' ' -f1); screencapture -x -o -l "$id" "$out/$1.png"; echo "shot $out/$1.png"; }
+# The window at least 300 wide (Settings 720, the popup 360; not the tray item). A popup that is
+# still fading in can refuse a capture: the screenshot is evidence, the checks are the log and store.
+shot() {
+  local id; id=$("$bin/window-list" "$HR_PID" | awk '$4 >= 300 { print $1; exit }')
+  if [ -n "$id" ] && screencapture -x -o -l "$id" "$out/$1.png"; then echo "shot $out/$1.png"; else echo "shot $1: no capture"; fi
+}
 db() { sqlite3 "$root/data/io.github.fasalzein.headroom/state.sqlite3" "$1"; }
 
 # 1. Settings > General.
