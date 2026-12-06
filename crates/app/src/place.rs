@@ -177,14 +177,42 @@ mod tests {
         }
     }
 
-    // Requirement (story 4): the popup is centred on the icon unless a display edge is in the way.
+    // Requirement (story 4; near_icon contract): the popup is centred on the icon, and moved left
+    // or right only as far as the display's edges need: centred when that fits, else flush with
+    // the edge it would cross.
     #[hegel::test(test_cases = 2000)]
-    fn popup_is_centred_on_icon_away_from_display_edges(tc: TestCase) {
+    fn popup_is_centred_on_icon_and_moved_only_as_far_as_the_edges_need(tc: TestCase) {
         let (d, icon, (pw, ph), gap) = draw_case(&tc);
         let centred = icon.x + icon.w / 2 - pw / 2;
+        let expected = if centred < d.x {
+            d.x
+        } else if centred + pw > d.x + d.w {
+            d.x + d.w - pw
+        } else {
+            centred
+        };
         let p = near_icon(icon, d, (pw, ph), gap);
-        if centred >= d.x && centred + pw <= d.x + d.w {
-            assert_eq!(p.origin.0, centred, "{d:?} {icon:?}");
+        assert_eq!(p.origin.0, expected, "{d:?} {icon:?} {pw}");
+    }
+
+    // Requirement (near_icon contract): when the popup fits neither below nor above the icon, it
+    // opens as near the icon as the display allows, on the side with more room (below on a tie):
+    // flush with the display's bottom when below, its top when above.
+    #[hegel::test(test_cases = 2000)]
+    fn popup_opens_on_the_roomier_side_when_it_fits_neither(tc: TestCase) {
+        let (d, icon, (pw, ph), gap) = draw_case(&tc);
+        let fits_below = icon.y + icon.h + gap + ph <= d.y + d.h;
+        let fits_above = icon.y - gap - ph >= d.y;
+        let p = near_icon(icon, d, (pw, ph), gap);
+        if !fits_below && !fits_above {
+            let room_below = (d.y + d.h) - (icon.y + icon.h);
+            let room_above = icon.y - d.y;
+            let expected = if room_below >= room_above {
+                (Side::Below, d.y + d.h - ph)
+            } else {
+                (Side::Above, d.y)
+            };
+            assert_eq!((p.side, p.origin.1), expected, "{d:?} {icon:?} {ph}");
         }
     }
 

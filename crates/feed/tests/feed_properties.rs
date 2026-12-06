@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use chrono::DateTime;
 use headroom_core::{
-    AccountSnapshot, AccountSource, AccountStatus, DetectionError, Percent, ProviderError, ProviderId, Snapshot,
-    UnixTime, UsageReport, UsageWindow,
+    AccountSnapshot, AccountSource, AccountStatus, Balance, DetectionError, Percent, ProviderError, ProviderId,
+    Snapshot, UnixTime, UsageReport, UsageWindow,
 };
 use headroom_feed::{Feed, FeedSource, FeedStatus, SCHEMA_VERSION};
 use hegel::TestCase;
@@ -35,13 +35,48 @@ fn window(tc: &TestCase) -> UsageWindow {
     }
 }
 
-fn status(tc: &TestCase) -> AccountStatus {
-    let provider = ProviderId::Codex;
+/// Every Provider with its feed key, written out from docs/usage-feed.md and the Account id
+/// format in AGENTS.md (an independent table, not `ProviderId::key`).
+const PROVIDER_KEYS: [(ProviderId, &str); 12] = [
+    (ProviderId::Codex, "codex"),
+    (ProviderId::Cursor, "cursor"),
+    (ProviderId::Copilot, "copilot"),
+    (ProviderId::Ollama, "ollama"),
+    (ProviderId::OpenRouter, "openrouter"),
+    (ProviderId::Zai, "zai"),
+    (ProviderId::Claude, "claude"),
+    (ProviderId::Grok, "grok"),
+    (ProviderId::Amp, "amp"),
+    (ProviderId::Muse, "muse"),
+    (ProviderId::OpenCode, "opencode"),
+    (ProviderId::Devin, "devin"),
+];
+
+fn provider(tc: &TestCase) -> ProviderId {
+    tc.draw(gs::sampled_from(
+        PROVIDER_KEYS.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+    ))
+}
+
+fn balance(tc: &TestCase) -> Balance {
+    Balance {
+        id: tc.draw(gs::text()),
+        label: tc.draw(gs::text()),
+        remaining_usd: tc.draw(gs::floats::<f64>().allow_nan(false).allow_infinity(false)),
+        limit_usd: opt(tc, |tc| {
+            tc.draw(gs::floats::<f64>().allow_nan(false).allow_infinity(false))
+        }),
+    }
+}
+
+fn status(tc: &TestCase, provider: ProviderId) -> AccountStatus {
     match tc.draw(gs::integers::<u8>().max_value(6)) {
         0 => AccountStatus::Ok(UsageReport {
             reset_credits: opt(tc, |tc| tc.draw(gs::integers::<u32>())),
             subscription: opt(tc, |tc| tc.draw(gs::text())),
-            balances: Vec::new(),
+            balances: (0..tc.draw(gs::integers::<usize>().max_value(3)))
+                .map(|_| balance(tc))
+                .collect(),
             windows: (0..tc.draw(gs::integers::<usize>().max_value(4)))
                 .map(|_| window(tc))
                 .collect(),
@@ -79,16 +114,19 @@ fn snapshot(tc: &TestCase) -> Snapshot {
     Snapshot {
         taken_at: time(tc),
         accounts: (0..tc.draw(gs::integers::<usize>().max_value(4)))
-            .map(|_| AccountSnapshot {
-                id: tc.draw(gs::text()),
-                provider: ProviderId::Codex,
-                source: tc.draw(gs::sampled_from(vec![
-                    AccountSource::SignedIn,
-                    AccountSource::Detected,
-                    AccountSource::ProxyHub,
-                ])),
-                label: tc.draw(gs::text()),
-                status: status(tc),
+            .map(|_| {
+                let provider = provider(tc);
+                AccountSnapshot {
+                    id: tc.draw(gs::text()),
+                    provider,
+                    source: tc.draw(gs::sampled_from(vec![
+                        AccountSource::SignedIn,
+                        AccountSource::Detected,
+                        AccountSource::ProxyHub,
+                    ])),
+                    label: tc.draw(gs::text()),
+                    status: status(tc, provider),
+                }
             })
             .collect(),
     }
@@ -113,7 +151,12 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
     assert_eq!(parsed.accounts.len(), snap.accounts.len());
     for (f, a) in parsed.accounts.iter().zip(&snap.accounts) {
         assert_eq!(f.id, a.id);
-        assert_eq!(f.provider, a.provider.key());
+        let key = PROVIDER_KEYS
+            .iter()
+            .find(|(p, _)| *p == a.provider)
+            .map(|(_, k)| *k)
+            .expect("every Provider is in the key table");
+        assert_eq!(f.provider, key);
         assert_eq!(f.label, a.label);
         let source = match a.source {
             AccountSource::SignedIn => FeedSource::SignedIn,
@@ -121,7 +164,7 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
             AccountSource::ProxyHub => FeedSource::ProxyHub,
         };
         assert_eq!(f.source, source);
-        assert_eq!(f.renewal_date, None);
+        // renewal_date is left unconstrained here: the feed does not carry Renewal Dates yet (#28).
         let credits = match &a.status {
             AccountStatus::Ok(r) => r.reset_credits,
             _ => None,

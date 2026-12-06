@@ -183,24 +183,28 @@ fn pruning_keeps_exactly_the_samples_inside_retention(tc: TestCase) {
     assert_eq!(got, want);
 }
 
-fn window(i: usize, pct: f64) -> UsageWindow {
+fn window(i: usize, pct: f64, resets_at: Option<i64>) -> UsageWindow {
     UsageWindow {
         id: format!("w{i}"),
         label: format!("w{i}"),
         percent_used: Percent::clamped(pct).expect("finite"),
-        resets_at: None,
+        resets_at: resets_at.map(UnixTime),
         duration_secs: None,
     }
 }
 
+/// One stored history row as plain values: (account id, window id, at, percent used, resets at).
+type Row = (String, String, i64, f64, Option<i64>);
+
 // Requirement (ticket #4): each successful read adds one history sample per Usage Window of each
-// Account read successfully; failed Accounts add none. The last Snapshot reads back equal.
+// Account read successfully, holding that window's id, the read time, its percent used and its
+// Window Reset time; failed Accounts add none. The last Snapshot reads back equal.
 #[hegel::test]
 fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
     let db = TempDb::new();
     let store = Store::open(&db.path()).expect("open");
     let reads = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
-    let mut want = 0;
+    let mut want: Vec<Row> = Vec::new();
     let mut last = None;
     for r in 0..reads {
         let n_accounts = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
@@ -208,12 +212,28 @@ fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
         for a in 0..n_accounts {
             let status = if tc.draw(gs::booleans()) {
                 let pcts = tc.draw(gs::vecs(gs::floats::<f64>().min_value(0.0).max_value(100.0)).max_size(4));
-                want += pcts.len();
+                let resets: Vec<Option<i64>> = pcts
+                    .iter()
+                    .map(|_| {
+                        tc.draw(gs::optional(
+                            gs::integers::<i64>().min_value(0).max_value(4_000_000_000),
+                        ))
+                    })
+                    .collect();
+                let at = 1_800_000_000 + r as i64 * 300;
+                for (i, (p, reset)) in pcts.iter().zip(&resets).enumerate() {
+                    want.push((format!("codex:{a}"), format!("w{i}"), at, *p, *reset));
+                }
                 AccountStatus::Ok(UsageReport {
                     reset_credits: None,
                     subscription: Some("plus".into()),
                     balances: Vec::new(),
-                    windows: pcts.iter().enumerate().map(|(i, p)| window(i, *p)).collect(),
+                    windows: pcts
+                        .iter()
+                        .zip(&resets)
+                        .enumerate()
+                        .map(|(i, (p, reset))| window(i, *p, *reset))
+                        .collect(),
                 })
             } else {
                 AccountStatus::Failed(ProviderError::BackingOff {
@@ -236,7 +256,22 @@ fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
         store.record_read(&snapshot).expect("record read");
         last = Some(snapshot);
     }
-    assert_eq!(store.history().expect("history").len(), want);
+    let got: Vec<Row> = store
+        .history()
+        .expect("history")
+        .into_iter()
+        .map(|s| {
+            (
+                s.account_id.as_str().to_owned(),
+                s.window_id,
+                s.at.0,
+                s.percent_used.value(),
+                s.resets_at.map(|t| t.0),
+            )
+        })
+        .collect();
+    want.sort_by(|x, y| (&x.0, &x.1, x.2).cmp(&(&y.0, &y.1, y.2)));
+    assert_eq!(got, want);
     assert_eq!(store.last_snapshot().expect("last snapshot"), last);
 }
 

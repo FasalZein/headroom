@@ -99,13 +99,17 @@ fn intervals(r: &Run) -> Vec<u64> {
     out
 }
 
+// Requirement (RFC 8628 section 3.5): each poll goes out exactly the interval in force after the
+// previous one (after the start for the first): never sooner, and no later than the client must
+// wait. The fake clock makes the spacing exact.
 #[hegel::test]
-fn each_poll_waits_at_least_the_interval_in_force(tc: TestCase) {
+fn each_poll_waits_exactly_the_interval_in_force(tc: TestCase) {
     let r = run(&tc);
     let mut prev = T0;
     for (at, i) in r.poll_times.iter().zip(intervals(&r)) {
-        assert!(
-            at - prev >= i as i64,
+        assert_eq!(
+            at - prev,
+            i as i64,
             "poll at +{} after +{}, interval {i}",
             at - T0,
             prev - T0
