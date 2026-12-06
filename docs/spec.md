@@ -16,7 +16,7 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 - **Dashboard window.** Usage across all Providers and Accounts, history charts of Usage Window percentages over time, a renewal calendar of Renewal Dates and Window Resets, and system-wide metrics (Accounts by status, tightest windows, upcoming Window Resets and renewals, pace).
 - **Settings window.** Accounts (add, sign in, remove or hide, Proxy Hub), Renewal Dates, notification thresholds, refresh interval, launch at login.
 - **Account Sources.** An Account comes from an in-app sign-in (browser OAuth, device code or API key, as each Provider allows), from a login already on this machine (a Detected Account, whose token Headroom reads and never refreshes), or from a Proxy Hub (CLIProxyAPI management API).
-- **Notifications** when a Usage Window passes 80% and 95% (adjustable), when a Usage Window resets, 3 days before and on a Renewal Date (adjustable), and when an Account's login is broken.
+- **Notifications** when a Usage Window passes 80% and 95% (adjustable), when a Usage Window resets, 3 days before and on a Renewal Date (adjustable), when an Account's login is broken, and (switched on in Settings → Alerts) when a Usage Window is Burning fast or is Use it or lose it.
 - **Spend a Reset Credit** (Claude, Codex) from the popup, always behind a confirm dialog.
 - **Usage Feed.** A local, read-only JSON copy of the current usage data, so other tools on this machine (herdr first) can show it without asking Providers themselves.
 - Tokens for Accounts added in Headroom live in the OS keychain. Headroom refreshes usage every 5 minutes and when the popup opens; the interval is adjustable.
@@ -98,6 +98,8 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 56. As a subscriber, I want a notification when an Account's login breaks, so that I fix it before I need it.
 57. As a subscriber, I want each notification sent once per event, not again on every refresh or after a restart, so that notifications stay useful.
 58. As a subscriber, I want clicking a notification to open the relevant view, so that I can act on it.
+58a. As a subscriber, I want to be told when a limit would run out before it resets at my current pace (Burning fast), so that I slow down in time.
+58b. As a subscriber, I want to be told when a weekly or monthly limit resets within 24 hours with over half left (Use it or lose it), so that I do not waste it.
 
 ### Renewal Dates
 
@@ -228,11 +230,15 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 ### Notifications
 
 - Posted through rune-notify. On macOS only a bundled app can post, so notifications are verified in the bundled .app.
+- Clock times follow Settings → General → Time format: Auto (the system's 12/24-hour choice, default), 12-hour or 24-hour.
 - Rules, evaluated after every refresh against the notification ledger:
   - a Usage Window's percent used crosses a threshold (default 80% and 95%, adjustable) upward: one notification per threshold per window cycle (a cycle ends at its Window Reset);
   - a Usage Window has its Window Reset (a fresh reading after the previous Window Reset time shows it emptied): one notification;
   - a Renewal Date is N days away (default 3, adjustable) and on the day: one notification each per renewal cycle;
-  - an Account's login becomes broken: one notification per transition from working to broken.
+  - an Account's login becomes broken: one notification per transition from working to broken;
+  - Burning fast (switch in Settings → Alerts, off by default): the Usage Window's pace turns Running out, by OpenUsage 98d8243's rule (`notify::pace_bucket`): spent (rounded percent left 0), or with the window at least a minute and 1% gone and before its reset, the projection used ÷ elapsed share is over the limit, or within it with under 1% to spare (at least 5% used); a projection at most 90% is healthy;
+  - Use it or lose it (switch, off by default): a window longer than a day whose Window Reset is at most 24 h ahead with over 50% left (rounded), OpenUsage's `isUnusedNearReset`; never a session window;
+  - both notify on the reading where their condition starts to hold (it did not hold at the previous reading of the same window cycle), at most once per window cycle (ledger keys `burning|<account>|<window>|<reset>` and `use-it|…`, reset times within 10 min are one cycle). The first reading ever seen of a window only primes, as OpenUsage does at launch. Unlike OpenUsage, a Burning fast that eases to healthy does not notify again in the same cycle.
 - The ledger lives in the local state store, so a restart does not repeat notifications. Clicking a notification opens the popup or the Dashboard at the relevant Account.
 
 ### Reset Credits

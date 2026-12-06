@@ -190,6 +190,7 @@ pub(super) fn load_view_settings(store: &Store) {
                 headroom_core::Appearance::Dark => 2,
             };
             APPEARANCE.store(v, std::sync::atomic::Ordering::Relaxed);
+            headroom::clock::set_format(s.time_format);
         }
         Err(e) => eprintln!("headroom: {e}"),
     }

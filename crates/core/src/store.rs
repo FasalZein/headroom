@@ -102,6 +102,11 @@ const MIGRATIONS: &[&str] = &[
         channel TEXT NOT NULL,
         skipped_version TEXT
     );",
+    // 12: the Burning fast and Use it or lose it notification switches (off by default, as in
+    // OpenUsage) and the clock's time format (auto: the system's 12/24-hour choice).
+    "ALTER TABLE settings ADD COLUMN notify_burning_fast INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE settings ADD COLUMN notify_use_it_or_lose_it INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE settings ADD COLUMN time_format TEXT NOT NULL DEFAULT 'auto';",
 ];
 
 /// The schema version this build writes.
@@ -276,6 +281,41 @@ impl PopupShortcut {
     }
 }
 
+/// How clock times are written (Settings → General: Time format).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeFormat {
+    /// The system's 12/24-hour choice (default).
+    Auto,
+    H12,
+    H24,
+}
+
+impl TimeFormat {
+    pub const ALL: [TimeFormat; 3] = [TimeFormat::Auto, TimeFormat::H12, TimeFormat::H24];
+
+    /// The stored text: never rename one.
+    pub fn key(self) -> &'static str {
+        match self {
+            TimeFormat::Auto => "auto",
+            TimeFormat::H12 => "12h",
+            TimeFormat::H24 => "24h",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == key)
+    }
+
+    /// Whether clock times use 24 hours, given the system's choice.
+    pub fn uses_24h(self, system_24h: bool) -> bool {
+        match self {
+            TimeFormat::Auto => system_24h,
+            TimeFormat::H12 => false,
+            TimeFormat::H24 => true,
+        }
+    }
+}
+
 /// Why a pin was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinRefused {
@@ -299,6 +339,11 @@ pub struct Settings {
     pub history_retention_days: u16,
     pub appearance: Appearance,
     pub popup_shortcut: PopupShortcut,
+    /// Notify when a Usage Window would run out before its Window Reset (default off).
+    pub notify_burning_fast: bool,
+    /// Notify when a window longer than a day resets within 24 h with over 50% left (default off).
+    pub notify_use_it_or_lose_it: bool,
+    pub time_format: TimeFormat,
 }
 
 impl Default for Settings {
@@ -313,6 +358,9 @@ impl Default for Settings {
             history_retention_days: 90,
             appearance: Appearance::System,
             popup_shortcut: PopupShortcut::Default,
+            notify_burning_fast: false,
+            notify_use_it_or_lose_it: false,
+            time_format: TimeFormat::Auto,
         }
     }
 }
@@ -709,7 +757,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                        linux_popup_corner, history_retention_days, appearance, popup_shortcut
+                        linux_popup_corner, history_retention_days, appearance, popup_shortcut,
+                        notify_burning_fast, notify_use_it_or_lose_it, time_format
                  FROM settings WHERE id = 1",
                 [],
                 |r| {
@@ -722,12 +771,13 @@ impl Store {
                         r.get::<_, u16>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, Option<String>>(7)?,
+                        (r.get::<_, bool>(8)?, r.get::<_, bool>(9)?, r.get::<_, String>(10)?),
                     ))
                 },
             )
             .optional()
             .map_err(sql("read settings"))?;
-        let Some((interval, thresholds, lead, login, corner, retention, appearance, shortcut)) = row else {
+        let Some((interval, thresholds, lead, login, corner, retention, appearance, shortcut, more)) = row else {
             return Ok(Settings::default());
         };
         Ok(Settings {
@@ -741,6 +791,9 @@ impl Store {
             history_retention_days: retention,
             appearance: Appearance::from_key(&appearance).ok_or_else(|| bad("settings.appearance", &appearance))?,
             popup_shortcut: PopupShortcut::from_column(shortcut),
+            notify_burning_fast: more.0,
+            notify_use_it_or_lose_it: more.1,
+            time_format: TimeFormat::from_key(&more.2).ok_or_else(|| bad("settings.time_format", &more.2))?,
         })
     }
 
@@ -749,11 +802,13 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                                       linux_popup_corner, history_retention_days, appearance, popup_shortcut)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                       linux_popup_corner, history_retention_days, appearance, popup_shortcut,
+                                       notify_burning_fast, notify_use_it_or_lose_it, time_format)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
                    renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
-                   history_retention_days = ?6, appearance = ?7, popup_shortcut = ?8",
+                   history_retention_days = ?6, appearance = ?7, popup_shortcut = ?8,
+                   notify_burning_fast = ?9, notify_use_it_or_lose_it = ?10, time_format = ?11",
                 params![
                     s.refresh_interval.secs(),
                     thresholds,
@@ -762,7 +817,10 @@ impl Store {
                     s.linux_popup_corner.key(),
                     s.history_retention_days,
                     s.appearance.key(),
-                    s.popup_shortcut.column()
+                    s.popup_shortcut.column(),
+                    s.notify_burning_fast,
+                    s.notify_use_it_or_lose_it,
+                    s.time_format.key()
                 ],
             )
             .map_err(sql("save settings"))?;

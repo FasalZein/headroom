@@ -22,11 +22,14 @@ use crate::usage::{Percent, UnixTime, UsageWindow};
 /// ledger compares reset times by this distance, so no rounding edge can split one cycle.
 pub const SAME_CYCLE_SECS: i64 = 600;
 
-/// What the rules are evaluated with: the settings' thresholds and renewal lead days.
+/// What the rules are evaluated with: the settings' thresholds, renewal lead days and the
+/// Burning fast and Use it or lose it switches.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
     pub thresholds: Vec<Percent>,
     pub renewal_lead_days: u16,
+    pub burning_fast: bool,
+    pub use_it_or_lose_it: bool,
 }
 
 impl Rules {
@@ -34,8 +37,93 @@ impl Rules {
         Self {
             thresholds: s.thresholds.clone(),
             renewal_lead_days: s.renewal_lead_days,
+            burning_fast: s.notify_burning_fast,
+            use_it_or_lose_it: s.notify_use_it_or_lose_it,
         }
     }
+}
+
+/// A Usage Window's pace, OpenUsage 98d8243's `PaceBucket` (Pace.swift, WidgetData.meterState,
+/// PaceNotificationLogic.bucket). Ordered: Untracked < Healthy < Close < RunningOut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PaceBucket {
+    /// No pace to project from: no Window Reset time or length, under a minute and 1% of the
+    /// window gone, past the reset, nothing used, or under 5% used while not ahead.
+    Untracked,
+    /// The projection at reset is at most 90% of the limit.
+    Healthy,
+    /// The projection lands within the limit with at least 1% to spare.
+    Close,
+    /// The projection reaches the limit before the Window Reset, or nothing is left.
+    RunningOut,
+}
+
+/// The pace of a window `percent_used` full at `now`, with Window Reset `resets_at` and length
+/// `duration_secs`: OpenUsage's rule for a percent limit (limit 100).
+pub fn pace_bucket(
+    percent_used: Percent,
+    resets_at: Option<UnixTime>,
+    duration_secs: Option<u64>,
+    now: UnixTime,
+) -> PaceBucket {
+    const LIMIT: f64 = 100.0;
+    let used = percent_used.value();
+    // Spent: nothing left at the precision a percent shows.
+    if (LIMIT - used).round() <= 0.0 {
+        return PaceBucket::RunningOut;
+    }
+    let Some(reset) = resets_at else {
+        return PaceBucket::Untracked;
+    };
+    let Some(period) = duration_secs.and_then(|d| i64::try_from(d).ok()).filter(|d| *d > 0) else {
+        return PaceBucket::Untracked;
+    };
+    // How much of the window has passed: none until a minute and 1% of it have, and once it resets.
+    let elapsed = (now.0 - (reset.0 - period)) as f64;
+    let period = period as f64;
+    if used <= 0.0 || elapsed < f64::max(60.0, period * 0.01) || now >= reset {
+        return PaceBucket::Untracked;
+    }
+    let projected = used / (elapsed / period);
+    let enough_used = used / LIMIT >= 0.05;
+    if used >= LIMIT || projected > LIMIT {
+        return if enough_used {
+            PaceBucket::RunningOut
+        } else {
+            PaceBucket::Untracked
+        };
+    }
+    if projected <= LIMIT * 0.9 {
+        return PaceBucket::Healthy;
+    }
+    if !enough_used {
+        return PaceBucket::Untracked;
+    }
+    if ((1.0 - projected / LIMIT) * 100.0).round() >= 1.0 {
+        PaceBucket::Close
+    } else {
+        PaceBucket::RunningOut
+    }
+}
+
+/// How long before a Window Reset Use it or lose it can notify.
+pub const USE_IT_OR_LOSE_IT_LEAD_SECS: i64 = 24 * 60 * 60;
+
+/// OpenUsage's `isUnusedNearReset`: a window longer than a day whose Window Reset is at most 24 h
+/// away (and still ahead) with over 50% left (rounded to whole percent). A session never qualifies.
+pub fn unused_near_reset(
+    percent_used: Percent,
+    resets_at: Option<UnixTime>,
+    duration_secs: Option<u64>,
+    now: UnixTime,
+) -> bool {
+    let (Some(reset), Some(period)) = (resets_at, duration_secs) else {
+        return false;
+    };
+    let until = reset.0 - now.0;
+    // OpenUsage's remainingFraction, then whole percent.
+    let left = ((100.0 - percent_used.value()) / 100.0).clamp(0.0, 1.0);
+    period > 86_400 && until > 0 && until <= USE_IT_OR_LOSE_IT_LEAD_SECS && (left * 100.0).round() > 50.0
 }
 
 /// A notification ledger entry. Its text is stored: never change a format, add one.
@@ -86,6 +174,10 @@ pub enum AlertKind {
     RenewalToday { date: CivilDate },
     /// The Account's login went from working to broken.
     LoginBroken,
+    /// A Usage Window would run out before its Window Reset at the current pace.
+    BurningFast { window: String },
+    /// A window longer than a day resets within 24 h with over 50% left.
+    UseItOrLoseIt { window: String, percent_left: Percent },
 }
 
 /// One notification to send, unless the ledger already holds its key.
@@ -111,6 +203,8 @@ impl Alert {
             AlertKind::RenewalSoon { days, .. } => format!("{who} renews in {days} days"),
             AlertKind::RenewalToday { .. } => format!("{who} renews today"),
             AlertKind::LoginBroken => format!("{who} login broken"),
+            AlertKind::BurningFast { window } => format!("{who} {window} burning fast"),
+            AlertKind::UseItOrLoseIt { window, .. } => format!("{who} {window}: use it or lose it"),
         }
     }
 
@@ -125,6 +219,11 @@ impl Alert {
                 format!("{label}: Renewal Date {date}")
             }
             AlertKind::LoginBroken => format!("{label}: sign in again to keep reading usage"),
+            AlertKind::BurningFast { .. } => format!("{label}: may run out before the limit resets"),
+            AlertKind::UseItOrLoseIt { percent_left, .. } => format!(
+                "{label}: {}% left, resets in under 24 hours",
+                percent_left.value().round()
+            ),
         }
     }
 }
@@ -249,6 +348,62 @@ fn reset_alert(prev: Option<&Last>, a: &AccountSnapshot, w: &UsageWindow, now: U
     ))
 }
 
+/// The rule shared by Burning fast and Use it or lose it: `holds` is true at this reading and was
+/// not at the previous one of the same window cycle (a new cycle starts afresh). The first
+/// reading ever seen of a window only primes (as OpenUsage does at launch). Once per cycle: the
+/// key is `<kind>|<account>|<window>|<Window Reset time>`.
+fn entered(
+    kind: &str,
+    prev: Option<&Last>,
+    a: &AccountSnapshot,
+    w: &UsageWindow,
+    now: UnixTime,
+    holds: fn(Percent, Option<UnixTime>, Option<u64>, UnixTime) -> bool,
+) -> Option<LedgerKey> {
+    let prev = prev?;
+    let at = w.resets_at?;
+    if !holds(w.percent_used, w.resets_at, w.duration_secs, now) {
+        return None;
+    }
+    if same_cycle(prev, w, now) && holds(prev.percent, prev.resets_at, w.duration_secs, prev.at) {
+        return None;
+    }
+    Some(LedgerKey::Near {
+        prefix: format!("{kind}|{}|{}|", part(&a.id), part(&w.id)),
+        at,
+    })
+}
+
+fn running_out(p: Percent, resets_at: Option<UnixTime>, d: Option<u64>, now: UnixTime) -> bool {
+    pace_bucket(p, resets_at, d, now) == PaceBucket::RunningOut
+}
+
+/// Rule (OpenUsage Burning Fast): the window's pace turns Running out.
+fn burning_alert(prev: Option<&Last>, a: &AccountSnapshot, w: &UsageWindow, now: UnixTime) -> Option<Alert> {
+    let key = entered("burning", prev, a, w, now, running_out)?;
+    Some(alert(
+        a,
+        key,
+        AlertKind::BurningFast {
+            window: w.label.clone(),
+        },
+    ))
+}
+
+/// Rule (OpenUsage Use It or Lose It): the window turns unused near its reset.
+fn use_it_alert(prev: Option<&Last>, a: &AccountSnapshot, w: &UsageWindow, now: UnixTime) -> Option<Alert> {
+    let key = entered("use-it", prev, a, w, now, unused_near_reset)?;
+    let left = Percent::clamped(100.0 - w.percent_used.value()).ok()?;
+    Some(alert(
+        a,
+        key,
+        AlertKind::UseItOrLoseIt {
+            window: w.label.clone(),
+            percent_left: left,
+        },
+    ))
+}
+
 /// Rule: a broken login after a working read: once per working-to-broken change, named by the
 /// last working read.
 fn login_alert(last_working: Option<UnixTime>, a: &AccountSnapshot) -> Option<Alert> {
@@ -356,6 +511,12 @@ impl Notifier {
                         let prev = self.windows.get(&(a.id.clone(), w.id.clone()));
                         out.extend(reset_alert(prev, a, w, now));
                         out.extend(threshold_alerts(prev, a, w, rules, now));
+                        if rules.burning_fast {
+                            out.extend(burning_alert(prev, a, w, now));
+                        }
+                        if rules.use_it_or_lose_it {
+                            out.extend(use_it_alert(prev, a, w, now));
+                        }
                     }
                     self.remember(a, &report.windows, now);
                 }

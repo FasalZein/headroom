@@ -60,6 +60,8 @@ fn rules(lead: u16) -> Rules {
     Rules {
         thresholds: vec![pct(80.0), pct(95.0)],
         renewal_lead_days: lead,
+        burning_fast: false,
+        use_it_or_lose_it: false,
     }
 }
 
