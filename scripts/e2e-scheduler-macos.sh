@@ -55,9 +55,9 @@ EOF
   kill "$p"
   wait "$p" 2>/dev/null || true
   sqlite3 "$d/root/data/io.github.fasalzein.headroom/state.sqlite3" \
-    "INSERT OR REPLACE INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
+    "INSERT OR REPLACE INTO settings (id, refresh_interval_secs, thresholds, launch_at_login,
        linux_popup_corner)
-     VALUES (1, $3, '[80.0,95.0]', 3, 0, 'top_right');"
+     VALUES (1, $3, '[80.0,95.0]', 0, 'top_right');"
   if [ "${4:-}" = pin ]; then
     sqlite3 "$d/root/data/io.github.fasalzein.headroom/state.sqlite3" \
       "INSERT INTO accounts (id, provider, source, label, hidden, pin)

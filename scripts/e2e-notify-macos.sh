@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end check of notifications on macOS (ticket #20) in a bundled Headroom.app (only a bundled
 # app can post), against the fake Codex server. One Account's primary window goes 70% -> 85% ->
-# 97% -> 97%, the app restarts at 97%, the window has its Window Reset, a Renewal Date 3 days ahead
-# and one today are set, then the server answers 401. The app log's "notification" lines are the
-# posts; the run fails unless they are exactly one each of: 80%, 95%, Window Reset, renewal in 3
-# days, renewal today, login broken.
+# 97% -> 97%, the app restarts at 97%, the window has its Window Reset, then the server answers
+# 401. The app log's "notification" lines are the posts; the run fails unless they are exactly one
+# each of: 80%, 95%, Window Reset, login broken.
 #
 #   scripts/e2e-notify-macos.sh <out-dir>
 #
@@ -98,15 +97,10 @@ start_app
 wait_read "$n"
 sleep 1
 shot step5-restart
-echo "== Window Reset after $reset_at, Renewal Dates 3 days ahead and today"
-# Renewal reminders go only to stored, shown Accounts: the second one needs its Account row.
-sqlite3 "$db" "INSERT INTO accounts (id, provider, source, label, hidden) VALUES
-  ('claude:e2e-renewal', 'claude', 'signed_in', 'e2e renewal', 0);
-  INSERT INTO renewal_dates (account_id, date, recurrence) VALUES
-  ('codex:acct-e2e', '$(date -v+3d +%Y-%m-%d)', 'monthly'), ('claude:e2e-renewal', '$(date +%Y-%m-%d)', 'yearly');"
+echo "== Window Reset after $reset_at"
 while [[ $(date +%s) -le $reset_at ]]; do sleep 1; done
 control "{\"status\": 200, \"used\": 3, \"reset_at\": $((reset_at + 18000))}"
-read_now; shot step6-reset-and-renewals
+read_now; shot step6-reset
 echo "== 401"
 control '{"status": 401}'
 read_now; shot step7-login-broken
@@ -117,7 +111,7 @@ grep 'headroom: notification [a-z-]*|' "$out/app.log" | sed 's/^.*headroom: noti
 echo "-- notifications"; cat "$out/notifications.txt"
 grep 'notification permission' "$out/app.log" | head -1 || true
 want=('threshold|codex:acct-e2e|codex:primary|80|' 'threshold|codex:acct-e2e|codex:primary|95|'
-  'reset|codex:acct-e2e|codex:primary|' 'renewal-soon|codex:acct-e2e|' 'renewal-day|claude:e2e-renewal|'
+  'reset|codex:acct-e2e|codex:primary|'
   'login|codex:acct-e2e|')
 fail=0
 for w in "${want[@]}"; do

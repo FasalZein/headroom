@@ -52,7 +52,9 @@ ubuntu-latest for every push and pull request.
   person runs tray menu → Add account: GitHub Copilot. Other Headroom builds may run at once (parallel workers):
   address the app as `first process whose unix id is <pid>` in System Events, never `process "headroom"`. Feature `test-endpoints` allows pointing endpoints at a local fake server; release builds never enable it.
 - `crates/feed` (headroom-feed): the Usage Feed (ADR 0004). `Feed::from_snapshot` + atomic `write`. The schema and
-  per-OS path are a contract with herdr: docs/usage-feed.md. A breaking change bumps `SCHEMA_VERSION` and that doc.
+  per-OS path are a contract with herdr: docs/usage-feed.md. A breaking change bumps `SCHEMA_VERSION` and that doc
+  (with a Changelog line). Schema 2 (2026-12-06) removed `renewal_date`; herdr's reader must accept schema 1 and 2
+  (it ignores `renewal_date`, so both read the same).
 - `crates/app` (binary `headroom`): the Rune tray app. Bundle id `io.github.fasalzein.headroom`. Its small library
   (`src/lib.rs`) holds what integration tests reach: `keychain` (the `rune::credentials` secret-store backend,
   `system_store()`).
@@ -178,10 +180,12 @@ ubuntu-latest for every push and pull request.
   (Near keys: an entry with the same prefix and a time ≤ 600 s away is the same event, `Store::mark_notified_near`;
   rows written by f1f4587 hold the reset rounded to 600 s and still match), `threshold|…|<pct>|d<length>:<n>` (no
   reset time but a length: cycle n = read time / length), `threshold|…|<pct>|at<read time>` (neither),
-  `renewal-soon|<account>|<date>`, `renewal-day|<account>|<date>`, `login|<account>|<last working read time>`
+  `login|<account>|<last working read time>`
   (f1f4587 used the broken read's time). Window Reset fires on the first reading at or after the previous reading's
   reset time, whatever the percent; windows without a reset time get no Window Reset notice. Hidden Accounts get no
-  notification of any kind (owner decision 2026-12-06), Renewal Dates only for stored Accounts, titled with their label.
+  notification of any kind (owner decision 2026-12-06). Renewal Dates were removed (owner decision 2026-12-06):
+  migration 14 drops `renewal_dates`, `settings.renewal_lead_days` and the old `renewal-soon|`/`renewal-day|` ledger keys
+  (test: crates/core/tests/store_files.rs on fixtures/state-v8-renewals.sql, a dump written by 710144c).
   Marking happens even when `post` returns false: a dev binary (not bundled) run on the real app data directory uses
   up real events, so always set RUNE_DIRS_ROOT. macOS e2e: `scripts/e2e-notify-macos.sh <out-dir>` (debug test-endpoints binary wrapped in
   a minimal ad-hoc-signed .app). On 2026-12-06 macOS reported permission `Denied` for io.github.fasalzein.headroom:
@@ -191,10 +195,10 @@ ubuntu-latest for every push and pull request.
 - Settings window (#22, #23): `crates/app/src/settings.rs` + `settings/` (one module per tab, the Add account sheet), its own Rune window opened with `rune::open_window`
   (key `settings`) from the tray menu Settings… or the popup's Settings button; one `AppHandle` kept in a static, so a
   second open shows the same window. Every change saves to the store at once and calls main.rs `settings_changed()`
-  (interval, tray items, then a RefreshNow round so hidden Accounts, labels, thresholds and Renewal Dates reach the
+  (interval, tray items, then a RefreshNow round so hidden Accounts, labels and thresholds reach the
   popup, tray, notifications and feed); `publish` calls `settings::refresh` so the list follows reads and sign-ins.
   The tray menu is Open Headroom · Settings… · Refresh now · Quit (the Add account items moved into the sheet).
-  Validation: core `AlertThresholds` (1 ≤ warn < critical ≤ 100) and `lead_days` (0–366), Hegel properties in
+  Validation: core `AlertThresholds` (1 ≤ warn < critical ≤ 100), Hegel properties in
   crates/core/tests/alerts_properties.rs. Hidden Accounts are left out of the Usage Feed too (publish filters first).
   Launch at login: `rune::set_login_item` (in-memory with `RUNE_LOGIN_ITEM=memory`; never run live yet).
   Test builds: `HEADROOM_TEST_SETTINGS=accounts|alerts|general|add` opens Settings at launch.
@@ -202,8 +206,7 @@ ubuntu-latest for every push and pull request.
   applies it to popup, Dashboard and Settings; test builds' HEADROOM_APPEARANCE still overrides it) and
   `accounts.position` (drag order; `Store::accounts` returns position order, unordered ones last by id; the popup
   and Dashboard sort through `in_user_order`). Pinned Account chips (General) call `Store::set_pinned` (Full → "Unpin one
-  first"). The Renewal Date editor is rune-headless's DatePicker (workspace dep `rune-headless`,
-  same rev) styled with Hairline tokens, plus the typed field. Sign-in progress lines go through add_account.rs
+  first"). Sign-in progress lines go through add_account.rs
   `sign_in_line` to the popup and the sheet (device codes show in both). API-key sign-in uses core
   `sign_in_with_api_key_then`: read and keychain write without the store lock. Refresh choices 1, 2, 5, 15, 30 min.
   `scripts/e2e-settings-actions-macos.sh <out-dir>`: the whole action flow with store/feed/ledger checks
@@ -266,8 +269,8 @@ ubuntu-latest for every push and pull request.
 - Dashboard (#24, `crates/app/src/dashboard.rs` + `dashboard/`): a second window opened with Rune
   `AppHandle::open_shared_window(SharedWindowSpec)`; it shares the popup's state `Popup`, so every `app.update` (each
   published read) redraws it. It draws `view::model()` (the popup's model, without notification focus) plus
-  `headroom::metrics` (by_status, ranked, next_resets, next_renewals; Hegel properties) and `headroom::calendar`
-  (#26). A second window needs `.chrome(rune::Chrome { full_size_content: false, .. })`, else its content draws
+  `headroom::metrics` (by_status, ranked, next_resets; Hegel properties). The month calendar (#26) was removed with
+  Renewal Dates (owner decision 2026-12-06). A second window needs `.chrome(rune::Chrome { full_size_content: false, .. })`, else its content draws
   under the traffic lights. Opened from the popup's Dashboard button and the tray menu's Open Dashboard (`open_dashboard`,
   one window: a second open focuses it). Test-endpoints builds open it at launch with `HEADROOM_OPEN_DASHBOARD=1`.
   History charts (#25): `headroom::history` (daily_peaks, lane, project; Hegel properties); `publish` loads the last 8

@@ -1,19 +1,15 @@
 //! The Dashboard window (#24, docs/design.md Dashboard window): every shown Account and its Usage
 //! Windows in one table, drawn from the popup's model (same values), and a rail of system-wide
-//! metrics: Accounts by status, tightest Usage Windows ranked, next Window Resets, next Renewal
-//! Dates. It shares the app state with the popup, so it redraws after every read.
-//!
-//! Seams for the follow-ups: the refill lanes and history columns (#25: "Last 7 days" sparklines,
-//! the burn chart drawer) go between the header and the body and into `limit_el`; the month
-//! calendar (#26) goes at the top of `rail`, above Renewals.
+//! metrics: Accounts by status, tightest Usage Windows ranked, next Window Resets. It shares the
+//! app state with the popup, so it redraws after every read. The refill lanes and history columns
+//! (#25: "Last 7 days" sparklines, the burn chart drawer) sit between the header and the body and
+//! in `limit_el`.
 
-use chrono::{Datelike, Local, NaiveDate, TimeZone};
-use headroom::calendar::{self, Mark};
+use chrono::{Local, NaiveDate, TimeZone};
 use headroom::hairline::{self, Ink, label, space, ty};
 use headroom::history::{self, Projection, Range};
 use headroom::limits::{self, Level};
 use headroom::metrics::{self, StatusCounts};
-use headroom_core::renewal::CivilDate;
 use headroom_core::{AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
 use rune::{Align, El, ScrollSpec, Tx, col, row};
 
@@ -27,7 +23,7 @@ mod table;
 pub(crate) use self::drawer::*;
 pub(crate) use self::header::*;
 use self::lanes::*;
-pub(crate) use self::rail::*;
+use self::rail::*;
 use self::table::*;
 
 /// Default and minimum size (docs/design.md).
@@ -35,12 +31,11 @@ pub const SIZE: (f32, f32) = (1180.0, 760.0);
 pub const MIN_SIZE: (f32, f32) = (960.0, 600.0);
 const RAIL_W: f32 = 320.0;
 const SECTION: f32 = 24.0;
-/// Table columns: Limit · Used (bar 120 + % 40) · Pace · Refills · Renews.
+/// Table columns: Limit · Used (bar 120 + % 40) · Pace · Refills.
 const COL_BAR: f32 = 120.0;
 const COL_PCT: f32 = 40.0;
 const COL_PACE: f32 = 110.0;
 const COL_REFILL: f32 = 90.0;
-const COL_RENEWS: f32 = 110.0;
 /// "Last 7 days": 7 bars 5 wide, 2 apart.
 const COL_HIST: f32 = 64.0;
 const DRAWER_W: f32 = 460.0;
@@ -52,21 +47,15 @@ const CHART_H: f32 = 140.0;
 const LANE_NAME_W: f32 = 150.0;
 /// Rows listed per rail metric.
 const RAIL_ROWS: usize = 5;
-/// Calendar day cell width: the rail's inner width over 7 columns.
-const DAY_W: f32 = (RAIL_W - 2.0 * SECTION) / 7.0;
-/// Today's day number (docs/design.md Calendar: `fill-t` 600).
-const TODAY: rune::TextStyle = rune::TextStyle::new(13.0, 600.0).lh(18.0);
 
 /// What the Dashboard shows beside the popup's model.
 pub struct Input<'a> {
     pub model: &'a Model,
     /// The shown Snapshot (hidden Accounts left out), the one the model was built from.
     pub shown: Option<&'a Snapshot>,
-    pub renewals: &'a [(String, CivilDate)],
-    /// Each Account's Renewal Date schedule, for the calendar's monthly and yearly repeats.
-    pub schedules: &'a [(String, headroom_core::RenewalSchedule)],
     pub now: UnixTime,
-    pub today: CivilDate,
+    /// Today in the local zone (the lanes' and sparklines' days).
+    pub today: NaiveDate,
     pub h24: bool,
     /// Usage history samples (state store), for the sparklines and the burn chart.
     pub history: &'a history::Index,
@@ -110,7 +99,6 @@ pub struct Rail {
     pub status: StatusCounts,
     pub tightest: Vec<RailRow>,
     pub refills: Vec<RailRow>,
-    pub renewals: Vec<RailRow>,
 }
 
 fn window_name(s: &Snapshot, account: usize, window: usize) -> (String, String) {
@@ -120,23 +108,6 @@ fn window_name(s: &Snapshot, account: usize, window: usize) -> (String, String) 
         _ => String::new(),
     };
     (format!("{} {}", a.provider.name(), a.label), w)
-}
-
-fn date_label(d: CivilDate, today: CivilDate) -> String {
-    let n = NaiveDate::from_ymd_opt(d.year(), u32::from(d.month()), u32::from(d.day()));
-    let t = NaiveDate::from_ymd_opt(today.year(), u32::from(today.month()), u32::from(today.day()));
-    match (n, t) {
-        (Some(n), Some(t)) => {
-            let days = (n - t).num_days();
-            let when = if days == 0 {
-                "today".to_owned()
-            } else {
-                format!("{days}d")
-            };
-            format!("{} · {when}", n.format("%b %-d"))
-        }
-        _ => format!("{d:?}"),
-    }
 }
 
 /// The rail's metrics for the shown Snapshot.
@@ -166,17 +137,6 @@ pub fn rail_model(input: &Input) -> Option<Rail> {
                 RailRow {
                     name: format!("{acct} · {w}"),
                     figure: limits::reset_label(r.at, now, &Local, input.h24).unwrap_or_default(),
-                    level: Level::Normal,
-                }
-            })
-            .collect(),
-        renewals: metrics::next_renewals(s, input.renewals)
-            .into_iter()
-            .map(|(i, d)| {
-                let a = &s.accounts[i];
-                RailRow {
-                    name: format!("{} {}", a.provider.name(), a.label),
-                    figure: date_label(d, input.today),
                     level: Level::Normal,
                 }
             })
@@ -264,7 +224,7 @@ pub fn window<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
                 .child(
                     match input.selected.and_then(|(a, i)| drawer::<S>(input, a, i, ink, actions)) {
                         Some(d) => d,
-                        None => rail_el(input, rail.as_ref(), ink),
+                        None => rail_el(rail.as_ref(), ink),
                     },
                 ),
         )

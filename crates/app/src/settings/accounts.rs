@@ -1,4 +1,4 @@
-//! Settings → Accounts: the Account list, its rows (hide, rename, remove, reorder) and the Renewal Date editor.
+//! Settings → Accounts: the Account list, its rows (hide, rename, remove, reorder).
 
 use super::*;
 
@@ -103,55 +103,9 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         );
     }
     let editing_this = match &s.editing {
-        Some(Editing::Rename(e, _)) | Some(Editing::Renewal(e, _, _, _)) | Some(Editing::Remove(e)) => *e == id,
+        Some(Editing::Rename(e, _)) | Some(Editing::Remove(e)) => *e == id,
         None => false,
     };
-    // Renewal Date field (132 wide).
-    let renew_label = match r.renewal {
-        Some(sch) => fmt_date(sch.anchor),
-        None => "Set date".into(),
-    };
-    let rid = id.clone();
-    line = line.child(
-        row()
-            .key(format!("acct-{i}-renews"))
-            .w(132.0)
-            .h(28.0)
-            .px(8.0)
-            .radius(space::RADIUS_CONTROL)
-            .fill(ink.raised)
-            .border(1.0, ink.hair)
-            .items_center()
-            .role("button")
-            .label("Renewal Date")
-            .gap(6.0)
-            .child(hairline::label("▦", ty::MICRO, ink.muted))
-            .child(hairline::label(
-                renew_label,
-                if r.renewal.is_some() { ty::FIGURE } else { ty::SMALL },
-                if r.renewal.is_some() { ink.ink } else { ink.muted },
-            ))
-            .on_press(move |s: &mut State| {
-                let current = s
-                    .rows
-                    .iter()
-                    .find(|r| r.record.id.as_str() == rid)
-                    .and_then(|r| r.renewal);
-                let (text, rec) = match current {
-                    Some(sch) => (sch.anchor.to_string(), sch.recurrence),
-                    None => (String::new(), Recurrence::Monthly),
-                };
-                let picked = CivilDate::parse(&text).ok().and_then(date_value);
-                let picker = match picked {
-                    Some(v) => rune_headless::DatePickerState::new(Some(v)),
-                    None => match date_value(crate::view::today()) {
-                        Some(t) => rune_headless::DatePickerState::with_focus(None, t),
-                        None => rune_headless::DatePickerState::new(None),
-                    },
-                };
-                s.editing = Some(Editing::Renewal(rid.clone(), TextEdit::new(text), rec, picker));
-            }),
-    );
     // More menu: Rename, Hide or Show (not for an in-app Account), Remove (in-app Accounts only).
     let (mid, signed, hidden) = (id.clone(), r.record.source == AccountSource::SignedIn, r.record.hidden);
     let more_key = format!("acct-{i}-more");
@@ -173,7 +127,7 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
                         .find(|r| r.record.id.as_str() == id)
                         .map(|r| r.record.label.clone())
                         .unwrap_or_default();
-                    s.editing = Some(Editing::Rename(id, TextEdit::new(label)));
+                    s.editing = Some(Editing::Rename(id, Box::new(TextEdit::new(label))));
                 }
                 Some("remove") => s.editing = Some(Editing::Remove(id)),
                 Some("hide") => {
@@ -199,13 +153,6 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
     block
 }
 
-pub(super) fn fmt_date(d: CivilDate) -> String {
-    const M: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!("{} {}, {}", M[usize::from(d.month() - 1)], d.day(), d.year())
-}
-
 pub(super) fn editor(s: &State, i: usize, ink: &Ink) -> El {
     let base = row()
         .key(format!("acct-{i}-editor"))
@@ -219,7 +166,7 @@ pub(super) fn editor(s: &State, i: usize, ink: &Ink) -> El {
             .child(hairline::label("Name", ty::SMALL, ink.muted))
             .child(
                 field(edit, "rename-field", 240.0, ink).on_edit(|s: &mut State| match &mut s.editing {
-                    Some(Editing::Rename(_, e)) => e,
+                    Some(Editing::Rename(_, e)) => &mut **e,
                     _ => unreachable!("the rename field shows only while renaming"),
                 }),
             )
@@ -238,84 +185,6 @@ pub(super) fn editor(s: &State, i: usize, ink: &Ink) -> El {
                 }
             }))
             .child(hairline::button_sm("edit-cancel", "Cancel", ink).on_press(|s: &mut State| s.editing = None)),
-        Some(Editing::Renewal(_, edit, rec, picker)) => base.items_start().child(calendar(picker, ink)).child(
-            col()
-                .gap(space::ITEM)
-                .child(
-                    row()
-                        .gap(space::ITEM)
-                        .items_center()
-                        .child(hairline::label("Renews", ty::SMALL, ink.muted))
-                        .child(
-                            field(edit, "renewal-field", 120.0, ink)
-                                .placeholder("2026-12-19", ink.faint)
-                                .on_edit(|s: &mut State| match &mut s.editing {
-                                    Some(Editing::Renewal(_, e, _, _)) => e,
-                                    _ => unreachable!("the date field shows only while editing a Renewal Date"),
-                                }),
-                        )
-                        .child(segmented(
-                            "renewal-repeat",
-                            &[
-                                (Recurrence::Monthly, "Monthly"),
-                                (Recurrence::Yearly, "Yearly"),
-                                (Recurrence::Once, "Once"),
-                            ],
-                            *rec,
-                            ink,
-                            |s, v| {
-                                if let Some(Editing::Renewal(_, _, r, _)) = &mut s.editing {
-                                    *r = v;
-                                }
-                            },
-                        )),
-                )
-                .child(
-                    row()
-                        .gap(space::ITEM)
-                        .child(primary("renewal-save", "Save", ink).on_press(|s: &mut State| {
-                            if let Some(Editing::Renewal(id, e, rec, _)) = &s.editing {
-                                let (id, text, rec) = (
-                                    headroom_core::AccountId::new(id.clone()),
-                                    e.text.trim().to_owned(),
-                                    *rec,
-                                );
-                                match CivilDate::parse(&text) {
-                                    Ok(date) => {
-                                        s.editing = None;
-                                        let r = RenewalDate {
-                                            account_id: id,
-                                            schedule: RenewalSchedule {
-                                                anchor: date,
-                                                recurrence: rec,
-                                            },
-                                        };
-                                        with_store(s, |st| {
-                                            st.set_renewal(&r).map(|()| None).map_err(|e| e.to_string())
-                                        });
-                                        crate::settings_changed();
-                                    }
-                                    Err(_) => {
-                                        s.message = Some(format!("\"{text}\" is not a date; enter it as 2026-12-19."))
-                                    }
-                                }
-                            }
-                        }))
-                        .child(
-                            hairline::button_sm("renewal-clear", "Clear", ink).on_press(|s: &mut State| {
-                                if let Some(Editing::Renewal(id, _, _, _)) = s.editing.take() {
-                                    let id = headroom_core::AccountId::new(id);
-                                    with_store(s, |st| st.clear_renewal(&id).map(|()| None).map_err(|e| e.to_string()));
-                                    crate::settings_changed();
-                                }
-                            }),
-                        )
-                        .child(
-                            hairline::button_sm("edit-cancel", "Cancel", ink)
-                                .on_press(|s: &mut State| s.editing = None),
-                        ),
-                ),
-        ),
         Some(Editing::Remove(id)) => {
             let name = s
                 .rows
@@ -441,85 +310,4 @@ pub(super) fn grip(i: usize, ink: &Ink) -> El {
                 }
             }
         })
-}
-
-/// A Renewal Date's civil date as Rune's calendar value.
-pub(super) fn date_value(c: CivilDate) -> Option<rune_headless::DateValue> {
-    rune_headless::DateValue::new(c.year(), c.month(), c.day())
-}
-
-/// Rune's DatePicker (rune-headless) drawn with the Hairline tokens: 7 columns, today in `sel`,
-/// the picked day in `pri`. Picking a day writes it into the typed field.
-pub(super) fn calendar(picker: &rune_headless::DatePickerState, ink: &Ink) -> El {
-    let ink = *ink;
-    rune_headless::DatePicker::new(picker)
-        .key("renewal-calendar")
-        .label("Renewal Date")
-        .first_day_of_week(rune_headless::Weekday::Monday)
-        .on_edit(|s: &mut State| match &mut s.editing {
-            Some(Editing::Renewal(_, _, _, p)) => p,
-            _ => unreachable!("the calendar shows only while editing a Renewal Date"),
-        })
-        .on_select(|s: &mut State, v| {
-            if let Some(Editing::Renewal(_, e, _, _)) = &mut s.editing {
-                *e = TextEdit::new(format!("{:04}-{:02}-{:02}", v.year(), v.month(), v.day()));
-            }
-        })
-        .root_container(col().w(7.0 * 30.0).gap(4.0))
-        .render_heading(move |m| {
-            const M: [&str; 12] = [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ];
-            hairline::label(format!("{} {}", M[usize::from(m.month - 1)], m.year), ty::NAME, ink.ink)
-        })
-        .render_nav(move |n| {
-            let glyph = match n.action {
-                rune_headless::CalendarNavAction::PrevYear => "«",
-                rune_headless::CalendarNavAction::PrevMonth => "‹",
-                rune_headless::CalendarNavAction::NextMonth => "›",
-                rune_headless::CalendarNavAction::NextYear => "»",
-            };
-            row()
-                .size(22.0, 22.0)
-                .radius(space::RADIUS_CONTROL)
-                .center()
-                .child(hairline::label(glyph, ty::BODY, ink.muted))
-        })
-        .render_weekday(move |w| {
-            row().w(30.0).center().child(hairline::label(
-                format!("{:?}", w.weekday).chars().take(2).collect::<String>(),
-                ty::MICRO,
-                ink.muted,
-            ))
-        })
-        .render_day(move |d| {
-            let (fill, color) = if d.selected {
-                (ink.pri, ink.pri_ink)
-            } else if d.today {
-                (ink.sel, ink.fill_t)
-            } else {
-                (
-                    rune::Color::TRANSPARENT,
-                    if d.day.in_month { ink.ink } else { ink.faint },
-                )
-            };
-            row()
-                .size(30.0, 26.0)
-                .radius(space::RADIUS_CONTROL)
-                .center()
-                .fill(fill)
-                .child(text(d.day.date.day().to_string()).font(ty::FIGURE).color(color))
-        })
-        .build()
 }

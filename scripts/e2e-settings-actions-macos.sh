@@ -4,8 +4,7 @@
 # and the fake server's request log after each step. Empty HOME, temp RUNE_DIRS_ROOT,
 # RUNE_CREDENTIALS=memory, RUNE_LOGIN_ITEM=memory: no real login, keychain item or login item.
 # Steps: API-key sign-in (OpenRouter) · drag OpenRouter above Codex · thresholds 50/90 fire at 55% ·
-# Renewal Date in 2 days → renewal reminder, kept after restart, Clear · 1 min interval → reads 60 s
-# apart · Appearance Light then Dark live · Hide Codex (popup/feed/tray, kept
+# 1 min interval → reads 60 s apart · Appearance Light then Dark live · Hide Codex (popup/feed/tray, kept
 # after restart) and Show · Remove OpenRouter. Screenshots per step into <out-dir>.
 # Needs Accessibility and Screen Recording for the terminal.
 #   scripts/e2e-settings-actions-macos.sh <out-dir>
@@ -93,35 +92,6 @@ printf '{"status":200,"used":55,"weekly":20}' > "$tmp/srv/control.json"
 click_at 597 176; click_at 657 176; sleep 4   # Critical − then + : a save, which refreshes
 q "select event_key from notification_ledger" | grep -q '^threshold|codex:acct-e2e|codex:primary|50|' || fail "no 50% alert"
 ok "50% threshold alert at 55% used"
-# 4. Renewal Date two days ahead on Codex (now row 2), then restart, then Clear.
-click_at 272 64; click_at 574 $ROW2; sleep 1
-shot 05-renewal-picker
-# Pick the day two days ahead in the calendar when it is in this month, else type it.
-day=$(date -v+2d +%d); due=$(date -v+2d +%Y-%m-%d)
-if [ "$(date -v+2d +%m)" = "$(date +%m)" ]; then
-  # Calendar cells: 30 pt columns from x 59 (Monday first), 26 pt rows from y 266 (window points).
-  first_dow=$(( ($(date -j -f %Y-%m-%d "$(date +%Y-%m-01)" +%u) - 1) ))
-  cell=$(( first_dow + 10#$day - 1 ))
-  click_at $((59 + (cell % 7) * 30)) $((266 + (cell / 7) * 26))
-else
-  click_at 374 228; type_text "$due"
-fi
-shot 05b-renewal-picked
-click_at 288 264; sleep 4   # Save
-shot 06-renewal-set
-[ "$(q "select date || ' ' || recurrence from renewal_dates")" = "$due monthly" ] || fail "renewal $(q "select * from renewal_dates")"
-q "select event_key from notification_ledger" | grep -q "^renewal-soon|codex:acct-e2e|$due" || fail "no renewal reminder"
-ok "Renewal Date $due monthly stored; renewal-soon reminder recorded"
-stop; start
-[ "$(q "select date from renewal_dates")" = "$due" ] || fail "renewal lost on restart"
-shot 07-renewal-after-restart
-ok "Renewal Date kept across a restart"
-click_at 574 $ROW2; click_at 347 262; sleep 3   # Clear
-[ "$(q "select count(*) from renewal_dates")" = 0 ] || fail "renewal not cleared"
-q "delete from notification_ledger where event_key like 'renewal%'"
-click_at 360 64; click_at 597 176; click_at 657 176; sleep 4   # a save → a new read
-[ "$(q "select count(*) from notification_ledger where event_key like 'renewal%'")" = 0 ] || fail "reminder after Clear"
-ok "cleared Renewal Date: no reminder on the next read"
 # 5. General: 1 min, then Appearance Light and Dark (applied live). Pins (the Menu bar chips) are
 # checked by scripts/e2e-tray-pins-macos.sh.
 click_at 448 64; click_at 434 131; set_at=$(date +%s); sleep 3

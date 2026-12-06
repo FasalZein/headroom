@@ -11,8 +11,8 @@ use headroom_core::notify::{
     Alert, AlertKind, LedgerKey, Notifier, PaceBucket, Rules, notify_each, pace_bucket, unused_near_reset,
 };
 use headroom_core::{
-    AccountSnapshot, AccountSource, AccountStatus, CivilDate, Percent, ProviderId, Snapshot, Store, UnixTime,
-    UsageReport, UsageWindow,
+    AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderId, Snapshot, Store, UnixTime, UsageReport,
+    UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -191,7 +191,6 @@ impl Drop for TempDb {
 fn rules(burning_fast: bool, use_it_or_lose_it: bool) -> Rules {
     Rules {
         thresholds: Vec::new(),
-        renewal_lead_days: 0,
         burning_fast,
         use_it_or_lose_it,
     }
@@ -283,10 +282,9 @@ fn posted(
     rules: &Rules,
     kind: fn(&AlertKind) -> bool,
 ) -> Vec<usize> {
-    let today = CivilDate::new(2026, 1, 1).expect("valid");
     let mut out = Vec::new();
     for r in readings {
-        let alerts = notifier.observe(&snapshot(r, period), &[], rules, today);
+        let alerts = notifier.observe(&snapshot(r, period), rules);
         let mut sent: Vec<Alert> = Vec::new();
         notify_each(store, alerts, UnixTime(r.at), &mut |a| sent.push(a.clone())).expect("ledger");
         for a in sent.iter().filter(|a| kind(&a.kind)) {

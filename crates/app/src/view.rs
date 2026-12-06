@@ -4,7 +4,6 @@
 use chrono::{DateTime, Local, NaiveDate};
 use headroom::hairline::{self, Ink, Limit, label, space, ty};
 use headroom::limits::{self, Pace};
-use headroom_core::renewal::CivilDate;
 use headroom_core::{
     AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Balance, ProviderError,
     ProviderId, Snapshot, UnixTime, UsageReport,
@@ -43,10 +42,6 @@ pub struct Input<'a> {
     /// Provider order for the sections.
     pub order: &'a [ProviderId],
     pub now: UnixTime,
-    /// Each Account's next Renewal Date.
-    pub renewals: &'a [(String, CivilDate)],
-    /// Today in the local zone, for "Renews Dec 19 · 13d".
-    pub today: CivilDate,
     /// 24-hour clock (system setting).
     pub h24: bool,
     /// Providers whose sign-in Headroom can start (Settings → Add account).
@@ -88,8 +83,6 @@ pub struct AccountView {
     pub id: String,
     pub label: String,
     pub plan: Option<String>,
-    /// "Renews Dec 19 · 13d".
-    pub renews: Option<String>,
     pub notice: Option<Notice>,
     pub limits: Vec<Limit>,
     pub balances: Vec<String>,
@@ -193,7 +186,6 @@ pub struct CreditActions {
 mod tests {
     use super::{Header, Input, as_stored, model};
     use headroom::limits::Level;
-    use headroom_core::renewal::CivilDate;
     use headroom_core::{
         AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Percent, ProviderId,
         Snapshot, UnixTime, UsageReport, UsageWindow,
@@ -253,8 +245,6 @@ mod tests {
             order: &[ProviderId::Codex],
             now: UnixTime(now),
             broken_since: &|_| None,
-            renewals: &[],
-            today: CivilDate::new(2026, 12, 6).expect("valid"),
             h24: true,
             sign_in: &[],
             thresholds: AlertThresholds::DEFAULT,
@@ -348,8 +338,6 @@ mod tests {
             order: &[ProviderId::Claude],
             now: UnixTime(now),
             broken_since: &|_| None,
-            renewals: &[],
-            today: CivilDate::new(2026, 12, 6).expect("valid"),
             h24: true,
             sign_in: &[],
             thresholds: t,

@@ -181,3 +181,48 @@ fn database_file_contains_no_token() {
     assert!(scanned >= 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Requirement: Renewal Dates were removed (owner decision). A database written at schema 8 by the
+// build before the removal (fixture: a dump of one) opens, loses the renewal table, column and
+// ledger keys, and keeps every other row.
+#[test]
+fn schema_8_database_with_renewals_migrates_and_drops_them() {
+    let dir = temp_dir("drop-renewals");
+    let path = dir.join("state.sqlite3");
+    std::fs::create_dir_all(&dir).expect("dir");
+    Connection::open(&path)
+        .expect("raw open")
+        .execute_batch(include_str!("fixtures/state-v8-renewals.sql"))
+        .expect("load the schema 8 dump");
+    let store = Store::open(&path).expect("open migrates");
+    assert_eq!(
+        store.schema_version().expect("version"),
+        headroom_core::store::SCHEMA_VERSION
+    );
+    let conn = Connection::open(&path).expect("raw open");
+    let count = |q: &str| conn.query_row(q, [], |r| r.get::<_, i64>(0)).expect(q);
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_master WHERE name = 'renewal_dates'"),
+        0
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM pragma_table_info('settings') WHERE name = 'renewal_lead_days'"),
+        0
+    );
+    let keys: Vec<String> = conn
+        .prepare("SELECT event_key FROM notification_ledger ORDER BY event_key")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .expect("ledger keys");
+    assert_eq!(keys, ["login|codex:acct-1|1700000000"]);
+    let settings = store.settings().expect("settings");
+    assert_eq!(
+        (settings.refresh_interval.secs(), settings.history_retention_days),
+        (300, 30)
+    );
+    assert_eq!(store.accounts().expect("accounts").len(), 1);
+    assert_eq!(store.history().expect("history").len(), 1);
+    store
+        .save_settings(&settings)
+        .expect("settings save at the current schema");
+    let _ = std::fs::remove_dir_all(&dir);
+}

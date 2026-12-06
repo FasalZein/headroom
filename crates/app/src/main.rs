@@ -95,10 +95,6 @@ struct Popup {
     popup_focus: PopupFocus,
     /// Login-broken Accounts with the time their login stopped working.
     broken_since: Vec<(String, UnixTime)>,
-    /// Each Account's next Renewal Date (state store).
-    renewals: Vec<(String, headroom_core::CivilDate)>,
-    /// Each Account's Renewal Date schedule (state store), for the calendar's repeats.
-    schedules: Vec<(String, headroom_core::RenewalSchedule)>,
     /// Usage history samples of the last 31 days (state store), for the Dashboard charts.
     history: headroom::history::Index,
     /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
@@ -175,8 +171,6 @@ fn init() -> Popup {
         focus: None,
         popup_focus: PopupFocus::Opened,
         broken_since: Vec::new(),
-        renewals: Vec::new(),
-        schedules: Vec::new(),
         history: headroom::history::Index::new(),
         dash_selected: None,
         dash_range: headroom::history::Range::default(),
@@ -427,8 +421,8 @@ fn main() {
 }
 
 /// After the Settings window saved a change: applies the refresh interval and the Pinned Accounts at
-/// once (no restart) and publishes again, so hidden Accounts, labels, thresholds and Renewal
-/// Dates reach the popup, the tray text, notifications and the Usage Feed.
+/// once (no restart) and publishes again, so hidden Accounts, labels and thresholds reach
+/// the popup, the tray text, notifications and the Usage Feed.
 fn settings_changed() {
     let c = ctx();
     let settings = match lock(&c.store).as_ref().map(Store::settings) {

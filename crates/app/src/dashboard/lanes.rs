@@ -3,8 +3,7 @@
 use super::*;
 
 /// The 8 local midnights from 6 days ago to tomorrow.
-pub(super) fn day_starts(today: CivilDate) -> Option<[i64; 8]> {
-    let d0 = NaiveDate::from_ymd_opt(today.year(), u32::from(today.month()), u32::from(today.day()))?;
+pub(super) fn day_starts(d0: NaiveDate) -> Option<[i64; 8]> {
     let mut out = [0i64; 8];
     for (k, slot) in out.iter_mut().enumerate() {
         let d = d0 + chrono::Duration::days(k as i64 - 6);
@@ -17,8 +16,7 @@ pub(super) fn day_starts(today: CivilDate) -> Option<[i64; 8]> {
 }
 
 /// Midnight of `today` and 7 days later (the refill lanes' range).
-pub(super) fn lane_range(today: CivilDate) -> Option<(i64, i64)> {
-    let d0 = NaiveDate::from_ymd_opt(today.year(), u32::from(today.month()), u32::from(today.day()))?;
+pub(super) fn lane_range(d0: NaiveDate) -> Option<(i64, i64)> {
     let at = |d: NaiveDate| {
         Some(
             Local
@@ -35,7 +33,7 @@ pub(super) fn at(el: El, x: f32, y: f32) -> El {
     el.absolute(x, y)
 }
 
-/// "Refills and renewals, next 7 days" (#25): one lane per shown Account, Today plus 6 days.
+/// "Refills, next 7 days" (#25): one lane per shown Account, Today plus 6 days.
 pub(super) fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
     let s = input.shown.filter(|_| input.model.header != Header::FirstFetch)?;
     let (from, to) = lane_range(input.today)?;
@@ -51,18 +49,12 @@ pub(super) fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
                 .w_full()
                 .items_center()
                 .pb(8.0)
-                .child(label("Refills and renewals, next 7 days", ty::PROVIDER, ink.ink).grow(1.0))
+                .child(label("Refills, next 7 days", ty::PROVIDER, ink.ink).grow(1.0))
                 .child(row().size(8.0, 8.0).radius(4.0).fill(ink.fill))
-                .child(label("Limit refills", ty::SMALL, ink.muted).pl(4.0).pr(space::INSET))
-                .child(mark_el(Mark::Renewal, ink))
-                .child(label("Renewal", ty::SMALL, ink.muted).pl(4.0)),
+                .child(label("Limit refills", ty::SMALL, ink.muted).pl(4.0)),
         );
     let mut axis = row().grow(1.0).h(18.0);
-    let d0 = NaiveDate::from_ymd_opt(
-        input.today.year(),
-        u32::from(input.today.month()),
-        u32::from(input.today.day()),
-    )?;
+    let d0 = input.today;
     for k in 0..7 {
         let name = if k == 0 {
             "Today".to_owned()
@@ -94,14 +86,7 @@ pub(super) fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
                 .collect(),
             _ => Vec::new(),
         };
-        let renewal = input
-            .renewals
-            .iter()
-            .find(|(id, _)| *id == a.id)
-            .and_then(|(_, d)| NaiveDate::from_ymd_opt(d.year(), u32::from(d.month()), u32::from(d.day())))
-            .and_then(|d| Local.from_local_datetime(&d.and_hms_opt(12, 0, 0)?).earliest())
-            .map(|t| t.timestamp());
-        let events = history::lane(&refills, renewal, from, to);
+        let events = history::lane(&refills, from, to);
         let stale = !matches!(a.status, AccountStatus::Ok(_));
         let mut days = row().w_full().h(24.0);
         for _ in 0..7 {
@@ -123,14 +108,11 @@ pub(super) fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
         );
         for (j, e) in events.iter().enumerate() {
             let x = ((e.at - from) as f32 / span).clamp(0.0, 1.0);
-            let marker = match e.mark {
-                Mark::Refill(l) => row().size(10.0, 10.0).radius(5.0).border(2.0, ink.bg).fill(ink.bar(l)),
-                Mark::Renewal => row()
-                    .size(9.0, 9.0)
-                    .border(1.5, ink.ink)
-                    .fill(ink.bg)
-                    .rotate(std::f32::consts::FRAC_PI_4),
-            };
+            let marker = row()
+                .size(10.0, 10.0)
+                .radius(5.0)
+                .border(2.0, ink.bg)
+                .fill(ink.bar(e.level));
             let text = e.labels.join(" · ");
             track = track.child(
                 row()

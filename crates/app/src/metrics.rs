@@ -2,7 +2,6 @@
 //! over the shown Snapshot. Results point into `snapshot.accounts` by index so the Dashboard
 //! draws them with the same values as the popup.
 
-use headroom_core::renewal::CivilDate;
 use headroom_core::{AccountStatus, ProviderError, Snapshot, UnixTime};
 
 /// Shown Accounts counted by the state of their last read.
@@ -93,20 +92,6 @@ pub fn next_resets(snapshot: &Snapshot, now: UnixTime) -> Vec<ResetRef> {
         }
     }
     out.sort_by_key(|r| r.at.0);
-    out
-}
-
-/// The shown Accounts that have a next Renewal Date, soonest first; equal dates keep Snapshot
-/// order. `renewals` holds each Account's next Renewal Date by Account id (hidden Accounts may be
-/// in it; they are left out because they are not in the shown Snapshot).
-pub fn next_renewals(snapshot: &Snapshot, renewals: &[(String, CivilDate)]) -> Vec<(usize, CivilDate)> {
-    let mut out: Vec<(usize, CivilDate)> = snapshot
-        .accounts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| renewals.iter().find(|(id, _)| *id == a.id).map(|(_, d)| (i, *d)))
-        .collect();
-    out.sort_by_key(|(_, d)| *d);
     out
 }
 
@@ -254,37 +239,6 @@ mod tests {
         let mut got: Vec<(usize, usize, i64)> = r.iter().map(|x| (x.account, x.window, x.at.0)).collect();
         got.sort();
         assert_eq!(got, expected);
-    }
-
-    // Requirement (#24): "next Renewal Dates" lists each shown Account with a Renewal Date once,
-    // soonest first, and no Account that is not shown.
-    #[hegel::test(test_cases = 500)]
-    fn next_renewals_are_shown_accounts_soonest_first(tc: TestCase) {
-        let s = snapshot(&tc);
-        let days: Vec<(u8, u8)> = tc.draw(gs::vecs(gs::tuples2(
-            gs::integers::<u8>().min_value(0).max_value(8),
-            gs::integers::<u8>().min_value(1).max_value(28),
-        )));
-        let mut renewals: Vec<(String, CivilDate)> = Vec::new();
-        for (i, d) in days {
-            let id = format!("codex:a{i}");
-            if !renewals.iter().any(|(x, _)| *x == id) {
-                renewals.push((id, CivilDate::new(2026, 12, d).expect("valid")));
-            }
-        }
-        let r = next_renewals(&s, &renewals);
-        for pair in r.windows(2) {
-            assert!(pair[0].1 <= pair[1].1, "not soonest first: {r:?}");
-        }
-        let mut got: Vec<usize> = r.iter().map(|(i, _)| *i).collect();
-        got.sort();
-        let expected: Vec<usize> = (0..s.accounts.len())
-            .filter(|i| renewals.iter().any(|(id, _)| *id == s.accounts[*i].id))
-            .collect();
-        assert_eq!(got, expected);
-        for (i, d) in &r {
-            assert!(renewals.contains(&(s.accounts[*i].id.clone(), *d)));
-        }
     }
 
     // Requirement (#24): Accounts by status counts every shown Account once.

@@ -72,16 +72,7 @@ stop() { kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; }
 state() { # <name> <mode>
   local png="$out/$1-$2.png"
   case $1 in
-  populated)
-    # A Renewal Date 13 days ahead, written to the state store between two runs ("Renews … · 13d").
-    control '{"status":200,"used":42,"weekly":88}'
-    export ROOT="$tmp/renew-$2"; start "$2" "$tmp/codex"
-    db="$ROOT/data/io.github.fasalzein.headroom/state.sqlite3"
-    for _ in $(seq 30); do [ -s "$db" ] && break; sleep 0.5; done
-    stop
-    sqlite3 "$db" \
-      "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v+13d +%F)', 'monthly')"
-    start "$2" "$tmp/codex"; unset ROOT; open_popup; shoot "$png" ;;
+  populated) control '{"status":200,"used":42,"weekly":88}'; start "$2" "$tmp/codex"; open_popup; shoot "$png" ;;
   critical) control '{"status":200,"used":97,"weekly":12}'; start "$2" "$tmp/codex"; open_popup; shoot "$png" ;;
   all-clear) control '{"status":200,"used":12,"weekly":30}'; start "$2" "$tmp/codex"; open_popup; shoot "$png" ;;
   login-expired)

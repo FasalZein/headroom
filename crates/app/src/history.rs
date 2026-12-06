@@ -1,7 +1,6 @@
 //! Pure rules behind the Dashboard's history charts (#25, docs/design.md): the "Last 7 days"
 //! daily peaks, the refill lanes' events and the burn chart's runs-out projection.
 
-use crate::calendar::Mark;
 use crate::limits::Level;
 
 /// The highest percent used per day; `day_starts` holds the 8 local midnights that bound the 7
@@ -122,9 +121,10 @@ pub fn downsample_at(samples: &[Sample], starts: &[i64]) -> (Vec<Option<f64>>, V
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneEvent {
     pub at: i64,
-    /// Usage Window names of the refills merged here ("Weekly · Fable weekly"), or "Renews".
+    /// Usage Window names of the refills merged here ("Weekly · Fable weekly").
     pub labels: Vec<String>,
-    pub mark: Mark,
+    /// The tightest state of the merged refills.
+    pub level: Level,
 }
 
 /// Refills this close together share one marker (Providers that send "now + seconds left"
@@ -140,39 +140,31 @@ fn rank(l: Level) -> u8 {
 }
 
 /// An Account's lane between `from` and `to`: its refills (name, time, state) merged when they
-/// fall within `MERGE_SECS` of a group's first refill, in the tightest merged state, plus its
-/// Renewal Date (`renewal`, the day's start) as a diamond. Sorted by time.
-pub fn lane(refills: &[(String, i64, Level)], renewal: Option<i64>, from: i64, to: i64) -> Vec<LaneEvent> {
+/// fall within `MERGE_SECS` of a group's first refill, in the tightest merged state. Sorted by
+/// time.
+pub fn lane(refills: &[(String, i64, Level)], from: i64, to: i64) -> Vec<LaneEvent> {
     let mut rs: Vec<&(String, i64, Level)> = refills.iter().filter(|(_, at, _)| from <= *at && *at < to).collect();
     rs.sort_by_key(|(_, at, _)| *at);
     let mut out: Vec<LaneEvent> = Vec::new();
     let mut level = Level::Normal;
     for (name, at, l) in rs {
         match out.last_mut() {
-            Some(e) if matches!(e.mark, Mark::Refill(_)) && *at - e.at <= MERGE_SECS => {
+            Some(e) if *at - e.at <= MERGE_SECS => {
                 e.labels.push(name.clone());
                 if rank(*l) > rank(level) {
                     level = *l;
                 }
-                e.mark = Mark::Refill(level);
+                e.level = level;
             }
             _ => {
                 level = *l;
                 out.push(LaneEvent {
                     at: *at,
                     labels: vec![name.clone()],
-                    mark: Mark::Refill(level),
+                    level,
                 });
             }
         }
-    }
-    if let Some(at) = renewal.filter(|at| from <= *at && *at < to) {
-        out.push(LaneEvent {
-            at,
-            labels: vec!["Renews".into()],
-            mark: Mark::Renewal,
-        });
-        out.sort_by_key(|e| e.at);
     }
     out
 }
@@ -246,7 +238,7 @@ mod tests {
 
     // Requirement (#25, Refill lanes): every refill inside the range shows in exactly one marker;
     // merged refills lie within MERGE_SECS of the marker; markers are sorted; a marker carries the
-    // tightest state of its refills; the renewal is one diamond.
+    // tightest state of its refills.
     #[hegel::test(test_cases = 400)]
     fn lane_shows_each_refill_once_merging_only_close_ones(tc: TestCase) {
         let (from, to) = (1_000_000i64, 1_000_000 + 7 * 86_400);
@@ -270,18 +262,12 @@ mod tests {
                 (format!("w{i}"), at, l)
             })
             .collect();
-        let renewal = tc.draw(gs::optional(
-            gs::integers::<i64>().min_value(from - 1000).max_value(to + 1000),
-        ));
-        let ev = lane(&refills, renewal, from, to);
+        let ev = lane(&refills, from, to);
         for pair in ev.windows(2) {
             assert!(pair[0].at <= pair[1].at);
         }
         for (name, at, l) in &refills {
-            let holders: Vec<&LaneEvent> = ev
-                .iter()
-                .filter(|e| e.labels.contains(name) && matches!(e.mark, Mark::Refill(_)))
-                .collect();
+            let holders: Vec<&LaneEvent> = ev.iter().filter(|e| e.labels.contains(name)).collect();
             if from <= *at && *at < to {
                 assert_eq!(holders.len(), 1, "{name} at {at}: {ev:?}");
                 let e = holders[0];
@@ -292,7 +278,7 @@ mod tests {
                 );
                 // The tightest state of the refills merged into the marker (design.md: in the
                 // window's state colour), not merely one at least as tight.
-                let Mark::Refill(shown) = e.mark else { unreachable!() };
+                let shown = e.level;
                 let tightest = refills
                     .iter()
                     .filter(|(n, _, _)| e.labels.contains(n))
@@ -305,16 +291,12 @@ mod tests {
                 assert!(holders.is_empty());
             }
         }
-        let refill_markers: Vec<&LaneEvent> = ev.iter().filter(|e| matches!(e.mark, Mark::Refill(_))).collect();
-        for pair in refill_markers.windows(2) {
+        for pair in ev.windows(2) {
             assert!(
                 pair[1].at - pair[0].at > MERGE_SECS,
                 "separate markers too close: {ev:?}"
             );
         }
-        let diamonds: Vec<i64> = ev.iter().filter(|e| e.mark == Mark::Renewal).map(|e| e.at).collect();
-        let want: Vec<i64> = renewal.filter(|r| from <= *r && *r < to).into_iter().collect();
-        assert_eq!(diamonds, want, "the diamond sits at the Renewal Date");
     }
 
     // Requirement (#25, ranges): downsampling a series keeps each bucket's maximum and marks the

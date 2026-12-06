@@ -73,44 +73,9 @@ pub(super) fn clock(t: UnixTime, h24: bool) -> String {
     }
 }
 
-pub(super) fn naive(d: CivilDate) -> Option<NaiveDate> {
-    NaiveDate::from_ymd_opt(d.year(), u32::from(d.month()), u32::from(d.day()))
-}
-
-/// "Renews Dec 19 · 13d" ("· today" on the day).
-pub fn renews_label(next: CivilDate, today: CivilDate) -> Option<String> {
-    let (n, t) = (naive(next)?, naive(today)?);
-    let days = (n - t).num_days();
-    let when = if days == 0 {
-        "today".to_owned()
-    } else {
-        format!("{days}d")
-    };
-    Some(format!("Renews {} · {when}", n.format("%b %-d")))
-}
-
 /// Today in the local zone.
-pub fn today() -> CivilDate {
-    use chrono::Datelike;
-    let d = Local::now().date_naive();
-    match CivilDate::new(d.year(), d.month() as u8, d.day() as u8) {
-        Ok(c) => c,
-        Err(e) => unreachable!("chrono gave a valid date {d}: {e}"),
-    }
-}
-
-/// Each Account's next Renewal Date on or after `today`, from the state store.
-pub fn next_renewals(store: &headroom_core::Store, today: CivilDate) -> Vec<(String, CivilDate)> {
-    match store.renewals() {
-        Ok(rs) => rs
-            .into_iter()
-            .filter_map(|r| Some((r.account_id.as_str().to_owned(), r.schedule.next_on_or_after(today)?)))
-            .collect(),
-        Err(e) => {
-            eprintln!("headroom: {e}");
-            Vec::new()
-        }
-    }
+pub fn today() -> NaiveDate {
+    Local::now().date_naive()
 }
 
 /// The Provider list's height cap: min(720, screen height − 40) less the header and footer.
@@ -232,11 +197,6 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         id: a.id.clone(),
         label: a.label.clone(),
         plan: report.and_then(|r| r.subscription.clone()),
-        renews: input
-            .renewals
-            .iter()
-            .find(|(id, _)| *id == a.id)
-            .and_then(|(_, d)| renews_label(*d, input.today)),
         notice,
         limits: report
             .map(|r| limits_of(r, now, stale, input.h24, input.thresholds))

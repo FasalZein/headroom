@@ -62,8 +62,6 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let input = dashboard::Input {
         model: &model,
         shown: shown.as_ref(),
-        renewals: &s.renewals,
-        schedules: &s.schedules,
         now: now(),
         today: view::today(),
         h24: headroom::clock::uses_24h(),
@@ -152,8 +150,6 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         interval_secs: s.interval.as_secs(),
         order: &order,
         now: now(),
-        renewals: &s.renewals,
-        today: view::today(),
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
         thresholds: *lock(&THRESHOLDS),

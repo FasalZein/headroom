@@ -1,4 +1,4 @@
-//! The Dashboard's All limits table: one row per Usage Window with bar, pace, sparkline, refill and renewal.
+//! The Dashboard's All limits table: one row per Usage Window with bar, pace, sparkline and refill.
 
 use super::*;
 
@@ -132,8 +132,7 @@ pub(super) fn limit_el<S: 'static>(
                 .w(COL_REFILL)
                 .align(Align::End)
                 .single_line(),
-        )
-        .child(row().w(COL_RENEWS));
+        );
     let r = if l.stale { r.opacity(hairline::STALE) } else { r };
     let r = if selected { r.fill(ink.sel) } else { r };
     let (f, id) = (actions.select, account.to_owned());
@@ -214,20 +213,6 @@ pub(super) fn account_el<S: 'static>(
         }
         None => {}
     }
-    head = head.child(row().grow(1.0)).child(
-        label(
-            a.renews
-                .as_deref()
-                .map(|r| r.trim_start_matches("Renews ").to_owned())
-                .unwrap_or_default(),
-            ty::FIGURE,
-            ink.muted,
-        )
-        .key(format!("dash-acct-{k}-renews"))
-        .w(COL_RENEWS)
-        .align(Align::End)
-        .single_line(),
-    );
     let mut c = col().key(format!("dash-acct-{k}-block")).w_full().child(head);
     for (i, l) in a.limits.iter().enumerate() {
         c = c
@@ -266,7 +251,6 @@ pub(super) fn column_head(range: Range, ink: &Ink) -> El {
         .child(h("Pace").w(COL_PACE).pl(space::ROW_GAP))
         .child(h(&format!("Last {}", range.name())).w(COL_HIST + 20.0).mr(-20.0))
         .child(h("Refills").w(COL_REFILL).align(Align::End))
-        .child(h("Renews").w(COL_RENEWS).align(Align::End))
 }
 
 pub(super) fn skeleton_rows(ink: &Ink) -> El {
@@ -303,8 +287,7 @@ pub(super) fn skeleton_rows(ink: &Ink) -> El {
                     52.0,
                     10.0,
                     ink,
-                )))
-                .child(row().w(COL_RENEWS)),
+                ))),
         );
     }
     c

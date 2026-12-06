@@ -33,14 +33,13 @@ When Headroom runs with `RUNE_DIRS_ROOT=<root>` (tests, isolated runs) the file 
 - **Freshness.** Headroom writes the feed once at launch and after every refresh. A missing file means
   Headroom has not run yet for this user. Use `generated_at` and each Account's `last_read_at` to judge age.
 
-## Schema (version 1)
+## Schema (version 2)
 
-All times are RFC 3339 in UTC with second precision, such as `2026-12-05T23:06:29Z`. Dates are
-RFC 3339 full-dates (`YYYY-MM-DD`) with no time or zone.
+All times are RFC 3339 in UTC with second precision, such as `2026-12-05T23:06:29Z`.
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generated_at": "2026-12-05T23:11:53Z",
   "accounts": [
     {
@@ -49,7 +48,6 @@ RFC 3339 full-dates (`YYYY-MM-DD`) with no time or zone.
       "label": "someone@example.com",
       "source": "detected",
       "subscription": "plus",
-      "renewal_date": "2026-12-19",
       "status": "ok",
       "last_read_at": "2026-12-05T23:11:53Z",
       "windows": [
@@ -70,7 +68,7 @@ RFC 3339 full-dates (`YYYY-MM-DD`) with no time or zone.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | integer | Always present. `1` for this schema. A reader rejects a version it does not know. |
+| `schema_version` | integer | Always present. `2` for this schema. A reader rejects a version it does not know (see Changelog for what each version holds). |
 | `generated_at` | time | When Headroom wrote this file. |
 | `accounts` | array | One entry per Account, grouped by Provider in read order. |
 | `accounts[].id` | string | Stable Account id: `<provider>:<Provider account id>`, or `<provider>:<label>` when the login has no account id. A login that exists but cannot be read has its file path as label, so its id is `<provider>:<login file path>`; that id changes once the login reads again. |
@@ -78,7 +76,6 @@ RFC 3339 full-dates (`YYYY-MM-DD`) with no time or zone.
 | `accounts[].label` | string | The login label, such as the e-mail. |
 | `accounts[].source` | string | Account Source: `signed_in`, `detected` or `proxy_hub`. |
 | `accounts[].subscription` | string or null | Subscription name where the Provider reports it. |
-| `accounts[].renewal_date` | date or null | The next Renewal Date on or after today (the user's local date), as the popup shows it; null when the user set none. |
 | `accounts[].status` | string | `ok`, `stale` (last read failed, such as a network failure), `backing_off` (HTTP 429), `login_broken`, `unexpected_response` (the Provider's endpoint changed), `disabled` (the login is switched off where it is kept, such as a disabled Proxy Hub auth file). |
 | `accounts[].last_read_at` | time or null | Last successful read, kept from the state store when the latest read failed; it never moves backwards. Null when there is none. |
 | `accounts[].windows` | array | Usage Windows of the last successful read; empty when there is none. |
@@ -102,10 +99,18 @@ rejects the document for either. Renaming or removing a field or a value bumps `
 The documented example above is checked byte for byte against what Headroom writes
 (crates/feed/tests/feed_contract.rs).
 
-## Current gaps (schema 1)
+## Current gaps (schema 2)
 
 - `reset_credits` is a count only: what spending one resets (the Usage Window or kind) is not in the
   feed. Other Providers than Claude and Codex send null.
 - `windows`, `subscription`, `reset_credits` and `balances` come from the latest read only: after a
   failed read they are empty or null even when an earlier read succeeded (`last_read_at` says when
   that was).
+
+## Changelog
+
+- **Version 2** (2026-12-06): removed `accounts[].renewal_date`. The owner dropped the Renewal Date
+  feature from Headroom, so there is no date left to report. Nothing else changed: a reader of
+  version 1 that ignored `renewal_date` reads version 2 as it is, and may accept both versions.
+- **Version 1**: first schema. `accounts[].renewal_date` (date or null) held the next Renewal Date on
+  or after the user's local today; `accounts[].balances` was added within this version.

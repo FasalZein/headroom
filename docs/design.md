@@ -2,7 +2,7 @@
 
 Direction: **Hairline**: precise and quiet. Each screen is one translucent or flat list, divided by hairlines, with a single row per Usage Window: label, a 4 px bar with an even-pace tick, the % used and the reset time, in aligned columns with monospaced figures. Colour appears only for state. The memorable choice is that every limit everywhere reads as the same row: tray popup, Dashboard table and drawer all share one bar and one column rhythm.
 
-Mockups: [`docs/design/mockups.html`](design/mockups.html). Open it in a browser and use keys 1–5 for Tray popup, Dashboard, Settings, Tray icon and Primitives; the picker at the bottom switches states and light/dark. Static shots: `docs/design/*.png`. The HTML stands in for Rune; every value below maps to it.
+Mockups: [`docs/design/mockups.html`](design/mockups.html). Open it in a browser and use keys 1–5 for Tray popup, Dashboard, Settings, Tray icon and Primitives; the picker at the bottom switches states and light/dark. Static shots: `docs/design/*.png`. The mockups still show the removed Renewal Date parts (calendar, Renewals list, "Renews" column and field, renewal diamond); this document wins. The HTML stands in for Rune; every value below maps to it.
 
 ## Tree
 
@@ -11,7 +11,7 @@ Mockups: [`docs/design/mockups.html`](design/mockups.html). Open it in a browser
 - Product / alert thresholds -> 80% warn, 95% critical by default, user-set (brief)
 - Screen / popup grouping -> by Provider (brief); providers in a fixed order the user sets in Settings (round 1, 2026-12-06)
 - Copy / the provider formerly Cursor -> "Grok Build"; Settings lists "Grok Build (formerly Cursor)" (round 1, 2026-12-06)
-- Screen / Dashboard layout -> D1 Ledger: summary line, 7-day refill lanes, one table of every limit, calendar + renewals rail (round 2, 2026-12-06)
+- Screen / Dashboard layout -> D1 Ledger: summary line, 7-day refill lanes, one table of every limit, metrics rail (round 2, 2026-12-06; the calendar and Renewals list were removed with Renewal Dates, owner decision 2026-12-06)
 - Screen / Dashboard row detail -> burn chart with even pace and projection (round 2), opening in a 460 px drawer (R1, round 3, 2026-12-06)
 - Screen / Settings layout -> S1 toolbar tabs: Accounts, Alerts, General; Add account is one sheet (round 2, 2026-12-06)
 - Primitive / numerals face -> JetBrains Mono for %, times and dates; Inter for text (round 2, 2026-12-06)
@@ -57,12 +57,12 @@ One semantic layer; components use roles, never raw values. Accent hue 251 (deri
 
 Role use:
 
-- `ink` text, the pace tick (at 55% opacity), the renewal diamond outline, the "now" line.
+- `ink` text, the pace tick (at 55% opacity), the "now" line.
 - `muted` labels, secondary text, reset times, inactive tabs. `faint` only for disabled text and days outside the month.
 - `bg` window surface. `sunken` wells. `raised` sheets, the drawer, fields, the active segment. `pop` the tray popup over macOS popover vibrancy (`system_material(Popover)`); where vibrancy is absent (Windows, Linux, opaque fallback) the popup uses `bg`.
 - `hair` every separator and field edge (1 px). `track` bar tracks and skeleton blocks.
-- `fill` normal bars, timeline dots, calendar dots. `warn` and `crit` replace it at the thresholds. `warn-t` / `crit-t` for text in those states (the bar colours are too light for text on light surfaces).
-- `btn` / `btn-h` default button fill and hover. `sel` selected table row and today in the calendar. `pri` / `pri-ink` the one primary action per view.
+- `fill` normal bars, timeline dots. `warn` and `crit` replace it at the thresholds. `warn-t` / `crit-t` for text in those states (the bar colours are too light for text on light surfaces).
+- `btn` / `btn-h` default button fill and hover. `sel` selected table row. `pri` / `pri-ink` the one primary action per view.
 - Provider brand colours (Claude #D97757, ChatGPT #10A37F, Gemini #4285F4; Grok Build, Copilot and Grok are grey) appear only in multi-provider charts as categorical data colours, never on bars or chrome. Provider logos render in `ink` (popup, table) or as macOS template images (tray).
 
 State thresholds: a window is **warn** at ≥ the warn threshold (default 80%) and **critical** at ≥ the critical threshold (default 95%). A state never relies on colour alone: the % text changes colour and weight (critical is 500), the summary line counts it, and the pace column says "ahead".
@@ -120,8 +120,8 @@ Motion shows feedback and state only.
 | Window summary | 15 / 20 | 600 | Inter |
 | Popup summary, sheet title | 14 / 18 (sheet 15) | 600 | Inter |
 | Body, row label, account name | 13 / 18 | 400 (names 500) | Inter |
-| Small: plan, renewal, footer, buttons sm | 12 / 16 | 400 (buttons 500) | Inter |
-| Micro: axis labels, calendar weekdays, badges | 11 / 14 | 400 | Inter |
+| Small: plan, footer, buttons sm | 12 / 16 | 400 (buttons 500) | Inter |
+| Micro: axis labels, badges | 11 / 14 | 400 | Inter |
 | Figures | 12 / 16 | 400, critical 500 | JetBrains Mono |
 | Detail figure (drawer) | 32 / 36 | 500 | JetBrains Mono |
 
@@ -139,7 +139,7 @@ Motion shows feedback and state only.
 
 - 360 pt wide, borderless transparent non-activating panel, 12 pt corners, vibrancy behind (`system_material(Popover)`).
 - Height from content, capped at min(720, screen height − 40); the provider list scrolls, the header and footer stay put.
-- Structure top to bottom: header (summary line + refresh icon button; one sub-line), one section per Provider in the user's order (provider row: 14 pt logo + name 13/600), accounts inside (account header: name 500, plan muted, "Renews Dec 19 · 13d" right), limit rows, reset-credit row, hairline between accounts and providers, footer ("Updated 1m ago" + Dashboard and Settings icon buttons).
+- Structure top to bottom: header (summary line + refresh icon button; one sub-line), one section per Provider in the user's order (provider row: 14 pt logo + name 13/600), accounts inside (account header: name 500, plan muted), limit rows, reset-credit row, hairline between accounts and providers, footer ("Updated 1m ago" + Dashboard and Settings icon buttons).
 - Limit row grid: label 88 · bar 1fr · % 34 (right) · reset 70 (right), gap 10, height 22.
 - Reset time: a countdown under 24 h ("22m", "1h 48m"), weekday + time under 7 days ("Thu 09:00"), date beyond ("Jan 1").
 - Closes on Escape, on click outside and on opening the Dashboard or Settings.
@@ -148,9 +148,9 @@ Motion shows feedback and state only.
 
 - Default 1180 × 760, minimum 960 × 600, resizable; standard window decorations.
 - Header row (16 / 24 inset): summary "3 of 11 limits over 80%" + one context line (tightest, refill time, any login problem); range segmented control (24 hours / 7 days / 30 days) for sparklines and history; Refresh button.
-- Refill lanes: "Refills and renewals, next 7 days"; one 24 pt lane per Account; x axis Today plus the next 6 days; dots for weekly and monthly refills in the window's state colour, one dot for the next session refill, a diamond for a Renewal Date; labels merge when events coincide ("Weekly · Fable weekly"); a 2 pt "now" line.
-- Body: table (1fr) + rail (320). Table columns: Limit · Used (bar 120 + % 40) · Pace · Last 7 days (7 daily-peak bars, 5 × ≤16) · Refills · Renews (on account rows). Account rows carry provider, account, plan, reset credits, a login error + Sign in.
-- Rail: month calendar (dots: refill, refill in state, renewal diamond; today in `sel`) and the Renewals list sorted by days left.
+- Refill lanes: "Refills, next 7 days"; one 24 pt lane per Account; x axis Today plus the next 6 days; dots for weekly and monthly refills in the window's state colour, one dot for the next session refill; labels merge when events coincide ("Weekly · Fable weekly"); a 2 pt "now" line.
+- Body: table (1fr) + rail (320). Table columns: Limit · Used (bar 120 + % 40) · Pace · Last 7 days (7 daily-peak bars, 5 × ≤16) · Refills. Account rows carry provider, account, plan, reset credits, a login error + Sign in.
+- Rail: Accounts by status, Tightest limits, Next refills. ~~Month calendar and Renewals list~~ (Removed 2026-12-06, owner decision: Renewal Dates dropped.)
 - Row detail: clicking a limit row (or Enter on a focused row) selects it (`sel`) and opens the 460 px drawer over the rail: provider · account · plan, the % in the 32 pt figure (state-coloured), the projection sentence, the burn chart, a facts list (Pace, Refills, Window, Reset credits) and the popup's reset credit row (below) when the account has credits. Escape or the close button closes it and returns focus to the row.
 
 ### Settings window
@@ -169,9 +169,9 @@ Motion shows feedback and state only.
 
 **Sparkline.** Seven daily-peak bars, 5 wide, 2 gap, height ∝ value (max 16), `muted`, warn/crit bars in their colours.
 
-**Refill lane marker.** 10 dot with a 2 px `bg` halo; renewal: a 10 diamond outlined 1.5 px `ink`. Stale accounts' markers at 40%.
+**Refill lane marker.** 10 dot with a 2 px `bg` halo. Stale accounts' markers at 40%.
 
-**Calendar.** 7 columns, 34 tall day cells, up to 3 dots per day; today: `sel` fill, `fill-t` 600.
+~~**Calendar.**~~ (Removed 2026-12-06, owner decision: Renewal Dates dropped.)
 
 **Buttons.** Height 28 (sm 24), padding 12 (sm 10), radius 6, 500. Default `btn` → hover `btn-h`; primary `pri` / `pri-ink`, one per view (Settings: Add account; confirm panel: Reset now). Disabled 45% opacity. Pending: disabled + label in progress ("Resetting…"). Icon buttons 26 square, `muted` → `ink` on hover, always with an accessible label. Focus: 2 px `fill` ring with a 2 px offset on every control.
 
@@ -179,11 +179,11 @@ Motion shows feedback and state only.
 
 **Login expired.** Under the account header: alert glyph + "Login expired 3h ago" in `crit-t` + "Sign in" (sm). Rows below show the last values at 45%. For a Detected Account the line names the tool: "Login expired 3h ago. Sign in again in Claude Code."; Sign in then offers to add the Account inside Headroom instead (Headroom never refreshes another tool's token, ADR 0003).
 
-**Account row (Settings).** Grip · logo 16 · "Claude · Work" (500) over plan, or the login error in `crit-t` · source badge (Signed in / Detected / Proxy Hub) or Sign in when the login expired · Renewal Date field (132 wide, calendar glyph, "Dec 19, 2026") · More menu (Rename, Hide for a Detected Account, Remove). Drag the grip to reorder; the order is the popup order. A hidden Detected Account leaves the popup, the tray and the Dashboard and stays hidden after a restart; Settings lists hidden accounts at the end, dimmed, with Show.
+**Account row (Settings).** Grip · logo 16 · "Claude · Work" (500) over plan, or the login error in `crit-t` · source badge (Signed in / Detected / Proxy Hub) or Sign in when the login expired · More menu (Rename, Hide for a Detected Account, Remove). Drag the grip to reorder; the order is the popup order. A hidden Detected Account leaves the popup, the tray and the Dashboard and stays hidden after a restart; Settings lists hidden accounts at the end, dimmed, with Show.
 
-**Renewal Date field.** Opens Rune's `DatePicker` with a repeat choice (Monthly, Yearly, Once; default Monthly) and Clear; typing accepts "Dec 19", "19 Dec 2026", "2026-12-19" and the locale's numeric form; an ambiguous or yearless entry shows the parsed date before saving. Empty shows "Set date" in `muted`; a cleared date stops its reminders.
+~~**Renewal Date field.**~~ (Removed 2026-12-06, owner decision: Renewal Dates dropped.)
 
-**Alerts.** Steppers for "Warn at" (default 80%) and "Critical at" (default 95%), 5-point steps, warn < critical enforced; a 6 tall scale under them shows the bands. Switches: "Notify when a limit crosses a threshold", "Notify when a limit refills", "Notify when a login expires". Select: "Remind me before a renewal" (Off, 1, 3, 7 days before; default 3); a reminder also comes on the day. Each notification is sent once per event.
+**Alerts.** Steppers for "Warn at" (default 80%) and "Critical at" (default 95%), 5-point steps, warn < critical enforced; a 6 tall scale under them shows the bands. Switches: "Notify when a limit crosses a threshold", "Notify when a limit refills", "Notify when a login expires". Each notification is sent once per event.
 
 **General.** "Refresh every" (1, 2, 5, 15, 30 minutes; default 5) · "Launch at login" switch (default on) · "Appearance" System / Light / Dark · "Open Headroom" global shortcut recorder (default ⌘⇧U on macOS, Ctrl+Shift+U on Windows, Ctrl+Alt+U on Linux, where Ctrl+Shift+U is IBus/GTK Unicode input; click and press keys, Backspace or Clear removes it; it toggles the popup from any app, under the tray item, Linux at the screen corner) · "Menu bar" Account chips (pinned first, in pin order; up to 3; a 4th tap is refused with "Unpin one first"; none pinned: the tightest limit).
 
@@ -212,11 +212,11 @@ Motion shows feedback and state only.
 
 ## Copy
 
-- Glossary words in the UI: Account, Provider, Usage Window shown by its provider name (Session, 5-hour, Weekly, Fable weekly, Weekly pool, Included, On-demand, AI credits), Reset Credit ("reset credit"), Renewal Date ("Renews"), Proxy Hub, Detected.
-- The UI says "refill" for a Window Reset ("Next refill", "refills in 22m", "Refills" column) and "Renews" for a Renewal Date. Never: quota, bucket, rate limit, top-up, boost, rollover, billing date, expiry.
+- Glossary words in the UI: Account, Provider, Usage Window shown by its provider name (Session, 5-hour, Weekly, Fable weekly, Weekly pool, Included, On-demand, AI credits), Reset Credit ("reset credit"), Proxy Hub, Detected.
+- The UI says "refill" for a Window Reset ("Next refill", "refills in 22m", "Refills" column). Never: quota, bucket, rate limit, top-up, boost, rollover, billing date, expiry.
 - Numbers: "% used" everywhere; the tray shows % used, never % left.
 - Countdowns: "22m", "1h 48m", "3d 22h"; clock times 24 h ("Thu 09:00") following the system's 12/24 h setting; dates "Dec 19" / "Dec 19, 2026" via the system locale.
-- Exact strings: "N limits over 80%" (threshold follows the setting), "All limits under 80%", "Next refill: <Provider> <Account> <window> in <countdown>", "Updated 1m ago", "Updating…", "Checking N accounts…", "Login expired 3h ago", "Sign in", "N reset credits ▸", "Use", "Reset now", "Resetting…", "Add account", "Add another account", "Refills and renewals, next 7 days", "All limits", "Renewals".
+- Exact strings: "N limits over 80%" (threshold follows the setting), "All limits under 80%", "Next refill: <Provider> <Account> <window> in <countdown>", "Updated 1m ago", "Updating…", "Checking N accounts…", "Login expired 3h ago", "Sign in", "N reset credits ▸", "Use", "Reset now", "Resetting…", "Add account", "Add another account", "Refills, next 7 days", "All limits".
 
 ## App icon
 
@@ -240,7 +240,7 @@ Concept **Tide**: the icon body is the tank. Lit Azure liquid fills it to 65%; t
 
 ## Craft notes
 
-- Laws-of-UX audit (navigation, forms, actions, feedback, errors, copy): one primary action per view; destructive Remove sits in the More menu and asks with the object named; reset credits confirm with the object and scale; errors stay on the account they belong to; the first fetch uses a skeleton (1–4 s), refresh an in-control spinner; the Renewal Date field accepts typed dates; detected logins prefill Add account.
+- Laws-of-UX audit (navigation, forms, actions, feedback, errors, copy): one primary action per view; destructive Remove sits in the More menu and asks with the object named; reset credits confirm with the object and scale; errors stay on the account they belong to; the first fetch uses a skeleton (1–4 s), refresh an in-control spinner; detected logins prefill Add account.
 - Prototype rounds and screenshots: `~/.pi/artifacts/design/headroom/` (not in the repo).
 
 References: none. dmd retrieval returned no style that fits a tray utility; reference products studied: OpenUsage, CodexBar, ClaudeBar, Claude Usage Tracker, AIUsageBar (facts in the session's research brief).

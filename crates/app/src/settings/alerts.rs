@@ -1,5 +1,5 @@
-//! Settings → Alerts: warn and critical thresholds, the renewal lead days, and the Burning fast
-//! and Use it or lose it notification switches.
+//! Settings → Alerts: warn and critical thresholds, and the Burning fast and Use it or lose it
+//! notification switches.
 
 use super::*;
 
@@ -33,7 +33,6 @@ pub(super) fn set_thresholds(s: &mut State, warn: i64, critical: i64) {
 
 pub(super) fn alerts_tab(s: &State, ink: &Ink) -> El {
     let t = thresholds(s);
-    let lead = s.settings.renewal_lead_days;
     // The scale under the steppers shows the bands.
     let w = WIDTH - 64.0;
     let scale = row()
@@ -71,22 +70,6 @@ pub(super) fn alerts_tab(s: &State, ink: &Ink) -> El {
             ink,
         ))
         .child(col().py(10.0).child(scale))
-        .child(setting_row(
-            "lead",
-            "Remind me before a renewal",
-            Some("A reminder also comes on the day."),
-            segmented(
-                "lead-days",
-                &[(0u16, "Off"), (1, "1 day"), (3, "3 days"), (7, "7 days")],
-                lead,
-                ink,
-                |s, v| match lead_days(i64::from(v)) {
-                    Some(d) => save_settings(s, |st| st.renewal_lead_days = d),
-                    None => s.message = Some(format!("{v} is not a lead time")),
-                },
-            ),
-            ink,
-        ))
         .child(setting_row(
             "burning-fast",
             "Burning fast",
