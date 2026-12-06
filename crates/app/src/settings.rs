@@ -339,12 +339,24 @@ fn with_store(s: &mut State, f: impl FnOnce(&Store) -> Result<Option<String>, St
 }
 
 fn save_settings(s: &mut State, change: impl FnOnce(&mut Settings)) {
+    // A failure already shows as the window's message.
+    let _ = try_save_settings(s, change);
+}
+
+/// Saves the changed settings; an error also shows as the window's message.
+fn try_save_settings(s: &mut State, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
     let mut next = s.settings.clone();
     change(&mut next);
-    with_store(s, |store| {
-        store.save_settings(&next).map(|()| None).map_err(|e| e.to_string())
-    });
+    let result = match lock(&ctx().store).as_ref() {
+        Some(store) => store.save_settings(&next).map_err(|e| e.to_string()),
+        None => Err("no state store".into()),
+    };
+    match &result {
+        Ok(()) => reload(s),
+        Err(e) => s.message = Some(e.clone()),
+    }
     crate::settings_changed();
+    result
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {

@@ -256,17 +256,80 @@ pub(super) fn shortcut_row(s: &State, ink: &Ink) -> El {
 
 /// Registers the recorded shortcut (None: clears it) and saves it once the OS took it.
 fn change_shortcut(s: &mut State, next: Option<&rune::Shortcut>) -> Result<(), rune::ShortcutError> {
-    crate::hotkey::apply(next)?;
+    let previous = crate::hotkey::current();
     let setting = match next {
         None => PopupShortcut::Off,
         Some(n) if n.to_string() == crate::hotkey::default_accelerator() => PopupShortcut::Default,
         Some(n) => PopupShortcut::Custom(n.to_string()),
     };
-    save_settings(s, |st| st.popup_shortcut = setting);
+    commit_shortcut(next, previous.as_ref(), crate::hotkey::apply, || {
+        try_save_settings(s, |st| st.popup_shortcut = setting)
+    })
+}
+
+/// Registers `next`, then saves it. A failed save is an error, and the registration goes back to
+/// `previous`, so the active shortcut is always the stored one.
+fn commit_shortcut(
+    next: Option<&rune::Shortcut>,
+    previous: Option<&rune::Shortcut>,
+    mut apply: impl FnMut(Option<&rune::Shortcut>) -> Result<(), rune::ShortcutError>,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), rune::ShortcutError> {
+    apply(next)?;
+    if let Err(e) = save() {
+        if let Err(back) = apply(previous) {
+            eprintln!("headroom: global shortcut: going back to the stored one failed: {back}");
+        }
+        return Err(rune::ShortcutError::Backend(format!(
+            "the shortcut could not be saved ({e})"
+        )));
+    }
     Ok(())
 }
 
 /// The kit's 34 × 20 switch.
 pub(super) fn switch(key: &str, on: bool, ink: &Ink) -> El {
     headroom::kit::switch(key, if on { "On" } else { "Off" }, on, headroom::kit::Look::Rest, ink)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commit_shortcut;
+    use rune::{Shortcut, ShortcutError};
+
+    // Requirement (review chunk B P2 settings/general.rs:263): a shortcut whose save fails is not
+    // reported as changed, and the registration goes back to the stored (previous) one.
+    #[test]
+    fn a_failed_save_fails_the_change_and_restores_the_previous_shortcut() {
+        let old: Shortcut = "ctrl+alt+u".parse().expect("chord");
+        let new: Shortcut = "ctrl+alt+k".parse().expect("chord");
+        for next in [Some(&new), None] {
+            let mut active = Some(old.clone());
+            let result = commit_shortcut(
+                next,
+                Some(&old),
+                |s| {
+                    active = s.cloned();
+                    Ok(())
+                },
+                || Err("disk full".to_owned()),
+            );
+            assert!(
+                matches!(result, Err(ShortcutError::Backend(ref m)) if m.contains("disk full")),
+                "{result:?}"
+            );
+            assert_eq!(active, Some(old.clone()), "the unsaved shortcut stayed registered");
+        }
+        let mut active = Some(old.clone());
+        let ok = commit_shortcut(
+            Some(&new),
+            Some(&old),
+            |s| {
+                active = s.cloned();
+                Ok(())
+            },
+            || Ok(()),
+        );
+        assert_eq!((ok, active), (Ok(()), Some(new)));
+    }
 }
