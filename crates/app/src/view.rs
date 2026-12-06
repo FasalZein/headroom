@@ -521,7 +521,7 @@ mod tests {
             if passed {
                 assert_eq!(l.percent, None, "passed reset {reset:?} <= {now} shown as current");
                 assert_eq!(l.elapsed, None, "a passed window shows no pace tick");
-                assert_eq!(l.reset, None);
+                assert_eq!(l.reset.as_deref(), Some("soon"), "a passed reset reads soon");
             } else {
                 assert_eq!(l.percent, Some(*pct), "reset {reset:?} > {now}");
             }

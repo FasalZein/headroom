@@ -40,7 +40,7 @@ where
         return RowText {
             amount: NO_DATA.into(),
             amount_tooltip: None,
-            reset: None,
+            reset: Some(SOON.to_owned()),
             reset_tooltip: None,
         };
     }
@@ -98,14 +98,16 @@ where
 /// OpenUsage `Formatters.duration`: the time from `from` to `to`, rounded up to the minute, in
 /// its largest unit and the next one down ("45m", "4h 12m", "2d 5h", "17d", "3mo 17d", "1y 2mo"),
 /// a zero second unit left out. Years and months are calendar ones in `tz`. None when `to` is
-/// not after `from`.
+/// not after `from` or either end is outside chrono's date range.
 pub fn duration<Tz: TimeZone>(from: UnixTime, to: UnixTime, tz: &Tz) -> Option<String> {
     let secs = to.0.checked_sub(from.0)?;
     if secs <= 0 {
         return None;
     }
     let start = DateTime::from_timestamp(from.0, 0)?.with_timezone(tz);
-    let end = start.clone() + chrono::Duration::minutes((secs + 59) / 60);
+    let end = start
+        .clone()
+        .checked_add_signed(chrono::TimeDelta::try_minutes(secs / 60 + i64::from(secs % 60 != 0))?)?;
     let mut months = (end.year() - start.year()) * 12 + end.month() as i32 - start.month() as i32;
     let after = |m: i32| start.clone().checked_add_months(Months::new(m.max(0) as u32));
     while months > 0 && after(months).is_none_or(|t| t > end) {
