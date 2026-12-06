@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Unify Accounts in the popup on macOS: a fake Proxy Hub (scripts/fake-cliproxy-server.py with
 # CLIPROXY_SECOND_CODEX=1) lists two enabled Codex logins, each with its own Reset Credits (codex-hub
-# b2: 1, codex-two e5: 2). All usage shows two Codex cards (the test build's "headroom: test popup
-# ... cards=" line); right-click the Codex header, "Unify accounts" stores display_prefs.unify_codex
-# = 1 and the Codex section shows one card. On that card, codex-two's "2 reset credits" row → its
+# b2: 1, codex-two e5: 2), plus a disabled one. All usage shows three Codex cards (the test build's
+# "headroom: test popup ... cards=" line); right-click the Codex header, "Unify accounts" stores
+# display_prefs.unify_codex = 1 and the Codex section shows two: the two read logins as one card,
+# the disabled login on its own (an Account whose read failed is never merged). On that card, codex-two's "2 reset credits" row → its
 # first Use → Reset now spends exactly one credit, codex-two's soonest one (the fake hub logs
 # auth_index e5, credit e5-credit_0), none of codex-hub's. After a restart the card is still one.
 # Captures each state.
@@ -132,7 +133,7 @@ start
 open_popup
 click_until 117 60 130 "headroom: tab all_usage"
 shoot unify-0-separate.png
-[ "$(codex_cards)" = 2 ] || fail "expected 2 Codex cards before Unify, got '$(codex_cards)'"
+[ "$(codex_cards)" = 3 ] || fail "expected 3 Codex cards before Unify, got '$(codex_cards)'"
 # Right-click down the list; where the Codex header's menu opened, pick its 3rd item (Unify); where
 # another menu opened, Escape closes it (an Escape with no menu would close the popup).
 unified=
@@ -155,8 +156,8 @@ done
 [ -n "$unified" ] || fail "Unify accounts never picked from the Codex menu"
 [ "$(db 'SELECT unify_codex FROM display_prefs')" = 1 ] || fail "unify_codex not stored"
 shoot unify-1-one-card.png
-[ "$(codex_cards)" = 1 ] || fail "expected 1 Codex card after Unify, got '$(codex_cards)'"
-echo "e2e: ok Codex cards 2 -> 1"
+[ "$(codex_cards)" = 2 ] || fail "expected 2 Codex cards after Unify (merged + disabled), got '$(codex_cards)'"
+echo "e2e: ok Codex cards 3 -> 2 (the two read logins merged)"
 # Spend on the merged card: codex-two's credits (2), its first (soonest) Use, Reset now.
 click_text "2 reset credits" 0 unify-2a-credits.png
 row_y=$text_y
@@ -178,6 +179,6 @@ open_popup
 click_until 117 60 130 "headroom: tab all_usage"
 shoot unify-3-after-restart.png
 [ "$(db 'SELECT unify_codex FROM display_prefs')" = 1 ] || fail "unify_codex lost on restart"
-[ "$(codex_cards)" = 1 ] || fail "expected 1 Codex card after the restart, got '$(codex_cards)'"
+[ "$(codex_cards)" = 2 ] || fail "expected 2 Codex cards after the restart, got '$(codex_cards)'"
 cp "$tmp/app.log" "$out/app.log"
 echo "e2e: PASS unify"
