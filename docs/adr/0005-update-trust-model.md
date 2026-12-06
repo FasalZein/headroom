@@ -46,7 +46,8 @@ has exited; it appends every step to `update.log` (macOS `~/Library/Logs/Headroo
 - macOS: unpack the .zip with ditto into the private stage next to Headroom.app and require a real bundle with
   `Contents/MacOS/Headroom`. The helper exchanges the new and the installed bundle in one atomic step
   (`renameatx_np` RENAME_SWAP, so the path always holds an app), launches it with `open -n`, and only then deletes
-  the old one. A failed launch exchanges back and relaunches the old app.
+  the old one. A failed launch exchanges back, removes the stage (it then holds only the failed app; a failed rollback
+  keeps it, with the old app, for recovery) and relaunches the old app.
 - Windows: write the .msi into a private stage under `%LOCALAPPDATA%\Headroom\updates`; the helper runs from a copy
   of headroom.exe in that stage, checks the .msi's SHA-256 against the verified bytes, runs
   `msiexec /i <msi> /qn /norestart /l*v <log>` (per-user, no elevation), and starts the installed headroom.exe only

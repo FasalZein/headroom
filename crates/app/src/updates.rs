@@ -639,7 +639,11 @@ pub(crate) fn mac_swap(
         }
         Err(e) => {
             log.line(&format!("the new app did not launch: {e}; rolling back"));
+            // On a failed rollback the stage keeps the old app: it stays for recovery.
             exchange(new, app).map_err(|r| format!("{e}; rollback failed: {r}"))?;
+            if let Err(err) = std::fs::remove_dir_all(stage) {
+                log.line(&format!("could not remove {}: {err}", stage.display()));
+            }
             let relaunched = launch(app);
             Err(format!(
                 "the new app did not launch: {e}; rolled back (relaunch: {relaunched:?})"
@@ -778,7 +782,12 @@ mod tests {
         assert!(mac_swap(&app, &new, &stage, &mut log, &fail_new).is_err());
         assert_eq!(marker(&app), "old");
         assert_eq!(*seen.borrow(), ["new", "old"], "launches");
-        assert!(stage.exists(), "the stage is removed on failure");
+        // Review: after a successful rollback the stage holds only the failed new app; nothing is left beside the app.
+        assert!(
+            !stage.exists(),
+            "the stage with the failed app is left after a rollback"
+        );
+        bundle(&new, "new");
 
         let ok = |p: &Path| {
             assert_eq!(marker(p), "new");
