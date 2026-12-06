@@ -235,7 +235,9 @@ for mode in light dark; do
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!; pids+=("$app"); sleep 3
   open_popup
-  expand 3; shoot "$out/claude-credit-list-$mode.png"
+  # The fake keeps its grants across runs: light spends one weekly reset, so dark lists two rows.
+  if [ "$mode" = light ]; then expand 3; else expand 2; fi
+  shoot "$out/claude-credit-list-$mode.png"
   press_until use2 primary; shoot "$out/claude-confirm-$mode.png"
   if [ "$mode" = light ]; then
     press_until primary ok 3; sleep 2; shoot "$out/claude-done-$mode.png"
