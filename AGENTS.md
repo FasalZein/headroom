@@ -284,6 +284,23 @@ ubuntu-latest for every push and pull request.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 
+## Icon
+
+- Masters in `assets/icon/` (concept "Headroom gauge": the Hairline usage bar stood upright, nearly full, room left
+  above it; macOS squircle, accent hue 251): `headroom.svg` (1024 canvas, 824 continuous-corner body at 100,100,
+  64 px and up), `headroom-small.svg` (16-32 px: wider meter, no scale marks), `tray.svg` (@2x, 36 px) and
+  `tray-1x.svg` (@1x, 18 px, drawn on the pixel grid): the tray glyph, the T1 meter, a macOS template image
+  (black + alpha).
+- `scripts/icon-render.sh` (macOS; resvg, ImageMagick 7 `magick`, iconutil; a missing resvg or magick runs through
+  `nix run nixpkgs#...`) regenerates the committed rasters: `Headroom.icns` (16-512 @1x and @2x), `headroom.ico`
+  (16, 24, 32, 48, 64, 256), `headroom-256.png` / `headroom-512.png` (Linux), `tray-18.png` / `tray-36.png`.
+  Change an SVG, run it, commit the SVG with its rasters. CI and the packaging scripts never rasterise.
+- Uses: `scripts/bundle-macos.sh` copies the .icns; `crates/app/wix/main.wxs` gives the .ico to the Start menu
+  shortcut and the Apps list (`ARPPRODUCTICON`); `scripts/package-linux.sh` ships the PNGs; `tray.rs` `tray_icon`
+  embeds the tray PNGs (`include_bytes!`, 18 pt). Not done yet: an icon resource inside headroom.exe (the build has
+  no resource step) and window icons on Windows/Linux (`rune::set_app_icon`). The tray glyph is black on every
+  OS; only macOS tints a template image, so on a dark Windows taskbar or Linux panel it shows dark.
+
 ## Release
 
 - `.github/workflows/release.yml`: tag `v<version>` publishes a GitHub release; a manual dispatch
@@ -294,7 +311,7 @@ ubuntu-latest for every push and pull request.
   `dist-<os>`, verifies every SHA256SUMS and uploads all files plus one combined SHA256SUMS. A Windows or Linux
   release job only has to upload `dist-windows` / `dist-linux` and be added to `publish.needs`.
 - macOS: `scripts/bundle-macos.sh <out-dir>` (universal Headroom.app, Info.plist with LSUIElement, minimum
-  macOS 12.0, icon from `scripts/icon.swift` placeholder art, ad-hoc codesign, verify, `--version` self-check);
+  macOS 12.0, the committed `assets/icon/Headroom.icns`, ad-hoc codesign, verify, `--version` self-check);
   `scripts/package-macos.sh <app> <version> <dist>` makes `Headroom-<v>-macos-universal.{zip,dmg}` + SHA256SUMS.
 - Windows: job `build-windows` builds `headroom.exe` with a static C runtime (`+crt-static`, no VC++ redistributable),
   `scripts/install-wix.sh <dir>` installs cargo-wix 0.3.9 and WiX 3.14 (sha256-pinned) and prints the WiX bin dir
@@ -310,8 +327,8 @@ ubuntu-latest for every push and pull request.
   manylinux_2_28 image (glibc 2.28); arm64 links with rust-lld (`-fuse-ld=lld` through the toolchain's `gcc-ld`),
   as rustc does by default on x86_64, because GNU ld keeps libxkbcommon.so.0 NEEDED where LLD's --as-needed drops
   it. Then `scripts/package-linux.sh <binary> <version> <x64|arm64> <dist>` makes
-  `Headroom-<v>-linux-<arch>.{AppImage,tar.gz}` + SHA256SUMS (headroom.desktop, 256 px icon from
-  `scripts/icon-png.py`, the same placeholder art as icon.swift; appimagetool 1.9.1 and type2 runtime 20251108,
+  `Headroom-<v>-linux-<arch>.{AppImage,tar.gz}` + SHA256SUMS (headroom.desktop, `assets/icon/headroom-256.png`,
+  plus the 512 px one in the AppImage's hicolor theme; appimagetool 1.9.1 and type2 runtime 20251108,
   pinned by sha256 in release.yml). The Check step fails the job when the binary NEEDs anything beyond glibc and
   libgcc_s or a glibc symbol newer than 2.28, and runs `--version` from the .tar.gz and the AppImage
   (`APPIMAGE_EXTRACT_AND_RUN=1`, no FUSE) in almalinux:8-minimal with no display. Artifacts `dist-linux-<arch>`.

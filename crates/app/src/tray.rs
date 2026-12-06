@@ -26,20 +26,16 @@ pub(super) fn tray_title(target: TrayTarget, shown: &Snapshot, now: UnixTime) ->
     refresh::tray_text(refresh::tightest(accounts, now).map(|(_, w)| w))
 }
 
-/// Placeholder art: a 44×44 ring, a macOS template image.
+/// The tray glyph (assets/icon/tray.svg): the meter, nearly full, room left at the top. An 18 pt
+/// macOS template image with pixel-exact @1x (18 px) and @2x (36 px) bitmaps.
 pub(super) fn tray_icon() -> TrayIcon {
-    const SIZE: u32 = 44;
-    let c = (SIZE as f32 - 1.0) * 0.5;
-    let mut px = vec![0u8; (SIZE * SIZE * 4) as usize];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            let a = ((2.0 - (d - 14.0).abs()).clamp(0.0, 1.0) * 255.0).round() as u8;
-            let i = ((y * SIZE + x) * 4) as usize;
-            px[i..i + 4].copy_from_slice(&[0, 0, 0, a]);
-        }
-    }
-    TrayIcon::rgba(SIZE, SIZE, px).template(true)
+    const X1: &[u8] = include_bytes!("../../../assets/icon/tray-18.png");
+    const X2: &[u8] = include_bytes!("../../../assets/icon/tray-36.png");
+    let decode = |png| TrayIcon::from_png(png).expect("the committed tray glyph PNGs decode");
+    decode(X1)
+        .with_representation(decode(X2))
+        .point_size(18.0, 18.0)
+        .template(true)
 }
 
 /// The tray items for the settings: one per pinned Provider (the first 2 Providers added unless

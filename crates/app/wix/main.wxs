@@ -19,6 +19,9 @@
     <Property Id="ALLUSERS" Value="2" />
     <Property Id="MSIINSTALLPERUSER" Value="1" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/FasalZein/headroom" />
+    <!-- App icon (assets/icon/headroom.ico, from scripts/icon-render.sh): Start menu shortcut and Apps list. -->
+    <Icon Id="HeadroomIco" SourceFile="$(sys.SOURCEFILEDIR)..\..\..\assets\icon\headroom.ico" />
+    <Property Id="ARPPRODUCTICON" Value="HeadroomIco" />
 
     <MajorUpgrade Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of Headroom is already installed." />
@@ -37,7 +40,7 @@
               KeyPath="yes">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Headroom"
                     Description="Usage of your AI subscriptions" WorkingDirectory="APPLICATIONFOLDER"
-                    Advertise="yes" />
+                    Advertise="yes" Icon="HeadroomIco" />
         </File>
       </Component>
     </DirectoryRef>

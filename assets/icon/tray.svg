@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <!-- Headroom tray glyph, @2x (36 x 36 px, 18 pt): the meter (docs/design.md T1), nearly full, room left at
+       the top. macOS template image: black + alpha only. @1x is tray-1x.svg. -->
+  <path fill-rule="evenodd" d="M14 4h8a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6h-8a6 6 0 0 1-6-6V10a6 6 0 0 1 6-6zm0 2.25a3.75 3.75 0 0 0-3.75 3.75v16a3.75 3.75 0 0 0 3.75 3.75h8a3.75 3.75 0 0 0 3.75-3.75V10a3.75 3.75 0 0 0-3.75-3.75z"/>
+  <rect x="12.5" y="14" width="11" height="13.5" rx="2"/>
+</svg>

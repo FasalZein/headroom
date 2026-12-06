@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Packs a Linux headroom binary into Headroom-<version>-linux-<arch>.AppImage and .tar.gz plus SHA256SUMS
-# in <dist-dir>. Both carry headroom.desktop and a 256 px icon.
+# in <dist-dir>. Both carry headroom.desktop and the 256 px icon (assets/icon/headroom-256.png); the AppImage
+# also carries the 512 px one.
 # Usage: scripts/package-linux.sh <headroom binary> <version> <x64|arm64> <dist-dir>
 # Env: APPIMAGETOOL (appimagetool AppImage) and APPIMAGE_RUNTIME (type2 runtime file), both pinned by
 # the release workflow.
@@ -23,8 +24,7 @@ dist=$(cd "$dist" && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# Placeholder icon art until Design direction delivers the icon.
-python3 "$root/scripts/icon-png.py" "$scratch/headroom.png" 256
+cp "$root/assets/icon/headroom-256.png" "$scratch/headroom.png"
 cat >"$scratch/headroom.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -46,13 +46,15 @@ tar -C "$scratch" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
 
 # AppImage: AppRun is the binary itself (no shell needed at launch).
 appdir="$scratch/Headroom.AppDir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps" \
+  "$appdir/usr/share/icons/hicolor/512x512/apps"
 install -m 755 "$bin" "$appdir/usr/bin/headroom"
 ln -s usr/bin/headroom "$appdir/AppRun"
 install -m 644 "$scratch/headroom.desktop" "$appdir/headroom.desktop"
 install -m 644 "$scratch/headroom.desktop" "$appdir/usr/share/applications/headroom.desktop"
 install -m 644 "$scratch/headroom.png" "$appdir/headroom.png"
 install -m 644 "$scratch/headroom.png" "$appdir/usr/share/icons/hicolor/256x256/apps/headroom.png"
+install -m 644 "$root/assets/icon/headroom-512.png" "$appdir/usr/share/icons/hicolor/512x512/apps/headroom.png"
 ln -s headroom.png "$appdir/.DirIcon"
 # Extract-and-run: no FUSE needed on the build host.
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$appimage_arch "$APPIMAGETOOL" --no-appstream --runtime-file "$APPIMAGE_RUNTIME" \
