@@ -1,0 +1,254 @@
+//! Pure rules behind the Dashboard's history charts (#25, docs/design.md): the "Last 7 days"
+//! daily peaks, the refill lanes' events and the burn chart's runs-out projection.
+
+use crate::calendar::Mark;
+use crate::limits::Level;
+
+/// The highest percent used per day; `day_starts` holds the 8 local midnights that bound the 7
+/// days (oldest first). Samples outside them are left out; a day with none is None.
+pub fn daily_peaks(samples: impl IntoIterator<Item = (i64, f64)>, day_starts: &[i64; 8]) -> [Option<f64>; 7] {
+    let mut out = [None; 7];
+    for (at, pct) in samples {
+        for d in 0..7 {
+            if day_starts[d] <= at && at < day_starts[d + 1] {
+                let peak: &mut Option<f64> = &mut out[d];
+                *peak = Some(peak.map_or(pct, |p: f64| p.max(pct)));
+            }
+        }
+    }
+    out
+}
+
+/// One marker on an Account's refill lane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneEvent {
+    pub at: i64,
+    /// Usage Window names of the refills merged here ("Weekly · Fable weekly"), or "Renews".
+    pub labels: Vec<String>,
+    pub mark: Mark,
+}
+
+/// Refills this close together share one marker (Providers that send "now + seconds left"
+/// jitter by seconds; docs/design.md: labels merge when events coincide).
+pub const MERGE_SECS: i64 = 600;
+
+fn rank(l: Level) -> u8 {
+    match l {
+        Level::Normal => 0,
+        Level::Warn => 1,
+        Level::Critical => 2,
+    }
+}
+
+/// An Account's lane between `from` and `to`: its refills (name, time, state) merged when they
+/// fall within `MERGE_SECS` of a group's first refill, in the tightest merged state, plus its
+/// Renewal Date (`renewal`, the day's start) as a diamond. Sorted by time.
+pub fn lane(refills: &[(String, i64, Level)], renewal: Option<i64>, from: i64, to: i64) -> Vec<LaneEvent> {
+    let mut rs: Vec<&(String, i64, Level)> = refills.iter().filter(|(_, at, _)| from <= *at && *at < to).collect();
+    rs.sort_by_key(|(_, at, _)| *at);
+    let mut out: Vec<LaneEvent> = Vec::new();
+    let mut level = Level::Normal;
+    for (name, at, l) in rs {
+        match out.last_mut() {
+            Some(e) if matches!(e.mark, Mark::Refill(_)) && *at - e.at <= MERGE_SECS => {
+                e.labels.push(name.clone());
+                if rank(*l) > rank(level) {
+                    level = *l;
+                }
+                e.mark = Mark::Refill(level);
+            }
+            _ => {
+                level = *l;
+                out.push(LaneEvent {
+                    at: *at,
+                    labels: vec![name.clone()],
+                    mark: Mark::Refill(level),
+                });
+            }
+        }
+    }
+    if let Some(at) = renewal.filter(|at| from <= *at && *at < to) {
+        out.push(LaneEvent {
+            at,
+            labels: vec!["Renews".into()],
+            mark: Mark::Renewal,
+        });
+        out.sort_by_key(|e| e.at);
+    }
+    out
+}
+
+/// Where the current rate of use takes a Usage Window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Projection {
+    /// 100% is reached at this time, before the refill.
+    RunsOut { at: i64 },
+    /// The window refills before 100%.
+    Lasts,
+}
+
+/// The runs-out projection at the window's average rate so far (% used ÷ time elapsed since the
+/// window started at `resets_at - duration`). None when the window has refilled or has no length.
+pub fn project(percent: f64, now: i64, resets_at: i64, duration: u64) -> Option<Projection> {
+    let duration = i64::try_from(duration).ok().filter(|d| *d > 0)?;
+    if now >= resets_at {
+        return None;
+    }
+    if percent >= 100.0 {
+        return Some(Projection::RunsOut { at: now });
+    }
+    let elapsed = now - (resets_at - duration);
+    if elapsed <= 0 || percent <= 0.0 {
+        return Some(Projection::Lasts);
+    }
+    let secs = (100.0 - percent) * elapsed as f64 / percent;
+    if secs < (resets_at - now) as f64 {
+        Some(Projection::RunsOut {
+            at: now + secs.ceil() as i64,
+        })
+    } else {
+        Some(Projection::Lasts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    // Requirement (#25, Sparkline): each day's bar is the highest sample of that day; a day with no
+    // sample has no bar; samples outside the 7 days are ignored.
+    #[hegel::test(test_cases = 400)]
+    fn daily_peak_is_the_max_of_that_days_samples(tc: TestCase) {
+        let start = 1_800_000_000i64;
+        // Days of 23, 24 or 25 hours (DST changes).
+        let mut starts = [start; 8];
+        for i in 1..8 {
+            starts[i] = starts[i - 1] + tc.draw(gs::sampled_from(vec![82_800i64, 86_400, 90_000]));
+        }
+        let samples: Vec<(i64, f64)> = tc.draw(gs::vecs(gs::tuples2(
+            gs::integers::<i64>()
+                .min_value(start - 100_000)
+                .max_value(starts[7] + 100_000),
+            gs::floats::<f64>().min_value(0.0).max_value(100.0),
+        )));
+        let peaks = daily_peaks(samples.iter().copied(), &starts);
+        for d in 0..7 {
+            let day: Vec<f64> = samples
+                .iter()
+                .filter(|(t, _)| starts[d] <= *t && *t < starts[d + 1])
+                .map(|(_, p)| *p)
+                .collect();
+            let want = day.iter().copied().reduce(f64::max);
+            assert_eq!(peaks[d], want, "day {d}");
+        }
+    }
+
+    // Requirement (#25, Refill lanes): every refill inside the range shows in exactly one marker;
+    // merged refills lie within MERGE_SECS of the marker; markers are sorted; a marker carries the
+    // tightest state of its refills; the renewal is one diamond.
+    #[hegel::test(test_cases = 400)]
+    fn lane_shows_each_refill_once_merging_only_close_ones(tc: TestCase) {
+        let (from, to) = (1_000_000i64, 1_000_000 + 7 * 86_400);
+        let n = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
+        let refills: Vec<(String, i64, Level)> = (0..n)
+            .map(|i| {
+                let at = if tc.draw(gs::booleans()) {
+                    tc.draw(gs::sampled_from(vec![
+                        from - 1,
+                        from,
+                        from + 300,
+                        from + 600,
+                        from + 601,
+                        to - 1,
+                        to,
+                    ]))
+                } else {
+                    tc.draw(gs::integers::<i64>().min_value(from - 1000).max_value(to + 1000))
+                };
+                let l = tc.draw(gs::sampled_from(vec![Level::Normal, Level::Warn, Level::Critical]));
+                (format!("w{i}"), at, l)
+            })
+            .collect();
+        let renewal = tc.draw(gs::optional(
+            gs::integers::<i64>().min_value(from - 1000).max_value(to + 1000),
+        ));
+        let ev = lane(&refills, renewal, from, to);
+        for pair in ev.windows(2) {
+            assert!(pair[0].at <= pair[1].at);
+        }
+        for (name, at, l) in &refills {
+            let holders: Vec<&LaneEvent> = ev
+                .iter()
+                .filter(|e| e.labels.contains(name) && matches!(e.mark, Mark::Refill(_)))
+                .collect();
+            if from <= *at && *at < to {
+                assert_eq!(holders.len(), 1, "{name} at {at}: {ev:?}");
+                let e = holders[0];
+                assert!(
+                    e.at <= *at && *at - e.at <= MERGE_SECS,
+                    "{name} at {at} merged into {}",
+                    e.at
+                );
+                let Mark::Refill(shown) = e.mark else { unreachable!() };
+                assert!(rank(shown) >= rank(*l));
+            } else {
+                assert!(holders.is_empty());
+            }
+        }
+        let refill_markers: Vec<&LaneEvent> = ev.iter().filter(|e| matches!(e.mark, Mark::Refill(_))).collect();
+        for pair in refill_markers.windows(2) {
+            assert!(
+                pair[1].at - pair[0].at > MERGE_SECS,
+                "separate markers too close: {ev:?}"
+            );
+        }
+        let diamonds = ev.iter().filter(|e| e.mark == Mark::Renewal).count();
+        assert_eq!(diamonds, usize::from(renewal.is_some_and(|r| from <= r && r < to)));
+    }
+
+    // Requirement (#25, Burn chart): at the current rate the window runs out at the projected
+    // time (the rate line reaches 100% there, before the refill), or it lasts when the line stays
+    // at or under 100% until the refill.
+    #[hegel::test(test_cases = 1000)]
+    fn projection_follows_the_average_rate(tc: TestCase) {
+        let duration = tc.draw(gs::sampled_from(vec![18_000u64, 604_800, 2_592_000]));
+        let resets_at = 2_000_000_000i64;
+        let start = resets_at - duration as i64;
+        let now = tc.draw(gs::integers::<i64>().min_value(start - 10).max_value(resets_at + 10));
+        let percent = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+        let p = project(percent, now, resets_at, duration);
+        if now >= resets_at {
+            assert_eq!(p, None);
+            return;
+        }
+        let elapsed = (now - start) as f64;
+        let at_refill = if elapsed > 0.0 {
+            percent * duration as f64 / elapsed
+        } else {
+            f64::INFINITY
+        };
+        match p {
+            Some(Projection::RunsOut { at }) => {
+                assert!(
+                    now <= at && at <= resets_at,
+                    "runs out at {at} outside [{now}, {resets_at}]"
+                );
+                if percent < 100.0 {
+                    let reached = percent + percent / elapsed * (at - now) as f64;
+                    assert!(
+                        reached >= 100.0 - 1e-6 && reached <= 100.0 + percent / elapsed + 1e-6,
+                        "{reached}"
+                    );
+                    assert!(at_refill > 100.0 - 1e-6);
+                }
+            }
+            Some(Projection::Lasts) => assert!(
+                percent <= 0.0 || elapsed <= 0.0 || at_refill <= 100.0 + 1e-6,
+                "lasts but reaches {at_refill}% at refill"
+            ),
+            None => panic!("no projection before the refill"),
+        }
+    }
+}

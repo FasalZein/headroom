@@ -10,10 +10,12 @@
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use headroom::calendar::{self, Mark};
 use headroom::hairline::{self, Ink, label, space, ty};
+use headroom::history::{self, Projection};
 use headroom::limits::{self, Level, WARN_AT};
 use headroom::metrics::{self, StatusCounts};
 use headroom_core::renewal::CivilDate;
-use headroom_core::{AccountStatus, ProviderId, Snapshot, UnixTime};
+use headroom_core::store::HistorySample;
+use headroom_core::{AccountStatus, ProviderId, Snapshot, UnixTime, UsageWindow};
 use rune::{Align, El, ScrollSpec, Tx, col, row};
 
 use crate::view::{AccountView, Header, Model, Notice};
@@ -29,6 +31,12 @@ const COL_PCT: f32 = 40.0;
 const COL_PACE: f32 = 110.0;
 const COL_REFILL: f32 = 90.0;
 const COL_RENEWS: f32 = 110.0;
+/// "Last 7 days": 7 bars 5 wide, 2 apart.
+const COL_HIST: f32 = 64.0;
+const DRAWER_W: f32 = 460.0;
+const CHART_W: f32 = DRAWER_W - 2.0 * SECTION;
+const CHART_H: f32 = 140.0;
+const LANE_NAME_W: f32 = 150.0;
 /// Rows listed per rail metric.
 const RAIL_ROWS: usize = 5;
 /// Calendar day cell width: the rail's inner width over 7 columns.
@@ -45,11 +53,17 @@ pub struct Input<'a> {
     pub now: UnixTime,
     pub today: CivilDate,
     pub h24: bool,
+    /// Usage history samples (state store), for the sparklines and the burn chart.
+    pub history: &'a [HistorySample],
+    /// The limit row whose drawer is open: Account id and Usage Window index.
+    pub selected: Option<(&'a str, usize)>,
 }
 
 pub struct Actions {
     pub refresh: fn(),
     pub sign_in: fn(ProviderId),
+    /// Opens the drawer for (Account id, Usage Window index), or closes it.
+    pub select: fn(Option<(String, usize)>),
 }
 
 /// One line of a rail list: name left, figure right.
@@ -97,7 +111,8 @@ fn date_label(d: CivilDate, today: CivilDate) -> String {
 
 /// The rail's metrics for the shown Snapshot.
 pub fn rail_model(input: &Input) -> Option<Rail> {
-    let s = input.shown?;
+    // First fetch: skeleton blocks, not zero counts.
+    let s = input.shown.filter(|_| input.model.header != Header::FirstFetch)?;
     let now = input.now;
     Some(Rail {
         status: metrics::by_status(s),
@@ -265,7 +280,90 @@ fn pace_color(pace: &str, ink: &Ink) -> rune::Color {
     if pace.ends_with("ahead") { ink.warn_t } else { ink.muted }
 }
 
-fn limit_el(key: &str, l: &hairline::Limit, ink: &Ink) -> El {
+/// The shown Usage Window behind a table row, if its Account read.
+fn window_of<'a>(input: &'a Input, account: &str, i: usize) -> Option<&'a UsageWindow> {
+    let a = input.shown?.accounts.iter().find(|a| a.id == account)?;
+    match &a.status {
+        AccountStatus::Ok(r) => r.windows.get(i),
+        _ => None,
+    }
+}
+
+/// The 8 local midnights from 6 days ago to tomorrow.
+fn day_starts(today: CivilDate) -> Option<[i64; 8]> {
+    let d0 = NaiveDate::from_ymd_opt(today.year(), u32::from(today.month()), u32::from(today.day()))?;
+    let mut out = [0i64; 8];
+    for (k, slot) in out.iter_mut().enumerate() {
+        let d = d0 + chrono::Duration::days(k as i64 - 6);
+        *slot = Local
+            .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+            .earliest()?
+            .timestamp();
+    }
+    Some(out)
+}
+
+/// Midnight of `today` and 7 days later (the refill lanes' range).
+fn lane_range(today: CivilDate) -> Option<(i64, i64)> {
+    let d0 = NaiveDate::from_ymd_opt(today.year(), u32::from(today.month()), u32::from(today.day()))?;
+    let at = |d: NaiveDate| {
+        Some(
+            Local
+                .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+                .earliest()?
+                .timestamp(),
+        )
+    };
+    Some((at(d0)?, at(d0 + chrono::Duration::days(7))?))
+}
+
+fn samples<'a>(input: &'a Input, account: &'a str, window: &'a str) -> impl Iterator<Item = &'a HistorySample> + 'a {
+    input
+        .history
+        .iter()
+        .filter(move |s| s.account_id.as_str() == account && s.window_id == window)
+}
+
+fn sparkline(key: &str, peaks: &[Option<f64>; 7], ink: &Ink) -> El {
+    let mut r = row().key(key.to_owned()).w(COL_HIST).h(16.0).gap(2.0).items_end();
+    for (i, p) in peaks.iter().enumerate() {
+        let (h, color) = match p {
+            Some(p) => (
+                ((p / 100.0) * 16.0).clamp(1.0, 16.0) as f32,
+                match Level::of(*p) {
+                    Level::Normal => ink.muted,
+                    l => ink.bar(l),
+                },
+            ),
+            None => (1.0, ink.track),
+        };
+        r = r.child(row().key(format!("{key}-{i}")).w(5.0).h(h).radius(1.0).fill(color));
+    }
+    r
+}
+
+fn limit_el<S: 'static>(
+    input: &Input,
+    account: &str,
+    i: usize,
+    l: &hairline::Limit,
+    ink: &Ink,
+    actions: &Actions,
+) -> El {
+    let key = &format!("dash-acct-{account}-w{i}");
+    let peaks = window_of(input, account, i)
+        .zip(day_starts(input.today))
+        .map(|(w, starts)| {
+            history::daily_peaks(
+                samples(input, account, &w.id).map(|s| (s.at.0, s.percent_used.value())),
+                &starts,
+            )
+        });
+    let hist = match peaks {
+        Some(p) if p.iter().any(Option::is_some) => sparkline(&format!("{key}-hist"), &p, ink),
+        _ => row().w(COL_HIST),
+    };
+    let selected = input.selected == Some((account, i));
     let level = l.level();
     let pct = match l.percent {
         Some(p) => format!("{}%", p.round()),
@@ -313,6 +411,7 @@ fn limit_el(key: &str, l: &hairline::Limit, ink: &Ink) -> El {
             .pl(space::ROW_GAP)
             .single_line(),
         )
+        .child(hist)
         .child(
             label(l.reset.clone().unwrap_or_default(), ty::FIGURE, ink.muted)
                 .key(format!("{key}-reset"))
@@ -321,10 +420,15 @@ fn limit_el(key: &str, l: &hairline::Limit, ink: &Ink) -> El {
                 .single_line(),
         )
         .child(row().w(COL_RENEWS));
-    if l.stale { r.opacity(hairline::STALE) } else { r }
+    let r = if l.stale { r.opacity(hairline::STALE) } else { r };
+    let r = if selected { r.fill(ink.sel) } else { r };
+    let (f, id) = (actions.select, account.to_owned());
+    r.role("button")
+        .label(l.a11y_label())
+        .on_press_tx(move |_: &mut S, _: &mut Tx| f(if selected { None } else { Some((id.clone(), i)) }))
 }
 
-fn account_el<S: 'static>(provider: ProviderId, a: &AccountView, ink: &Ink, actions: &Actions) -> El {
+fn account_el<S: 'static>(input: &Input, provider: ProviderId, a: &AccountView, ink: &Ink, actions: &Actions) -> El {
     let k = &a.id;
     let mut head = row()
         .key(format!("dash-acct-{k}"))
@@ -406,7 +510,7 @@ fn account_el<S: 'static>(provider: ProviderId, a: &AccountView, ink: &Ink, acti
     for (i, l) in a.limits.iter().enumerate() {
         c = c
             .child(hairline::hairline(&format!("dash-acct-{k}-h{i}"), ink))
-            .child(limit_el(&format!("dash-acct-{k}-w{i}"), l, ink));
+            .child(limit_el::<S>(input, k, i, l, ink, actions));
     }
     for (i, b) in a.balances.iter().enumerate() {
         c = c.child(hairline::hairline(&format!("dash-acct-{k}-hb{i}"), ink)).child(
@@ -438,6 +542,7 @@ fn column_head(ink: &Ink) -> El {
         .child(h("Limit").grow(1.0))
         .child(h("Used").w(COL_BAR + COL_PCT + space::ROW_GAP))
         .child(h("Pace").w(COL_PACE).pl(space::ROW_GAP))
+        .child(h("Last 7 days").w(COL_HIST))
         .child(h("Refills").w(COL_REFILL).align(Align::End))
         .child(h("Renews").w(COL_RENEWS).align(Align::End))
 }
@@ -483,7 +588,8 @@ fn skeleton_rows(ink: &Ink) -> El {
     c
 }
 
-fn table<S: 'static>(m: &Model, ink: &Ink, actions: &Actions) -> El {
+fn table<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
+    let m = input.model;
     let mut c = col()
         .key("dash-table")
         .grow(1.0)
@@ -523,7 +629,7 @@ fn table<S: 'static>(m: &Model, ink: &Ink, actions: &Actions) -> El {
     for s in &m.sections {
         for a in &s.accounts {
             c = c
-                .child(account_el::<S>(s.provider, a, ink, actions))
+                .child(account_el::<S>(input, s.provider, a, ink, actions))
                 .child(hairline::hairline(&format!("dash-sep-{}", a.id), ink));
         }
     }
@@ -735,25 +841,393 @@ fn rail_el(input: &Input, rail: Option<&Rail>, ink: &Ink) -> El {
     c
 }
 
+/// Absolutely placed block at (x, y) inside a fixed-size container.
+fn at(el: El, x: f32, y: f32) -> El {
+    el.absolute(x, y)
+}
+
+/// "Refills and renewals, next 7 days" (#25): one lane per shown Account, Today plus 6 days.
+fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
+    let s = input.shown.filter(|_| input.model.header != Header::FirstFetch)?;
+    let (from, to) = lane_range(input.today)?;
+    let span = (to - from) as f32;
+    let mut c = col()
+        .key("dash-lanes")
+        .w_full()
+        .px(SECTION)
+        .pt(space::INSET)
+        .pb(space::INSET)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .pb(8.0)
+                .child(label("Refills and renewals, next 7 days", ty::PROVIDER, ink.ink).grow(1.0))
+                .child(row().size(8.0, 8.0).radius(4.0).fill(ink.fill))
+                .child(label("Limit refills", ty::SMALL, ink.muted).pl(4.0).pr(space::INSET))
+                .child(mark_el(Mark::Renewal, ink))
+                .child(label("Renewal", ty::SMALL, ink.muted).pl(4.0)),
+        );
+    let mut axis = row().grow(1.0).h(18.0);
+    let d0 = NaiveDate::from_ymd_opt(
+        input.today.year(),
+        u32::from(input.today.month()),
+        u32::from(input.today.day()),
+    )?;
+    for k in 0..7 {
+        let name = if k == 0 {
+            "Today".to_owned()
+        } else {
+            (d0 + chrono::Duration::days(k)).format("%a %-d").to_string()
+        };
+        axis = axis.child(
+            label(name, ty::MICRO, ink.muted)
+                .w_frac(1.0 / 7.0)
+                .pl(4.0)
+                .single_line(),
+        );
+    }
+    c = c.child(row().w_full().child(row().w(LANE_NAME_W)).child(axis));
+    let now_x = ((input.now.0 - from) as f32 / span).clamp(0.0, 1.0);
+    for a in &s.accounts {
+        let refills: Vec<(String, i64, Level)> = match &a.status {
+            AccountStatus::Ok(r) => r
+                .current_windows(input.now)
+                .filter_map(|w| {
+                    w.resets_at
+                        .map(|t| (w.label.clone(), t.0, Level::of(w.percent_used.value())))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let renewal = input
+            .renewals
+            .iter()
+            .find(|(id, _)| *id == a.id)
+            .and_then(|(_, d)| NaiveDate::from_ymd_opt(d.year(), u32::from(d.month()), u32::from(d.day())))
+            .and_then(|d| Local.from_local_datetime(&d.and_hms_opt(12, 0, 0)?).earliest())
+            .map(|t| t.timestamp());
+        let events = history::lane(&refills, renewal, from, to);
+        let stale = !matches!(a.status, AccountStatus::Ok(_));
+        let mut days = row().w_full().h(24.0);
+        for _ in 0..7 {
+            days = days.child(
+                col()
+                    .w_frac(1.0 / 7.0)
+                    .h(24.0)
+                    .child(row().w(1.0).h(24.0).fill(ink.hair)),
+            );
+        }
+        let mut track = col().key(format!("dash-lane-{}", a.id)).grow(1.0).h(24.0).child(days);
+        track = track.child(
+            row()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h(24.0)
+                .child(row().w_frac(now_x).h(24.0))
+                .child(row().w(2.0).h(24.0).ml(-1.0).fill(ink.ink)),
+        );
+        for (j, e) in events.iter().enumerate() {
+            let x = ((e.at - from) as f32 / span).clamp(0.0, 1.0);
+            let marker = match e.mark {
+                Mark::Refill(l) => row().size(10.0, 10.0).radius(5.0).border(2.0, ink.bg).fill(ink.bar(l)),
+                Mark::Renewal => row()
+                    .size(9.0, 9.0)
+                    .border(1.5, ink.ink)
+                    .fill(ink.bg)
+                    .rotate(std::f32::consts::FRAC_PI_4),
+            };
+            let text = e.labels.join(" · ");
+            track = track.child(
+                row()
+                    .key(format!("dash-lane-{}-e{j}", a.id))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h(24.0)
+                    .items_center()
+                    .child(row().w_frac(x).h(24.0))
+                    .child(marker.ml(-5.0))
+                    .child(label(text, ty::MICRO, ink.ink).pl(4.0).single_line()),
+            );
+        }
+        let lane = row()
+            .w_full()
+            .h(24.0)
+            .items_center()
+            .child(
+                row()
+                    .w(LANE_NAME_W)
+                    .gap(6.0)
+                    .items_center()
+                    .child(hairline::monogram(a.provider.name(), ink))
+                    .child(label(a.provider.name(), ty::BUTTON, ink.ink).single_line())
+                    .child(
+                        label(a.label.clone(), ty::SMALL, ink.muted)
+                            .shrink()
+                            .single_line()
+                            .truncate(),
+                    ),
+            )
+            .child(track);
+        c = c.child(if stale { lane.opacity(0.4) } else { lane });
+    }
+    Some(c)
+}
+
+fn window_length(secs: u64) -> String {
+    match secs {
+        s if s % 86_400 == 0 => format!("{} days", s / 86_400),
+        s if s % 3_600 == 0 => format!("{} hours", s / 3_600),
+        s => limits::countdown(s as i64),
+    }
+}
+
+fn clock_at(t: i64, h24: bool) -> String {
+    Local.timestamp_opt(t, 0).single().map_or_else(String::new, |d| {
+        d.format(if h24 { "%a %H:%M" } else { "%a %-I:%M%P" }).to_string()
+    })
+}
+
+/// "Thu Dec 3" for the chart's x axis.
+fn day_at(t: i64) -> String {
+    Local
+        .timestamp_opt(t, 0)
+        .single()
+        .map_or_else(String::new, |d| d.format("%a %b %-d").to_string())
+}
+
+/// "At this pace it runs out Sun 22:12, 2d 20h before it refills." / "… lasts until it refills."
+pub fn projection_sentence(p: Projection, resets_at: i64, h24: bool) -> String {
+    match p {
+        Projection::RunsOut { at } => format!(
+            "At this pace it runs out {}, {} before it refills.",
+            clock_at(at, h24),
+            limits::countdown(resets_at - at)
+        ),
+        Projection::Lasts => "At this pace it lasts until it refills.".into(),
+    }
+}
+
+fn dots(key: &str, from: (f32, f32), to: (f32, f32), step: f32, size: f32, color: rune::Color) -> Vec<El> {
+    let len = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
+    let n = (len / step).floor() as usize;
+    (0..=n)
+        .map(|k| {
+            let f = if n == 0 { 0.0 } else { k as f32 / n as f32 };
+            at(
+                row()
+                    .key(format!("{key}-{k}"))
+                    .size(size, size)
+                    .radius(size / 2.0)
+                    .fill(color),
+                from.0 + (to.0 - from.0) * f - size / 2.0,
+                from.1 + (to.1 - from.1) * f - size / 2.0,
+            )
+        })
+        .collect()
+}
+
+/// The burn chart: the current window from start to refill, 0–100%, threshold lines at warn and
+/// critical, the even-pace diagonal, the used line from history to now and the projection.
+fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &Ink) -> El {
+    let (Some(reset), Some(dur)) = (w.resets_at, w.duration_secs) else {
+        return label(
+            "This window reports no length, so it has no chart.",
+            ty::SMALL,
+            ink.muted,
+        );
+    };
+    let start = reset.0 - dur as i64;
+    let x = |t: i64| ((t - start) as f32 / dur as f32).clamp(0.0, 1.0) * CHART_W;
+    let y = |p: f64| CHART_H - (p.clamp(0.0, 100.0) as f32 / 100.0) * CHART_H;
+    let level = Level::of(w.percent_used.value());
+    let color = ink.bar(level);
+    let mut c = row().key("dash-burn").w(CHART_W).h(CHART_H);
+    for p in [0.0, 50.0, 100.0] {
+        c = c.child(at(row().w(CHART_W).h(1.0).fill(ink.hair), 0.0, y(p)));
+    }
+    for (k, p) in [limits::WARN_AT, limits::CRITICAL_AT].into_iter().enumerate() {
+        let mut xs = 0.0;
+        while xs < CHART_W {
+            c = c.child(at(
+                row()
+                    .key(format!("dash-burn-th{k}-{xs}"))
+                    .w(4.0)
+                    .h(1.0)
+                    .fill(ink.bar(Level::of(p))),
+                xs,
+                y(p),
+            ));
+            xs += 8.0;
+        }
+    }
+    c = c.children(dots(
+        "dash-burn-even",
+        (0.0, CHART_H),
+        (CHART_W, 0.0),
+        6.0,
+        1.5,
+        ink.muted,
+    ));
+    let mut pts: Vec<(f32, f32)> = samples(input, account, &w.id)
+        .filter(|s| s.at.0 >= start && s.at.0 <= input.now.0)
+        .map(|s| (x(s.at.0), y(s.percent_used.value())))
+        .collect();
+    let now = (x(input.now.0), y(w.percent_used.value()));
+    pts.push(now);
+    if pts.len() == 1 {
+        c = c.child(at(
+            label(
+                "History starts now. Charts fill as Headroom records usage.",
+                ty::SMALL,
+                ink.muted,
+            ),
+            8.0,
+            8.0,
+        ));
+    }
+    for (k, pair) in pts.windows(2).enumerate() {
+        c = c.children(dots(&format!("dash-burn-used{k}"), pair[0], pair[1], 1.5, 2.0, color));
+    }
+    if let Some(p) = history::project(w.percent_used.value(), input.now.0, reset.0, dur) {
+        let end = match p {
+            Projection::RunsOut { at } => (x(at), y(100.0)),
+            Projection::Lasts => {
+                let elapsed = (input.now.0 - start).max(1) as f64;
+                (CHART_W, y(w.percent_used.value() * dur as f64 / elapsed))
+            }
+        };
+        c = c.children(dots("dash-burn-proj", now, end, 5.0, 2.0, color));
+    }
+    c = c.child(at(row().w(1.0).h(CHART_H).fill(ink.ink), now.0, 0.0)).child(at(
+        label("Now", ty::MICRO, ink.ink),
+        (now.0 + 4.0).min(CHART_W - 24.0),
+        0.0,
+    ));
+    col().w(CHART_W).gap(4.0).child(c).child(
+        row()
+            .w(CHART_W)
+            .child(label(day_at(start), ty::MICRO, ink.muted).grow(1.0))
+            .child(label(format!("Refills {}", day_at(reset.0)), ty::MICRO, ink.muted)),
+    )
+}
+
+/// The row detail drawer (#25) for the selected limit row, over the rail.
+fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &Ink, actions: &Actions) -> Option<El> {
+    let (provider, a) = input
+        .model
+        .sections
+        .iter()
+        .flat_map(|s| s.accounts.iter().map(move |a| (s.provider, a)))
+        .find(|(_, a)| a.id == account)?;
+    let l = a.limits.get(i)?;
+    let level = l.level();
+    let mut head = format!("{} · {}", provider.name(), a.label);
+    if let Some(plan) = &a.plan {
+        head.push_str(&format!(" · {plan}"));
+    }
+    let f = actions.select;
+    let mut c = col()
+        .key("dash-drawer")
+        .w(DRAWER_W)
+        .h_full()
+        .fill(ink.raised)
+        .px(SECTION)
+        .pt(SECTION)
+        .gap(space::INSET)
+        .scroll(ScrollSpec::default())
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    label(head, ty::SMALL, ink.muted)
+                        .grow(1.0)
+                        .shrink()
+                        .single_line()
+                        .truncate(),
+                )
+                .child(
+                    hairline::icon_button("dash-drawer-close", "✕", "Close", ink)
+                        .on_press_tx(move |_: &mut S, _: &mut Tx| f(None)),
+                ),
+        )
+        .child(label(l.label.clone(), ty::PROVIDER, ink.ink))
+        .child(
+            label(
+                l.percent.map_or("–".into(), |p| format!("{}%", p.round())),
+                rune::TextStyle::new(32.0, 500.0).lh(36.0).family(ty::FIGURES_FACE),
+                ink.figure(level),
+            )
+            .key("dash-drawer-pct"),
+        );
+    let w = window_of(input, account, i);
+    if let Some(w) = w {
+        if let (Some(r), Some(d)) = (w.resets_at, w.duration_secs)
+            && let Some(p) = history::project(w.percent_used.value(), input.now.0, r.0, d)
+        {
+            c = c.child(
+                label(projection_sentence(p, r.0, input.h24), ty::BODY, ink.ink)
+                    .key("dash-drawer-projection")
+                    .wrap(),
+            );
+        }
+        c = c.child(burn_chart(input, account, w, ink));
+    }
+    let fact = |k: &str, v: String| {
+        row()
+            .w_full()
+            .h(30.0)
+            .items_center()
+            .child(label(k.to_owned(), ty::BODY, ink.muted).grow(1.0))
+            .child(label(v, ty::FIGURE, ink.ink))
+    };
+    let mut facts = col().w_full().child(hairline::hairline("dash-drawer-hair", ink));
+    facts = facts.child(fact("Pace", l.pace.clone().unwrap_or_else(|| "–".into())));
+    facts = facts.child(fact("Refills", l.reset.clone().unwrap_or_else(|| "–".into())));
+    facts = facts.child(fact(
+        "Window",
+        w.and_then(|w| w.duration_secs)
+            .map_or_else(|| "–".into(), window_length),
+    ));
+    facts = facts.child(fact(
+        "Reset credits",
+        a.reset_credits.map_or_else(|| "0".into(), |n| n.to_string()),
+    ));
+    Some(c.child(facts))
+}
+
 /// The whole Dashboard window.
 pub fn window<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
     let rail = rail_model(input);
+    let f = actions.select;
     col()
         .key("dashboard")
+        .on_escape(move |_: &mut S, _: &mut Tx| f(None))
         .w_full()
         .h_full()
         .fill(ink.bg)
         .child(header_el::<S>(input, rail.as_ref(), ink, actions))
         .child(hairline::hairline("dash-header-hair", ink))
-        // #25 (refill lanes and history) goes here, between the header and the body.
+        .children(lanes_el(input, ink).map(|l| {
+            col()
+                .w_full()
+                .child(l)
+                .child(hairline::hairline("dash-lanes-hair", ink))
+        }))
         .child(
             row()
                 .key("dash-body")
                 .w_full()
                 .grow(1.0)
                 .shrink()
-                .child(table::<S>(input.model, ink, actions))
+                .child(table::<S>(input, ink, actions))
                 .child(col().w(1.0).h_full().fill(ink.hair))
-                .child(rail_el(input, rail.as_ref(), ink)),
+                .child(
+                    match input.selected.and_then(|(a, i)| drawer::<S>(input, a, i, ink, actions)) {
+                        Some(d) => d,
+                        None => rail_el(input, rail.as_ref(), ink),
+                    },
+                ),
         )
 }

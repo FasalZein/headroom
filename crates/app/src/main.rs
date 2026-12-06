@@ -78,6 +78,10 @@ struct Popup {
     broken_since: Vec<(String, UnixTime)>,
     /// Each Account's next Renewal Date (state store).
     renewals: Vec<(String, headroom_core::CivilDate)>,
+    /// Usage history samples of the last 8 days (state store), for the Dashboard charts.
+    history: Vec<headroom_core::store::HistorySample>,
+    /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
+    dash_selected: Option<(String, usize)>,
     /// JetBrains Mono registered (first poll).
     fonts_added: bool,
 }
@@ -138,6 +142,8 @@ fn init() -> Popup {
         focus: None,
         broken_since: Vec::new(),
         renewals: Vec::new(),
+        history: Vec::new(),
+        dash_selected: None,
         fonts_added: false,
     }
 }
@@ -249,10 +255,13 @@ fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         now: now(),
         today: view::today(),
         h24: headroom::clock::uses_24h(),
+        history: &s.history,
+        selected: s.dash_selected.as_ref().map(|(a, i)| (a.as_str(), *i)),
     };
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),
         sign_in,
+        select: |sel| ctx().app.update(move |s, _| s.dash_selected = sel),
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
 }
@@ -700,6 +709,7 @@ fn publish(built: Built) {
     }
     let mut hidden = Vec::new();
     let mut renewals = Vec::new();
+    let mut history = Vec::new();
     if let Some(store) = lock(&c.store).as_ref() {
         hidden = hidden_ids(store);
     }
@@ -713,6 +723,15 @@ fn publish(built: Built) {
         hidden = hidden_ids(store);
         notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
         renewals = view::next_renewals(store, view::today());
+        // The charts look back 7 local days at most.
+        let since = snapshot.taken_at.0 - 8 * 86_400;
+        history = match store.history() {
+            Ok(h) => h.into_iter().filter(|s| s.at.0 >= since).collect(),
+            Err(e) => {
+                eprintln!("headroom: {e}");
+                Vec::new()
+            }
+        };
     }
     type Times = Vec<(String, UnixTime)>;
     let (retry_at, broken_since): (Times, Times) = {
@@ -740,6 +759,7 @@ fn publish(built: Built) {
         s.retry_at = retry_at;
         s.broken_since = broken_since;
         s.renewals = renewals;
+        s.history = history;
     });
     settings::refresh(None);
 }

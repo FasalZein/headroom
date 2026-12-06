@@ -175,6 +175,10 @@ ubuntu-latest for every push and pull request.
   (#26). A second window needs `.chrome(rune::Chrome { full_size_content: false, .. })`, else its content draws
   under the traffic lights. Opened from the popup's Dashboard button and the tray menu's Open Dashboard (`open_dashboard`,
   one window: a second open focuses it). Test-endpoints builds open it at launch with `HEADROOM_OPEN_DASHBOARD=1`.
+  History charts (#25): `headroom::history` (daily_peaks, lane, project; Hegel properties); `publish` loads the last 8
+  days of `Store::history()` into `Popup.history`; the open drawer is `Popup.dash_selected` (Account id, Usage Window
+  index into the report's `windows`). The burn chart is dots and 1 pt rects placed with `.absolute` (no Rune `Shape`).
+  The e2e's `row_click` computes row positions from the layout heights: change it with the Dashboard's layout.
 - `scripts/e2e-dashboard-macos.sh <out-dir> [state ...]` (MODES="light dark"): Dashboard states against the fake Codex
   server. System Events cannot press Rune buttons by name: it clicks by window position (`scripts/click.swift`). On
   2026-12-06 the opaque test popup with `HEADROOM_APPEARANCE=dark` on a dark system stayed at NSWindow alpha 0 (CGWindow

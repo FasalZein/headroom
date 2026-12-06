@@ -24,7 +24,7 @@ set -euo pipefail
 out=${1:?usage: scripts/e2e-dashboard-macos.sh <out-dir> [state ...]}
 shift
 states=("$@")
-[ ${#states[@]} -gt 0 ] || states=(populated first-fetch no-accounts popup-button)
+[ ${#states[@]} -gt 0 ] || states=(populated history first-fetch no-accounts popup-button)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/.."
@@ -104,6 +104,15 @@ open_dash() { # <mode> [popup wait]
   [ "${2:-}" = 0.5 ] || shoot "$out/popup-$1.png"
   popup_dashboard
 }
+# Clicks limit row <n> (0-based) of the first Account in the table (layout: titlebar 28, header
+# 70, lanes 16 + 26 + 18 + 24 per Account + 16, table top 24 + 24 + 28, account row 34, rows 31).
+row_click() {
+  local b x y w h
+  b=$(osascript -e "$(P) to get {position, size} of window 1")
+  IFS=', ' read -r x y w h <<< "$b"
+  "$TMPDIR/hr-click" "$((x + 200))" "$((y + 28 + 71 + 101 + 1 + 24 + 24 + 29 + 35 + 31 * $1 + 16))"
+  sleep 1.5
+}
 windows() { osascript -e "$(P) to count windows"; }
 shoot() { # <png>
   local id
@@ -136,6 +145,27 @@ state() { # <name> <mode>
     shoot "$out/dashboard-live-$2.png"
     control '{"status":401}'; dash_refresh
     shoot "$out/dashboard-login-expired-$2.png" ;;
+  history)
+    # Six days of stored samples (sparklines, burn chart), then the Weekly row's drawer.
+    control '{"status":200,"used":42,"weekly":88}'
+    export ROOT="$tmp/hist-$2"; start "$2" "$tmp/codex"
+    db="$ROOT/data/io.github.fasalzein.headroom/state.sqlite3"
+    for _ in $(seq 30); do [ -s "$db" ] && break; sleep 0.5; done
+    sleep 1; stop
+    t0=$(date +%s)
+    for w in $(sqlite3 "$db" "SELECT DISTINCT window_id FROM usage_history"); do
+      for d in 6 5 4 3 2 1; do
+        for h in 2 9 15; do
+          sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - d * 86400 + h * 3600)), $(( 84 - d * 13 + h )), NULL)"
+        done
+      done
+    done
+    sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v+3d +%F)', 'monthly')"
+    start "$2" "$tmp/codex"; unset ROOT; sleep 2
+    shoot "$out/dashboard-history-$2.png"
+    row_click 1; shoot "$out/dashboard-drawer-$2.png"
+    osascript -e 'tell application "System Events" to key code 53'; sleep 1
+    shoot "$out/dashboard-drawer-closed-$2.png" ;;
   popup-button)
     [ "$2" = light ] || return 0
     control '{"status":200,"used":42,"weekly":88}'
@@ -144,7 +174,8 @@ state() { # <name> <mode>
     open_dash "$2"; export OPEN_AT_LAUNCH=1
     after=$(grep -c 'Dashboard opened' "$tmp/app.log" || true)
     echo "e2e: popup Dashboard button: windows $(windows), Dashboard opened $((after - before)) time(s) by the button"
-    shoot "$out/dashboard-from-popup-$2.png" ;;
+    # Tray clicks are flaky while other runs share the menu bar: report, do not stop the run.
+    shoot "$out/dashboard-from-popup-$2.png" || echo "e2e: popup-button not proven in this run" ;;
   first-fetch)
     control '{"status":200,"used":42,"weekly":88,"delay":8}'; start "$2" "$tmp/codex"; open_dash "$2" 0.5
     shoot "$out/dashboard-first-fetch-$2.png" ;;

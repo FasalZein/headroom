@@ -5,6 +5,7 @@ pub mod clock;
 pub mod codex_signed_in;
 pub mod devin;
 pub mod hairline;
+pub mod history;
 pub mod hub;
 pub mod keychain;
 pub mod limits;
