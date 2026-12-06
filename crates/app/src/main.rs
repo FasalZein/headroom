@@ -78,6 +78,8 @@ struct Popup {
     broken_since: Vec<(String, UnixTime)>,
     /// Each Account's next Renewal Date (state store).
     renewals: Vec<(String, headroom_core::CivilDate)>,
+    /// Each Account's Renewal Date schedule (state store), for the calendar's repeats.
+    schedules: Vec<(String, headroom_core::RenewalSchedule)>,
     /// Usage history samples of the last 8 days (state store), for the Dashboard charts.
     history: Vec<headroom_core::store::HistorySample>,
     /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
@@ -142,6 +144,7 @@ fn init() -> Popup {
         focus: None,
         broken_since: Vec::new(),
         renewals: Vec::new(),
+        schedules: Vec::new(),
         history: Vec::new(),
         dash_selected: None,
         fonts_added: false,
@@ -252,6 +255,7 @@ fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         model: &model,
         shown: shown.as_ref(),
         renewals: &s.renewals,
+        schedules: &s.schedules,
         now: now(),
         today: view::today(),
         h24: headroom::clock::uses_24h(),
@@ -709,6 +713,7 @@ fn publish(built: Built) {
     }
     let mut hidden = Vec::new();
     let mut renewals = Vec::new();
+    let mut schedules = Vec::new();
     let mut history = Vec::new();
     if let Some(store) = lock(&c.store).as_ref() {
         hidden = hidden_ids(store);
@@ -723,6 +728,17 @@ fn publish(built: Built) {
         hidden = hidden_ids(store);
         notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
         renewals = view::next_renewals(store, view::today());
+        schedules = store
+            .renewals()
+            .map(|rs| {
+                rs.into_iter()
+                    .map(|r| (r.account_id.as_str().to_owned(), r.schedule))
+                    .collect()
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("headroom: {e}");
+                Vec::new()
+            });
         // The charts look back 7 local days at most.
         let since = snapshot.taken_at.0 - 8 * 86_400;
         history = match store.history() {
@@ -759,6 +775,7 @@ fn publish(built: Built) {
         s.retry_at = retry_at;
         s.broken_since = broken_since;
         s.renewals = renewals;
+        s.schedules = schedules;
         s.history = history;
     });
     settings::refresh(None);

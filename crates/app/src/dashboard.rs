@@ -50,6 +50,8 @@ pub struct Input<'a> {
     /// The shown Snapshot (hidden Accounts left out), the one the model was built from.
     pub shown: Option<&'a Snapshot>,
     pub renewals: &'a [(String, CivilDate)],
+    /// Each Account's Renewal Date schedule, for the calendar's monthly and yearly repeats.
+    pub schedules: &'a [(String, headroom_core::RenewalSchedule)],
     pub now: UnixTime,
     pub today: CivilDate,
     pub h24: bool,
@@ -695,9 +697,9 @@ fn local_day(t: UnixTime) -> Option<CivilDate> {
     CivilDate::new(d.year(), d.month() as u8, d.day() as u8).ok()
 }
 
-/// Refill and renewal marks of the shown Accounts: each current Window Reset in its window's
-/// state, and each next Renewal Date.
-pub fn calendar_marks(input: &Input) -> Vec<(CivilDate, Mark)> {
+/// Refill and renewal marks of the shown Accounts between `from` and `to`: each current Window
+/// Reset in its window's state (local day), and every occurrence of each Renewal Date schedule.
+pub fn calendar_marks(input: &Input, from: CivilDate, to: CivilDate) -> Vec<(CivilDate, Mark)> {
     let Some(s) = input.shown else { return Vec::new() };
     let mut out = Vec::new();
     for a in &s.accounts {
@@ -709,8 +711,14 @@ pub fn calendar_marks(input: &Input) -> Vec<(CivilDate, Mark)> {
             }
         }
     }
-    for (_, d) in metrics::next_renewals(s, input.renewals) {
-        out.push((d, Mark::Renewal));
+    for (id, sched) in input.schedules {
+        if s.accounts.iter().any(|a| a.id == *id) {
+            out.extend(
+                calendar::occurrences(*sched, from, to)
+                    .into_iter()
+                    .map(|d| (d, Mark::Renewal)),
+            );
+        }
     }
     out
 }
@@ -730,7 +738,11 @@ fn mark_el(m: Mark, ink: &Ink) -> El {
 fn calendar_el(input: &Input, ink: &Ink) -> El {
     let (y, m) = calendar::month_of(input.today);
     let grid = calendar::month_grid(y, m);
-    let placed = calendar::place(&grid, &calendar_marks(input));
+    let marks = match (grid.first(), grid.last()) {
+        (Some(f), Some(l)) => calendar_marks(input, f.date, l.date),
+        _ => Vec::new(),
+    };
+    let placed = calendar::place(&grid, &marks);
     let title = NaiveDate::from_ymd_opt(y, u32::from(m), 1).map_or_else(String::new, |d| d.format("%B %Y").to_string());
     let mut c = col()
         .key("dash-calendar")

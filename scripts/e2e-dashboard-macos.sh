@@ -135,7 +135,8 @@ state() { # <name> <mode>
     db="$ROOT/data/io.github.fasalzein.headroom/state.sqlite3"
     for _ in $(seq 30); do [ -s "$db" ] && break; sleep 0.5; done
     stop
-    sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v+13d +%F)', 'monthly')"
+    # Entered two months back, monthly: the calendar shows this month's repeat (13 days ahead).
+    sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v-2m -v+13d +%F)', 'monthly')"
     start "$2" "$tmp/codex"; unset ROOT
     open_dash "$2"
     echo "e2e: windows after opening the Dashboard: $(windows)"
