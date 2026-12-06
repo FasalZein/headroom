@@ -6,10 +6,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::NaiveDate;
-use headroom_core::notify::{Alert, AlertKind, Notifier, Rules, unsent};
+use std::cell::{Cell, RefCell};
+
+use headroom_core::notify::{
+    Alert, AlertKind, Ledger, LedgerKey, Notifier, Rules, SAME_CYCLE_SECS, notify_each, renewal_targets,
+};
 use headroom_core::{
-    AccountId, AccountSnapshot, AccountSource, AccountStatus, CivilDate, Percent, ProviderError, ProviderId,
-    Recurrence, RenewalDate, RenewalSchedule, Snapshot, Store, UnixTime, UsageReport, UsageWindow,
+    AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, CivilDate, Percent, ProviderError,
+    ProviderId, Recurrence, RenewalDate, RenewalSchedule, Snapshot, Store, StoreError, UnixTime, UsageReport,
+    UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -38,6 +43,13 @@ impl Drop for TempDb {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Marks and posts through the ledger; returns what was posted.
+fn unsent(store: &Store, alerts: Vec<Alert>, at: UnixTime) -> Result<Vec<Alert>, StoreError> {
+    let mut posted = Vec::new();
+    notify_each(store, alerts, at, &mut |a| posted.push(a.clone()))?;
+    Ok(posted)
 }
 
 fn pct(v: f64) -> Percent {
@@ -185,7 +197,7 @@ fn thresholds_once_per_cycle_and_replay_posts_nothing(tc: TestCase) {
     let (reads, _) = draw_cycles(&tc, 0, false);
     let db = TempDb::new();
     let store = db.open();
-    let mut n = Notifier::new(None);
+    let mut n = Notifier::default();
     let got = posted_thresholds(&mut n, &store, &reads);
     let set: BTreeSet<_> = got.iter().copied().collect();
     assert_eq!(set.len(), got.len(), "a threshold posted twice in one cycle: {got:?}");
@@ -196,9 +208,9 @@ fn thresholds_once_per_cycle_and_replay_posts_nothing(tc: TestCase) {
     let store = db.open();
     let last = reads.last().map(|(at, r, _)| snapshot(*at, r));
     let mut n = if tc.draw(gs::booleans()) {
-        Notifier::new(last.as_ref())
+        Notifier::new(last.as_ref(), &[])
     } else {
-        Notifier::new(None)
+        Notifier::default()
     };
     let plain: Vec<(i64, Read)> = reads.iter().map(|(a, r, _)| (*a, r.clone())).collect();
     let again = run(&mut n, &store, &plain);
@@ -212,7 +224,7 @@ fn thresholds_once_per_cycle_with_jittered_reset_times(tc: TestCase) {
     let (reads, _) = draw_cycles(&tc, 30, true);
     let db = TempDb::new();
     let store = db.open();
-    let got = posted_thresholds(&mut Notifier::new(None), &store, &reads);
+    let got = posted_thresholds(&mut Notifier::default(), &store, &reads);
     let set: BTreeSet<_> = got.iter().copied().collect();
     assert_eq!(set.len(), got.len(), "a threshold posted twice in one cycle: {got:?}");
     assert_eq!(set, expected_thresholds(&reads));
@@ -223,20 +235,19 @@ fn thresholds_once_per_cycle_with_jittered_reset_times(tc: TestCase) {
 #[hegel::test(test_cases = 300)]
 fn window_reset_once_per_cycle(tc: TestCase) {
     let (reads, _) = draw_cycles(&tc, 0, false);
-    // Oracle: consecutive readings in different cycles where the later one is lower.
+    // Oracle: the first reading after the previous reading's Window Reset time, whatever its percent.
     let mut expected = BTreeSet::new();
     for pair in reads.windows(2) {
-        let ((_, Read::Window { percent: p, .. }, c0), (_, Read::Window { percent: q, .. }, c1)) = (&pair[0], &pair[1])
-        else {
+        let ((_, Read::Window { .. }, c0), (_, Read::Window { .. }, c1)) = (&pair[0], &pair[1]) else {
             unreachable!("only window reads drawn")
         };
-        if c1 > c0 && q < p {
+        if c1 > c0 {
             expected.insert(*c0);
         }
     }
     let db = TempDb::new();
     let store = db.open();
-    let mut n = Notifier::new(None);
+    let mut n = Notifier::default();
     let mut got = Vec::new();
     let mut prev_cycle = None;
     for (at, read, cycle) in &reads {
@@ -252,7 +263,7 @@ fn window_reset_once_per_cycle(tc: TestCase) {
     assert_eq!(set.len(), got.len(), "a Window Reset posted twice: {got:?}");
     assert_eq!(set, expected);
     let plain: Vec<(i64, Read)> = reads.iter().map(|(a, r, _)| (*a, r.clone())).collect();
-    assert!(run(&mut Notifier::new(None), &store, &plain).is_empty());
+    assert!(run(&mut Notifier::default(), &store, &plain).is_empty());
 }
 
 // Requirement (spec): an Account's login becoming broken notifies once per transition from working
@@ -290,15 +301,15 @@ fn login_broken_once_per_transition(tc: TestCase) {
     }
     let db = TempDb::new();
     let store = db.open();
-    let posted = run(&mut Notifier::new(None), &store, &reads);
+    let posted = run(&mut Notifier::default(), &store, &reads);
     let broken = posted.iter().filter(|a| a.kind == AlertKind::LoginBroken).count();
     assert_eq!(broken, expected);
     // Replay from the same start (ledger kept), and a restart from the stored last Snapshot that
     // reads the same answer again.
-    assert!(run(&mut Notifier::new(None), &store, &reads).is_empty());
+    assert!(run(&mut Notifier::default(), &store, &reads).is_empty());
     let last = &reads[reads.len() - 1..];
     let stored = snapshot(last[0].0, &last[0].1);
-    assert!(run(&mut Notifier::new(Some(&stored)), &store, last).is_empty());
+    assert!(run(&mut Notifier::new(Some(&stored), &[]), &store, last).is_empty());
 }
 
 fn naive(d: CivilDate) -> NaiveDate {
@@ -325,6 +336,7 @@ fn renewal_soon_and_on_the_day_once_per_cycle(tc: TestCase) {
     ]));
     let days = tc.draw(gs::integers::<u64>().min_value(1).max_value(120));
     let checks = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    let hidden = tc.draw(gs::booleans());
     let renewal = RenewalDate {
         account_id: AccountId::new(ACCOUNT),
         schedule: RenewalSchedule {
@@ -332,9 +344,17 @@ fn renewal_soon_and_on_the_day_once_per_cycle(tc: TestCase) {
             recurrence,
         },
     };
+    let account = AccountRecord {
+        id: AccountId::new(ACCOUNT),
+        provider: ProviderId::Codex,
+        source: AccountSource::Detected,
+        label: "Work plan".into(),
+        hidden,
+    };
+    let targets = renewal_targets(std::slice::from_ref(&renewal), std::slice::from_ref(&account));
     let db = TempDb::new();
     let store = db.open();
-    let mut n = Notifier::new(None);
+    let mut n = Notifier::default();
     let empty = Snapshot {
         taken_at: UnixTime(0),
         accounts: Vec::new(),
@@ -344,8 +364,10 @@ fn renewal_soon_and_on_the_day_once_per_cycle(tc: TestCase) {
     for d in 0..days {
         let today = start + chrono::Days::new(d);
         for _ in 0..checks {
-            let alerts = n.observe(&empty, std::slice::from_ref(&renewal), &rules(lead), civil(today));
+            let alerts = n.observe(&empty, &targets, &rules(lead), civil(today));
             for a in unsent(&store, alerts, UnixTime(0)).expect("ledger") {
+                // Requirement: the reminder names the Account's label and Provider, not its id.
+                assert_eq!((a.label.as_str(), a.provider), ("Work plan", ProviderId::Codex));
                 match a.kind {
                     AlertKind::RenewalSoon { date, days } => {
                         assert_eq!((naive(date) - today).num_days(), days);
@@ -392,6 +414,281 @@ fn renewal_soon_and_on_the_day_once_per_cycle(tc: TestCase) {
         .copied()
         .filter(|d| lead > 0 && *d > start && *d - chrono::Days::new(u64::from(lead)) <= end)
         .collect();
+    // Requirement (owner decision): a hidden Account gets no notification of any kind.
+    let (want_day, want_soon) = if hidden {
+        (Vec::new(), Vec::new())
+    } else {
+        (want_day, want_soon)
+    };
     assert_eq!(on_day.iter().map(|d| naive(*d)).collect::<Vec<_>>(), want_day);
     assert_eq!(soon.iter().map(|d| naive(*d)).collect::<Vec<_>>(), want_soon);
+}
+
+// ---- Restart after a failed last read (review of #20, P1) ----
+
+/// What the app does with one read: store it (Snapshot + history), then evaluate and post.
+fn app_read(n: &mut Notifier, store: &Store, s: &Snapshot) -> Vec<Alert> {
+    store.record_read(s).expect("record read");
+    let alerts = n.observe(s, &[], &rules(3), today());
+    unsent(store, alerts, s.taken_at).expect("ledger")
+}
+
+/// The app's launch: the Notifier rebuilt from what the state store holds.
+fn restart(store: &Store) -> Notifier {
+    Notifier::from_store(store).expect("notifier from store")
+}
+
+fn one_window(at: i64, percent: f64, resets_at: Option<i64>, duration: Option<u64>) -> Snapshot {
+    let mut s = snapshot(at, &Read::Window { percent, resets_at: 0 });
+    if let AccountStatus::Ok(r) = &mut s.accounts[0].status {
+        r.windows[0].resets_at = resets_at.map(UnixTime);
+        r.windows[0].duration_secs = duration;
+    }
+    s
+}
+
+fn draw_failure(tc: &TestCase) -> Snapshot {
+    let status = match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => ProviderError::Network {
+            provider: ProviderId::Codex,
+            url: "https://example.invalid/usage".into(),
+            reason: "offline".into(),
+        },
+        1 => ProviderError::BackingOff {
+            provider: ProviderId::Codex,
+            retry_after_secs: Some(600),
+        },
+        _ => ProviderError::UnexpectedResponse {
+            provider: ProviderId::Codex,
+            url: "https://example.invalid/usage".into(),
+            reason: "changed shape".into(),
+        },
+    };
+    let mut s = snapshot(0, &Read::LoginBroken);
+    s.accounts[0].status = AccountStatus::Failed(status);
+    s
+}
+
+// Requirement (user story 57): a threshold already notified is not notified again after a restart,
+// also when the last stored read failed and the window reports no Window Reset time (Amp Free).
+#[hegel::test(test_cases = 200)]
+fn restart_after_failed_read_does_not_repeat_a_threshold(tc: TestCase) {
+    let day: u64 = 86_400;
+    let bucket = tc.draw(gs::integers::<i64>().min_value(1).max_value(1 << 20));
+    let t1 = bucket * day as i64 + tc.draw(gs::integers::<i64>().min_value(0).max_value(3_600));
+    let reset = if tc.draw(gs::booleans()) {
+        Some(t1 + 7_200)
+    } else {
+        None
+    };
+    let percent = tc.draw(gs::floats::<f64>().min_value(80.0).max_value(100.0));
+    let db = TempDb::new();
+    let store = db.open();
+    let mut n = Notifier::default();
+    let first = app_read(&mut n, &store, &one_window(t1, percent, reset, Some(day)));
+    assert!(!first.is_empty(), "the first reading over 80% notifies");
+    let mut failed = draw_failure(&tc);
+    failed.taken_at = UnixTime(t1 + 60);
+    app_read(&mut n, &store, &failed);
+    let mut n = restart(&store);
+    let again = app_read(&mut n, &store, &one_window(t1 + 120, percent, reset, Some(day)));
+    assert!(again.is_empty(), "posted again after restart: {again:?}");
+}
+
+// Requirement (spec, Window Reset): a Window Reset that falls across a restart whose last stored
+// read failed still notifies once.
+#[hegel::test(test_cases = 200)]
+fn restart_after_failed_read_keeps_the_window_reset(tc: TestCase) {
+    let t1 = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let reset = t1 + tc.draw(gs::integers::<i64>().min_value(120).max_value(18_000));
+    let before = tc.draw(gs::floats::<f64>().min_value(1.0).max_value(100.0));
+    let db = TempDb::new();
+    let store = db.open();
+    let mut n = Notifier::default();
+    app_read(&mut n, &store, &one_window(t1, before, Some(reset), Some(18_000)));
+    let mut failed = draw_failure(&tc);
+    failed.taken_at = UnixTime(t1 + 60);
+    app_read(&mut n, &store, &failed);
+    let mut n = restart(&store);
+    let after = app_read(
+        &mut n,
+        &store,
+        &one_window(reset + 5, 0.0, Some(reset + 18_000), Some(18_000)),
+    );
+    let resets = after
+        .iter()
+        .filter(|a| matches!(a.kind, AlertKind::WindowReset { .. }))
+        .count();
+    assert_eq!(resets, 1, "posted {after:?}");
+}
+
+// Requirement (spec, login broken): a working-to-broken change across a restart whose last stored
+// read failed still notifies once, and a second restart does not repeat it.
+#[hegel::test(test_cases = 200)]
+fn restart_after_failed_read_keeps_the_login_broken_notice(tc: TestCase) {
+    let t1 = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let db = TempDb::new();
+    let store = db.open();
+    let mut n = Notifier::default();
+    app_read(&mut n, &store, &one_window(t1, 10.0, Some(t1 + 18_000), Some(18_000)));
+    let mut failed = draw_failure(&tc);
+    failed.taken_at = UnixTime(t1 + 60);
+    app_read(&mut n, &store, &failed);
+    let mut n = restart(&store);
+    let broken = app_read(&mut n, &store, &snapshot(t1 + 120, &Read::LoginBroken));
+    assert_eq!(
+        broken.iter().filter(|a| a.kind == AlertKind::LoginBroken).count(),
+        1,
+        "posted {broken:?}"
+    );
+    let mut n = restart(&store);
+    let again = app_read(&mut n, &store, &snapshot(t1 + 180, &Read::LoginBroken));
+    assert!(again.is_empty(), "posted again after restart: {again:?}");
+}
+
+// ---- Review of #20, P2 ----
+
+// Requirement (user story 57): a Window Reset time that drifts by up to SAME_CYCLE_SECS is the same
+// cycle also when nothing is remembered (a new Notifier: an Account first seen, or no history), so
+// no rounding edge between two readings can post a threshold twice.
+#[hegel::test(test_cases = 300)]
+fn drifting_reset_time_never_reposts_through_the_ledger_alone(tc: TestCase) {
+    let reset = tc.draw(gs::integers::<i64>().min_value(10_000).max_value(1 << 40));
+    let drift = tc.draw(
+        gs::integers::<i64>()
+            .min_value(-SAME_CYCLE_SECS)
+            .max_value(SAME_CYCLE_SECS),
+    );
+    let percent = tc.draw(gs::floats::<f64>().min_value(80.0).max_value(100.0));
+    let db = TempDb::new();
+    let store = db.open();
+    let at = reset - 5_000;
+    let first = unsent(
+        &store,
+        Notifier::default().observe(
+            &one_window(at, percent, Some(reset), Some(18_000)),
+            &[],
+            &rules(3),
+            today(),
+        ),
+        UnixTime(at),
+    )
+    .expect("ledger");
+    assert!(!first.is_empty());
+    let again = unsent(
+        &store,
+        Notifier::default().observe(
+            &one_window(at + 60, percent, Some(reset + drift), Some(18_000)),
+            &[],
+            &rules(3),
+            today(),
+        ),
+        UnixTime(at + 60),
+    )
+    .expect("ledger");
+    assert!(again.is_empty(), "drift {drift} posted {again:?}");
+}
+
+// Requirement (spec, Window Reset): the reset time passing is the event; the first reading after it
+// notifies once also when usage is already higher than before the reset.
+#[hegel::test(test_cases = 200)]
+fn window_reset_notifies_whatever_the_new_percent(tc: TestCase) {
+    let t1 = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+    let reset = t1 + tc.draw(gs::integers::<i64>().min_value(60).max_value(18_000));
+    let before = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+    let after = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+    let db = TempDb::new();
+    let store = db.open();
+    let mut n = Notifier::default();
+    app_read(&mut n, &store, &one_window(t1, before, Some(reset), Some(18_000)));
+    let mut resets = 0;
+    for k in 0..3 {
+        let s = one_window(reset + 1 + k * 60, after, Some(reset + 18_000), Some(18_000));
+        resets += app_read(&mut n, &store, &s)
+            .iter()
+            .filter(|a| matches!(a.kind, AlertKind::WindowReset { .. }))
+            .count();
+    }
+    assert_eq!(resets, 1);
+}
+
+/// A ledger over a real store whose `fail_at`-th mark fails (a busy or broken database).
+struct FlakyLedger {
+    store: Store,
+    fail_at: usize,
+    calls: Cell<usize>,
+    marked: RefCell<Vec<String>>,
+}
+
+impl Ledger for FlakyLedger {
+    fn mark(&self, key: &LedgerKey, at: UnixTime) -> Result<bool, StoreError> {
+        let n = self.calls.get();
+        self.calls.set(n + 1);
+        if n == self.fail_at {
+            return Err(StoreError::Sqlite {
+                op: "mark notified",
+                // SQLITE_BUSY
+                source: rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None),
+            });
+        }
+        let fresh = self.store.mark(key, at)?;
+        if fresh {
+            self.marked.borrow_mut().push(key.text());
+        }
+        Ok(fresh)
+    }
+}
+
+// Requirement (user story 57 with mark-before-post): a ledger error never leaves an event marked
+// but not posted, except the one being marked when it failed.
+#[hegel::test(test_cases = 200)]
+fn a_ledger_error_posts_everything_marked_before_it(tc: TestCase) {
+    let n_accounts = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+    let at = 1_000_000;
+    let accounts = (0..n_accounts)
+        .map(|i| {
+            let mut s = one_window(at, 99.0, Some(at + 3_600), Some(18_000));
+            s.accounts[0].id = format!("codex:acct{i}");
+            s.accounts.remove(0)
+        })
+        .collect();
+    let snap = Snapshot {
+        taken_at: UnixTime(at),
+        accounts,
+    };
+    let alerts = Notifier::default().observe(&snap, &[], &rules(3), today());
+    let db = TempDb::new();
+    let ledger = FlakyLedger {
+        store: db.open(),
+        fail_at: tc.draw(gs::integers::<usize>().max_value(alerts.len())),
+        calls: Cell::new(0),
+        marked: RefCell::new(Vec::new()),
+    };
+    let mut posted = Vec::new();
+    let result = notify_each(&ledger, alerts.clone(), UnixTime(at), &mut |a| {
+        posted.push(a.key.text())
+    });
+    assert_eq!(result.is_err(), ledger.fail_at < alerts.len());
+    assert_eq!(posted, *ledger.marked.borrow());
+}
+
+// Requirement: two different (Account, Usage Window) pairs never share a ledger key, also when
+// their ids contain the key separator.
+#[hegel::test(test_cases = 300)]
+fn ledger_keys_never_collide_across_ids(tc: TestCase) {
+    let id = || gs::text().alphabet("a|%7C").max_size(4);
+    let (a1, w1, a2, w2) = (tc.draw(id()), tc.draw(id()), tc.draw(id()), tc.draw(id()));
+    let key = |a: &str, w: &str| {
+        let mut s = one_window(500, 99.0, None, None);
+        s.accounts[0].id = a.to_owned();
+        if let AccountStatus::Ok(r) = &mut s.accounts[0].status {
+            r.windows[0].id = w.to_owned();
+        }
+        let alerts = Notifier::default().observe(&s, &[], &rules(3), today());
+        alerts.iter().map(|x| x.key.text()).collect::<Vec<_>>()
+    };
+    if (a1.as_str(), w1.as_str()) != (a2.as_str(), w2.as_str()) {
+        let (k1, k2) = (key(&a1, &w1), key(&a2, &w2));
+        assert!(k1.iter().all(|k| !k2.contains(k)), "{k1:?} vs {k2:?}");
+    }
 }

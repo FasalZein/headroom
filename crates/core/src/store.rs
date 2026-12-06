@@ -711,6 +711,42 @@ impl Store {
 
     // Notification ledger
 
+    /// Records the event `<prefix><time>` as notified, unless an entry with that prefix and a time
+    /// at most `tolerance` seconds from `time` exists: then false (send nothing). One write
+    /// transaction, so two processes never both record it.
+    pub fn mark_notified_near(
+        &self,
+        prefix: &str,
+        time: UnixTime,
+        tolerance: i64,
+        at: UnixTime,
+    ) -> Result<bool, StoreError> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql("begin mark notified"))?;
+        let near = {
+            let mut stmt = tx
+                .prepare("SELECT substr(event_key, length(?1) + 1) FROM notification_ledger WHERE substr(event_key, 1, length(?1)) = ?1")
+                .map_err(sql("read notification ledger"))?;
+            let rest = stmt
+                .query_map([prefix], |r| r.get::<_, String>(0))
+                .map_err(sql("read notification ledger"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql("read notification ledger"))?;
+            rest.iter()
+                .filter_map(|s| s.parse::<i64>().ok())
+                .any(|t| (t - time.0).abs() <= tolerance)
+        };
+        if !near {
+            tx.execute(
+                "INSERT OR IGNORE INTO notification_ledger (event_key, notified_at) VALUES (?1, ?2)",
+                params![format!("{prefix}{}", time.0), at.0],
+            )
+            .map_err(sql("mark notified"))?;
+        }
+        tx.commit().map_err(sql("commit mark notified"))?;
+        Ok(!near)
+    }
+
     /// Records that the event was notified. False when it already was (send nothing).
     pub fn mark_notified(&self, event_key: &str, at: UnixTime) -> Result<bool, StoreError> {
         let n = self

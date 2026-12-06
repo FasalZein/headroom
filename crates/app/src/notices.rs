@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use chrono::{Datelike, Local};
 use headroom::keychain::BUNDLE_ID;
-use headroom_core::notify::{Alert, Notifier, Rules, unsent};
+use headroom_core::notify::{Alert, Notifier, Rules, notify_each, renewal_targets};
 use headroom_core::{CivilDate, Snapshot, Store, UnixTime};
 
 /// The user-info key a notification carries its Account id under.
@@ -32,16 +32,27 @@ pub fn install(open_account: impl Fn(String) + Send + Sync + 'static) {
     }
 }
 
+/// The notification rules' memory at launch: the last readings from the state store's history.
+pub fn notifier_at_launch(store: Option<&Store>) -> Notifier {
+    let Some(store) = store else {
+        return Notifier::default();
+    };
+    Notifier::from_store(store).unwrap_or_else(|e| {
+        eprintln!("headroom: notifications start without the last readings: {e}");
+        Notifier::default()
+    })
+}
+
 /// Evaluates the rules for the Snapshot just published (`shown`: without hidden Accounts) and
-/// posts each event the ledger did not hold yet.
+/// posts each event the ledger did not hold yet. Hidden Accounts get no notification of any kind.
 pub fn after_read(notifier: &Mutex<Notifier>, store: &Store, shown: &Snapshot) {
     let settings = match store.settings() {
         Ok(s) => s,
         Err(e) => return eprintln!("headroom: notifications skipped: {e}"),
     };
-    let renewals = match store.renewals() {
-        Ok(r) => r,
-        Err(e) => return eprintln!("headroom: notifications skipped: {e}"),
+    let renewals = match (store.renewals(), store.accounts()) {
+        (Ok(r), Ok(accounts)) => renewal_targets(&r, &accounts),
+        (Err(e), _) | (_, Err(e)) => return eprintln!("headroom: notifications skipped: {e}"),
     };
     let Some(today) = local_today() else {
         return eprintln!("headroom: notifications skipped: the local date is out of range");
@@ -52,23 +63,22 @@ pub fn after_read(notifier: &Mutex<Notifier>, store: &Store, shown: &Snapshot) {
         &Rules::from_settings(&settings),
         today,
     );
-    match unsent(store, alerts, now()) {
-        Ok(fresh) => fresh.iter().for_each(post),
-        Err(e) => eprintln!("headroom: notifications skipped: {e}"),
+    if let Err(e) = notify_each(store, alerts, now(), &mut post) {
+        eprintln!("headroom: notifications stopped: {e}");
     }
 }
 
 fn post(a: &Alert) {
     // Windows toast tags are at most 64 characters: the id is a hash of the ledger key.
     let mut h = DefaultHasher::new();
-    a.key.hash(&mut h);
+    a.key.text().hash(&mut h);
     let n = rune_notify::Notification::new(format!("headroom-{:016x}", h.finish()), a.title())
         .body(a.body())
         .info(ACCOUNT, a.account_id.clone());
     let posted = rune_notify::post(&n);
     eprintln!(
         "headroom: notification {} ({}): {} / {}",
-        a.key,
+        a.key.text(),
         if posted {
             "posted"
         } else {

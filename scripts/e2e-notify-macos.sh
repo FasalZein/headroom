@@ -97,7 +97,10 @@ wait_read "$n"
 sleep 1
 shot step5-restart
 echo "== Window Reset after $reset_at, Renewal Dates 3 days ahead and today"
-sqlite3 "$db" "INSERT INTO renewal_dates (account_id, date, recurrence) VALUES
+# Renewal reminders go only to stored, shown Accounts: the second one needs its Account row.
+sqlite3 "$db" "INSERT INTO accounts (id, provider, source, label, hidden) VALUES
+  ('claude:e2e-renewal', 'claude', 'signed_in', 'e2e renewal', 0);
+  INSERT INTO renewal_dates (account_id, date, recurrence) VALUES
   ('codex:acct-e2e', '$(date -v+3d +%Y-%m-%d)', 'monthly'), ('claude:e2e-renewal', '$(date +%Y-%m-%d)', 'yearly');"
 while [[ $(date +%s) -le $reset_at ]]; do sleep 1; done
 control "{\"status\": 200, \"used\": 3, \"reset_at\": $((reset_at + 18000))}"

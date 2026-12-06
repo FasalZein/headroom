@@ -114,13 +114,21 @@ ubuntu-latest for every push and pull request.
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings at launch (`tray_mode`, `pinned`); changing them needs a restart until the
   Settings window lands. With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
-- Notifications: core `notify` (`Notifier::observe` → `Alert`s with ledger keys; `unsent` marks them in the store's
-  notification ledger, mark before post), app `notices.rs` (rune-notify post after every published read; a click opens
-  the popup with that Account first). Ledger keys are stored, never rename: `threshold|<account>|<window>|<pct>|<cycle>`,
-  `reset|<account>|<window>|<cycle>`, `renewal-soon|<account>|<date>`, `renewal-day|<account>|<date>`,
-  `login|<account>|<read time>`; `<cycle>` is the Window Reset time rounded to 600 s (`at<read time>` without one).
-  Readings whose resets are ≤ 600 s apart are one cycle (Providers that send "now + seconds left" jitter). Hidden
-  Accounts do not notify. macOS e2e: `scripts/e2e-notify-macos.sh <out-dir>` (debug test-endpoints binary wrapped in
+- Notifications: core `notify` (one fn per rule; `Notifier::observe` → `Alert`s with a `LedgerKey`; `notify_each`
+  marks each in the store's notification ledger and posts it before marking the next), app `notices.rs` (rune-notify
+  post after every published read; a click opens the popup with that Account first). At launch the Notifier is rebuilt
+  from the latest usage_history sample per window (`Notifier::from_store`), not only the last Snapshot, so a restart
+  after a failed read neither repeats nor loses an event. Ledger keys are stored, never rename (ids escaped `%`→`%25`,
+  `|`→`%7C`): `threshold|<account>|<window>|<pct>|<reset unix time>` and `reset|<account>|<window>|<reset unix time>`
+  (Near keys: an entry with the same prefix and a time ≤ 600 s away is the same event, `Store::mark_notified_near`;
+  rows written by f1f4587 hold the reset rounded to 600 s and still match), `threshold|…|<pct>|d<length>:<n>` (no
+  reset time but a length: cycle n = read time / length), `threshold|…|<pct>|at<read time>` (neither),
+  `renewal-soon|<account>|<date>`, `renewal-day|<account>|<date>`, `login|<account>|<last working read time>`
+  (f1f4587 used the broken read's time). Window Reset fires on the first reading at or after the previous reading's
+  reset time, whatever the percent; windows without a reset time get no Window Reset notice. Hidden Accounts get no
+  notification of any kind (owner decision 2026-12-06), Renewal Dates only for stored Accounts, titled with their label.
+  Marking happens even when `post` returns false: a dev binary (not bundled) run on the real app data directory uses
+  up real events, so always set RUNE_DIRS_ROOT. macOS e2e: `scripts/e2e-notify-macos.sh <out-dir>` (debug test-endpoints binary wrapped in
   a minimal ad-hoc-signed .app). On 2026-12-06 macOS reported permission `Denied` for io.github.fasalzein.headroom:
   posts reach UNUserNotificationCenter but no banner shows until the owner allows it in System Settings.
   Windows/Linux evidence: `gh workflow run notify-evidence.yml` (crates/app/examples/notify_probe.rs; Linux under

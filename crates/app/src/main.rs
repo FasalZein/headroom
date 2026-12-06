@@ -902,7 +902,7 @@ fn main() {
         settings.tray_mode
     );
     let engine = Engine::new(last.as_ref());
-    let notifier = headroom_core::notify::Notifier::new(last.as_ref());
+    let notifier = notices::notifier_at_launch(store.as_ref());
     AT_LAUNCH
         .set((last, hidden, interval))
         .unwrap_or_else(|_| unreachable!("AT_LAUNCH is set once, in main"));

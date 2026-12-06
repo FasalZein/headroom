@@ -77,6 +77,23 @@ impl CivilDate {
         Self::new(y, m, d).map_err(|_| bad())
     }
 
+    /// Days from `self` to `other` (negative when `other` is earlier).
+    pub fn days_until(self, other: CivilDate) -> i64 {
+        other.day_number() - self.day_number()
+    }
+
+    /// Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    fn day_number(self) -> i64 {
+        let (m, day) = (self.month as i64, self.day as i64);
+        let y = self.year as i64 - i64::from(m <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = (m + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+
     /// Months counted from year 0, month 1.
     fn month_index(self) -> i64 {
         self.year as i64 * 12 + (self.month as i64 - 1)
