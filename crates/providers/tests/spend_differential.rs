@@ -112,7 +112,7 @@ fn spend_answers_and_settled_match_herdr() {
             SpendEvent::Answer(answer.clone()),
         );
         assert_eq!(
-            effect == Effect::Clear,
+            effect == Effect::Clear(p.key.clone()),
             settled,
             "clear decision for {case} -> {answer:?}"
         );

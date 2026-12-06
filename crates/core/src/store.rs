@@ -722,10 +722,14 @@ impl Store {
         }
     }
 
-    /// Deletes the Account's pending spend (a final Provider answer).
-    pub fn clear_pending_spend(&self, account: &AccountId) -> Result<(), StoreError> {
+    /// Deletes the Account's pending spend (a final Provider answer) when it is still the spend
+    /// under `key`: a late clear never deletes a newer spend's key.
+    pub fn clear_pending_spend(&self, account: &AccountId, key: &crate::spend::SpendKey) -> Result<(), StoreError> {
         self.conn
-            .execute("DELETE FROM pending_spend WHERE account_id = ?1", [account.as_str()])
+            .execute(
+                "DELETE FROM pending_spend WHERE account_id = ?1 AND spend_key = ?2",
+                [account.as_str(), key.as_str()],
+            )
             .map_err(sql("clear pending spend"))?;
         Ok(())
     }

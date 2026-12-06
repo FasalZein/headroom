@@ -56,7 +56,8 @@ pub struct Hooks {
     pub stored: fn(&str) -> Result<Option<Pending>, String>,
     /// Writes the pending spend to the state store; an error means nothing is sent.
     pub store_pending: fn(&str, &Pending) -> Result<(), String>,
-    pub clear_pending: fn(&str) -> Result<(), String>,
+    /// Deletes the Account's pending spend if it is still the one under this key.
+    pub clear_pending: fn(&str, &SpendKey) -> Result<(), String>,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -133,8 +134,9 @@ fn restore_stored(id: &str) {
 /// Expanding "N reset credits ▸": lists the Account's Reset Credits one by one (reads only).
 pub fn use_credit(id: &str) {
     restore_stored(id);
-    let effect = apply(id, SpendEvent::UseCredit);
     let n = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    // The open counter is never reused, so it also names this listing read.
+    let effect = apply(id, SpendEvent::UseCredit { request: n });
     if let Some(e) = lock().iter_mut().find(|e| e.id == id) {
         e.opened = n;
     }
@@ -176,7 +178,13 @@ pub fn escape(shown: &[String]) -> bool {
 /// spend that may have gone through.
 fn escape_target<'a>(all: &'a [Entry], shown: &[String]) -> Option<&'a str> {
     all.iter()
-        .filter(|e| shown.contains(&e.id) && !matches!(e.state, Spend::Spending { .. } | Spend::Held { .. }))
+        .filter(|e| {
+            shown.contains(&e.id)
+                && !matches!(
+                    e.state,
+                    Spend::Spending { .. } | Spend::Settling { .. } | Spend::Held { .. }
+                )
+        })
         .max_by_key(|e| e.opened)
         .map(|e| e.id.as_str())
 }
@@ -224,14 +232,16 @@ fn run(id: &str, effect: Effect) {
                     (h.read_again)();
                     break;
                 }
-                Effect::Clear => {
-                    if let Err(e) = (h.clear_pending)(&id) {
+                Effect::Clear(key) => {
+                    if let Err(e) = (h.clear_pending)(&id, key) {
                         eprintln!("headroom: clearing the pending spend of {id}: {e}");
                     }
-                    (h.read_again)();
-                    break;
+                    SpendEvent::Cleared
                 }
-                Effect::List => SpendEvent::Listed(list(&id)),
+                Effect::List { request } => SpendEvent::Listed {
+                    request: *request,
+                    result: list(&id),
+                },
                 Effect::Send(p) => SpendEvent::Answer(match (h.store_pending)(&id, p) {
                     // Nothing was sent: Failed, and Try again stores and sends the same spend.
                     Err(e) => Answer::Unsettled(format!("not sent, the spend could not be stored ({e})")),
@@ -336,7 +346,7 @@ pub fn decorate(model: &mut Model) {
             };
             let q = |o: &Offer| question(provider, &a.label, o);
             a.spend = Some(match &e.state {
-                Spend::Listing => SpendView::Listing,
+                Spend::Listing { .. } => SpendView::Listing,
                 Spend::Armed { offers, selected } => SpendView::Credits {
                     rows: offers
                         .iter()
@@ -349,7 +359,7 @@ pub fn decorate(model: &mut Model) {
                         .collect(),
                     confirm: selected.and_then(|i| Some((i, q(offers.get(i)?)))),
                 },
-                Spend::Spending { pending } => SpendView::Resetting {
+                Spend::Spending { pending } | Spend::Settling { pending, .. } => SpendView::Resetting {
                     question: q(&pending.offer),
                 },
                 Spend::Failed { pending, reason } => SpendView::Failed {
@@ -489,7 +499,7 @@ mod tests {
             entry("codex:hidden", Spend::Done, 9),
             entry("claude:a", armed(), 1),
             entry("codex:b", armed(), 2),
-            entry("codex:held", Spend::Listing, 0),
+            entry("codex:held", Spend::Listing { request: 1 }, 0),
         ];
         let shown = ["claude:a".to_owned(), "codex:b".to_owned()];
         assert_eq!(escape_target(&all, &shown), Some("codex:b"));

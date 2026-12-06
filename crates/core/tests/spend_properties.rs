@@ -41,6 +41,8 @@ struct World {
     /// The key of the first request whose spend has not been settled by a delivered 2xx final answer.
     open: Option<SpendKey>,
     keys: usize,
+    /// The listing reads started (UseCredit requests).
+    reads: u64,
 }
 
 impl World {
@@ -99,8 +101,17 @@ impl World {
                     Reply::Lost => self.apply(tc, SpendEvent::Answer(Answer::Unsettled("timeout".into()))),
                 }
             }
-            Effect::Clear => self.stored = None,
-            Effect::None | Effect::List | Effect::ReadAgain => {}
+            Effect::Clear(key) => {
+                if self.stored.as_ref().is_some_and(|p| p.key == key) {
+                    self.stored = None;
+                }
+                if tc.draw(gs::booleans()) {
+                    self.restart();
+                } else {
+                    self.apply(tc, SpendEvent::Cleared);
+                }
+            }
+            Effect::None | Effect::List { .. } | Effect::ReadAgain => {}
         }
     }
 
@@ -163,17 +174,27 @@ fn never_a_second_key_while_a_spend_is_unsettled(tc: TestCase) {
         applied: HashMap::new(),
         open: None,
         keys: 0,
+        reads: 0,
     };
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(60));
     for _ in 0..steps {
         let event = match tc.draw(gs::integers::<u8>().max_value(8)) {
-            0 => SpendEvent::UseCredit,
+            0 => {
+                w.reads += 1;
+                SpendEvent::UseCredit { request: w.reads }
+            }
             1 => {
                 if tc.draw(gs::booleans()) {
                     let n = tc.draw(gs::integers::<usize>().max_value(3));
-                    SpendEvent::Listed(Ok((0..n).map(|_| offer(&tc)).collect()))
+                    SpendEvent::Listed {
+                        request: tc.draw(gs::integers::<u64>().max_value(w.reads)),
+                        result: Ok((0..n).map(|_| offer(&tc)).collect()),
+                    }
                 } else {
-                    SpendEvent::Listed(Err(Answer::Unsettled("HTTP 503".into())))
+                    SpendEvent::Listed {
+                        request: tc.draw(gs::integers::<u64>().max_value(w.reads)),
+                        result: Err(Answer::Unsettled("HTTP 503".into())),
+                    }
                 }
             }
             2 => SpendEvent::Select(tc.draw(gs::integers::<usize>().max_value(3))),
@@ -200,8 +221,14 @@ fn never_a_second_key_while_a_spend_is_unsettled(tc: TestCase) {
 // until the next Use credit.
 #[hegel::test(test_cases = 500)]
 fn cancel_before_confirm_sends_nothing(tc: TestCase) {
-    let (s, _) = step(None, SpendEvent::UseCredit);
-    let (s, _) = step(s, SpendEvent::Listed(Ok(vec![offer(&tc)])));
+    let (s, _) = step(None, SpendEvent::UseCredit { request: 1 });
+    let (s, _) = step(
+        s,
+        SpendEvent::Listed {
+            request: 1,
+            result: Ok(vec![offer(&tc)]),
+        },
+    );
     let (mut s, e) = step(s, SpendEvent::Cancel);
     assert_eq!(e, Effect::None);
     for n in 0..tc.draw(gs::integers::<usize>().max_value(20)) {
@@ -231,8 +258,14 @@ fn reset_now_spends_only_the_row_whose_use_was_pressed(tc: TestCase) {
             ..offer(&tc)
         })
         .collect();
-    let (s, _) = step(None, SpendEvent::UseCredit);
-    let (s, _) = step(s, SpendEvent::Listed(Ok(offers.clone())));
+    let (s, _) = step(None, SpendEvent::UseCredit { request: 1 });
+    let (s, _) = step(
+        s,
+        SpendEvent::Listed {
+            request: 1,
+            result: Ok(offers.clone()),
+        },
+    );
     let (s, e) = step(
         s,
         SpendEvent::Confirm {
@@ -303,7 +336,56 @@ fn pending_spend_survives_reopen_until_cleared() {
         store.put_pending_spend(&id, &p).is_ok(),
         "storing the same spend again failed"
     );
-    store.clear_pending_spend(&id).unwrap();
+    // Review chunk B P2 (reset_spend.rs:228): a late clear for a settled key never deletes a
+    // newer key's pending spend.
+    store.clear_pending_spend(&id, &other.key).unwrap();
+    assert_eq!(
+        store.pending_spends().unwrap(),
+        vec![(id.clone(), p.clone())],
+        "clearing another key deleted the pending spend"
+    );
+    store.clear_pending_spend(&id, &p.key).unwrap();
     assert!(Store::open(&path).unwrap().pending_spends().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Requirement (review chunk B P1, reset_spend.rs:234): a listing read answers only the Use credit
+// that started it. A read cancelled by Escape and then outrun by a newer read must not show its
+// (stale) credits, and the newer read's answer must show. Two reads complete in opposite order.
+#[hegel::test(test_cases = 300)]
+fn a_cancelled_listing_read_never_shows_its_answer(tc: TestCase) {
+    let old: Vec<Offer> = vec![Offer {
+        credit: "old".into(),
+        ..offer(&tc)
+    }];
+    let new: Vec<Offer> = vec![Offer {
+        credit: "new".into(),
+        ..offer(&tc)
+    }];
+    let a = tc.draw(gs::integers::<u64>());
+    let b = a.wrapping_add(tc.draw(gs::integers::<u64>().min_value(1).max_value(u64::MAX - 1)));
+    let (s, _) = step(None, SpendEvent::UseCredit { request: a });
+    let (s, _) = step(s, SpendEvent::Cancel);
+    let (s, _) = step(s, SpendEvent::UseCredit { request: b });
+    let (s, _) = step(
+        s,
+        SpendEvent::Listed {
+            request: a,
+            result: Ok(old),
+        },
+    );
+    let (s, _) = step(
+        s,
+        SpendEvent::Listed {
+            request: b,
+            result: Ok(new.clone()),
+        },
+    );
+    assert_eq!(
+        s,
+        Some(Spend::Armed {
+            offers: new,
+            selected: None
+        })
+    );
 }

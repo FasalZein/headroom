@@ -121,8 +121,11 @@ pub enum Answer {
 /// The spend lifecycle of one Account. No spend (`None` in [`step`]) shows "Use credit".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spend {
-    /// Reading which Reset Credits the Account has (reads only).
-    Listing,
+    /// Reading which Reset Credits the Account has (reads only). `request` names the read: only
+    /// its own answer ([`SpendEvent::Listed`] with the same `request`) is taken.
+    Listing {
+        request: u64,
+    },
     /// The listed Reset Credits, one row each; `selected` is the row whose Use opened the confirm
     /// step (`None`: only the list shows). Nothing is sent.
     Armed {
@@ -136,6 +139,12 @@ pub enum Spend {
     /// The request for this pending spend is in flight (the pending spend is stored).
     Spending {
         pending: Pending,
+    },
+    /// A settled answer arrived for `pending`; its stored pending spend is being
+    /// deleted. Nothing new starts until `SpendEvent::Cleared` ends it (`refused`: the refusal).
+    Settling {
+        pending: Pending,
+        refused: Option<String>,
     },
     Done,
     Refused {
@@ -156,10 +165,14 @@ pub enum Spend {
 
 #[derive(Clone, Debug)]
 pub enum SpendEvent {
-    /// The user pressed Use credit.
-    UseCredit,
-    /// The Reset Credits the listing read found (or why it found none).
-    Listed(Result<Vec<Offer>, Answer>),
+    /// The user pressed Use credit; `request` is a number the caller never used before for this
+    /// Account, so an answer to an earlier (cancelled) read cannot be taken for this one.
+    UseCredit { request: u64 },
+    /// The Reset Credits the listing read `request` found (or why it found none).
+    Listed {
+        request: u64,
+        result: Result<Vec<Offer>, Answer>,
+    },
     /// The user pressed Use on the credit row `offers[i]`: its confirm step opens.
     Select(usize),
     /// The user collapsed the credit list.
@@ -174,19 +187,25 @@ pub enum SpendEvent {
     Retry,
     /// A pending spend found in the store (at launch).
     Restored(Pending),
+    /// The caller finished `Effect::Clear` (deleted, or failed to delete, the pending spend).
+    Cleared,
 }
 
 /// What the caller does after a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// List the Account's Reset Credits (reads only, never a spend).
-    List,
+    /// List the Account's Reset Credits (reads only, never a spend) and answer with
+    /// `SpendEvent::Listed` carrying this `request`.
+    List {
+        request: u64,
+    },
     /// Store `pending` for the Account, then send its spend request. Nothing is sent when the
     /// store write fails.
     Send(Pending),
-    /// A settled answer: delete the Account's stored pending spend, then read the Account again.
-    Clear,
+    /// A settled answer for the spend under this key: delete the Account's stored pending spend if
+    /// it is still that key's, then read the Account again.
+    Clear(SpendKey),
     /// An unsettled answer: read the Account again (its credits) and keep the pending spend.
     ReadAgain,
 }
@@ -206,22 +225,26 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
     use SpendEvent as E;
     match (state, event) {
         // A stored pending spend wins over anything that has sent nothing.
-        (None | Some(Listing | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Restored(pending)) => {
-            (Some(Held { pending }), Effect::None)
+        (
+            None | Some(Listing { .. } | Armed { .. } | Unavailable { .. } | Done | Refused { .. }),
+            E::Restored(pending),
+        ) => (Some(Held { pending }), Effect::None),
+        (None | Some(Done | Refused { .. } | Unavailable { .. }), E::UseCredit { request }) => {
+            (Some(Listing { request }), Effect::List { request })
         }
-        (None | Some(Done | Refused { .. } | Unavailable { .. }), E::UseCredit) => (Some(Listing), Effect::List),
-        (Some(Listing), E::Listed(Ok(offers))) if !offers.is_empty() => {
-            (Some(Armed { offers, selected: None }), Effect::None)
-        }
-        (Some(Listing), E::Listed(Ok(_))) => (
-            Some(Unavailable {
-                reason: "no Reset Credit is usable now".into(),
-            }),
-            Effect::None,
-        ),
-        (Some(Listing), E::Listed(Err(Answer::Refused(reason) | Answer::Unsettled(reason)))) => {
-            (Some(Unavailable { reason }), Effect::None)
-        }
+        // An answer to another (cancelled, earlier) read changes nothing.
+        (Some(Listing { request }), E::Listed { request: from, result }) if from == request => match result {
+            Ok(offers) if !offers.is_empty() => (Some(Armed { offers, selected: None }), Effect::None),
+            Ok(_) => (
+                Some(Unavailable {
+                    reason: "no Reset Credit is usable now".into(),
+                }),
+                Effect::None,
+            ),
+            Err(Answer::Refused(reason) | Answer::Unsettled(reason)) => (Some(Unavailable { reason }), Effect::None),
+            // A listing read never answers Done; ignored as before.
+            Err(Answer::Done) => (Some(Listing { request }), Effect::None),
+        },
         (Some(Armed { offers, .. }), E::Select(i)) if i < offers.len() => (
             Some(Armed {
                 offers,
@@ -251,13 +274,32 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
         (Some(Held { pending }), E::Confirm { .. } | E::Retry) | (Some(Failed { pending, .. }), E::Retry) => {
             send(pending)
         }
-        (Some(Listing | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Cancel | E::Collapse) => {
+        (Some(Listing { .. } | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Cancel | E::Collapse) => {
             (None, Effect::None)
         }
         // Cancel on a spend that may have gone through keeps it stored and reads the credits again.
         (Some(Failed { pending, .. }), E::Cancel) => (Some(Held { pending }), Effect::ReadAgain),
-        (Some(Spending { .. }), E::Answer(Answer::Done)) => (Some(Done), Effect::Clear),
-        (Some(Spending { .. }), E::Answer(Answer::Refused(reason))) => (Some(Refused { reason }), Effect::Clear),
+        (Some(Spending { pending }), E::Answer(Answer::Done)) => (
+            Some(Settling {
+                refused: None,
+                pending: pending.clone(),
+            }),
+            Effect::Clear(pending.key),
+        ),
+        (Some(Spending { pending }), E::Answer(Answer::Refused(reason))) => (
+            Some(Settling {
+                refused: Some(reason),
+                pending: pending.clone(),
+            }),
+            Effect::Clear(pending.key),
+        ),
+        (Some(Settling { refused: None, .. }), E::Cleared) => (Some(Done), Effect::ReadAgain),
+        (
+            Some(Settling {
+                refused: Some(reason), ..
+            }),
+            E::Cleared,
+        ) => (Some(Refused { reason }), Effect::ReadAgain),
         (Some(Spending { pending }), E::Answer(Answer::Unsettled(reason))) => {
             (Some(Failed { pending, reason }), Effect::ReadAgain)
         }

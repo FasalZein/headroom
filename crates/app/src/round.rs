@@ -33,7 +33,7 @@ pub(super) fn spend_hooks() -> reset_spend::Hooks {
             with_store(Store::pending_spends).map(|all| all.into_iter().find(|(a, _)| a.as_str() == id).map(|(_, p)| p))
         },
         store_pending: |id, p| with_store(|s| s.put_pending_spend(&AccountId::new(id), p)),
-        clear_pending: |id| with_store(|s| s.clear_pending_spend(&AccountId::new(id))),
+        clear_pending: |id, key| with_store(|s| s.clear_pending_spend(&AccountId::new(id), key)),
     }
 }
 
