@@ -100,6 +100,7 @@ pub fn send(event: Event) {
         if *u == before {
             return;
         }
+        log_outcome(before.phase(), u.phase());
         let (save, work): (Vec<_>, Vec<_>) = effects
             .into_iter()
             .partition(|e| matches!(e, Effect::SaveSkipped(_) | Effect::SaveChannel(_)));
@@ -112,6 +113,18 @@ pub fn send(event: Event) {
         run(e);
     }
     redraw();
+}
+
+/// Outcomes for the log: an offer shown, a failure.
+fn log_outcome(before: &update::UpdateState, after: &update::UpdateState) {
+    use update::UpdateState as S;
+    match after {
+        S::Available(o) if !matches!(before, S::Available(_)) => {
+            eprintln!("headroom: updates: offer {} (blocker: {:?})", o.version, o.blocker);
+        }
+        S::Failed { reason, .. } => eprintln!("headroom: updates: failed: {reason}"),
+        _ => {}
+    }
 }
 
 /// Redraws the popup and the Settings window from the lifecycle; never reloads Settings' data (an unsaved edit
@@ -519,6 +532,7 @@ pub fn helper_main(args: &[String]) -> i32 {
         ("mac", [app, new, stage]) => mac_swap(Path::new(app), Path::new(new), Path::new(stage), &mut log, &|app| {
             std::process::Command::new("/usr/bin/open")
                 .arg("-n")
+                .args(test_env())
                 .arg(app)
                 .status()
                 .map_err(|e| format!("run open: {e}"))
@@ -537,6 +551,34 @@ pub fn helper_main(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Test builds: `open --env` passes the e2e run's isolation (HOME, app data root, fake endpoints) to the
+/// relaunched app, which LaunchServices would otherwise start with the session's environment.
+fn test_env() -> Vec<std::ffi::OsString> {
+    #[cfg(feature = "test-endpoints")]
+    {
+        let keep = |k: &str| {
+            k == "HOME"
+                || k.starts_with("RUNE_")
+                || k.starts_with("HEADROOM_")
+                || k.ends_with("_HOME")
+                || k == "CLAUDE_CONFIG_DIR"
+        };
+        let mut out = Vec::new();
+        for (k, v) in std::env::vars_os() {
+            if k.to_str().is_some_and(keep) {
+                let mut kv = k;
+                kv.push("=");
+                kv.push(v);
+                out.push("--env".into());
+                out.push(kv);
+            }
+        }
+        out
+    }
+    #[cfg(not(feature = "test-endpoints"))]
+    Vec::new()
 }
 
 pub(crate) struct Log(Option<std::fs::File>);

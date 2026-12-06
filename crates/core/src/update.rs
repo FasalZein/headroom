@@ -445,8 +445,12 @@ pub fn offer(release: &Release, install: Install, key: &TrustKey) -> Offer {
 }
 
 fn get(http: &dyn HttpTransport, url: &str) -> Result<Vec<u8>, UpdateError> {
+    get_as(http, url, "Headroom-updater")
+}
+
+fn get_as(http: &dyn HttpTransport, url: &str, agent: &str) -> Result<Vec<u8>, UpdateError> {
     let req = HttpRequest::get(url)
-        .header("User-Agent", "Headroom-updater")
+        .header("User-Agent", agent)
         .header("Accept", "application/vnd.github+json, */*");
     let resp = http.send(&req).map_err(|e| UpdateError::Fetch(e.to_string()))?;
     if !(200..300).contains(&resp.status) {
@@ -465,7 +469,8 @@ pub fn check(
     install: Install,
     key: &TrustKey,
 ) -> Result<Option<Offer>, UpdateError> {
-    let releases = parse_releases(&get(http, releases_url)?)?;
+    // The User-Agent names the running version (the e2e release server reads it after a relaunch).
+    let releases = parse_releases(&get_as(http, releases_url, &format!("Headroom-updater/{current}"))?)?;
     Ok(newest(&releases, current, channel, skipped).map(|r| offer(r, install, key)))
 }
 
