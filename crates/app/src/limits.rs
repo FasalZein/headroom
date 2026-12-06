@@ -77,11 +77,15 @@ pub fn elapsed_share(resets_at: Option<UnixTime>, duration_secs: Option<u64>, no
 /// runs out first. `elapsed` is the elapsed share of the window, 0..=1.
 pub fn pace_tip(percent_used: f64, elapsed: f64) -> String {
     let pace = Pace::of(percent_used, elapsed).text();
-    if elapsed <= 0.0 || percent_used <= 0.0 {
+    if percent_used <= 0.0 {
         return format!("{pace}. Nothing used yet at this pace.");
     }
+    if elapsed <= 0.0 {
+        return format!("{pace}. Too early to tell where this pace lands.");
+    }
     let at_reset = percent_used / elapsed;
-    if at_reset >= 100.0 {
+    // Exactly 100% at the refill lasts (history::project: runs out only strictly before it).
+    if at_reset > 100.0 {
         format!("{pace}. At this pace it runs out before it refills.")
     } else {
         format!(
@@ -223,6 +227,22 @@ mod tests {
             assert!(n <= 100.0 && n >= used.round(), "{tip} ({used}%)");
         }
         assert!(tip.starts_with(&Pace::of(used, elapsed).text()), "{tip}");
+    }
+
+    // Requirement (review C limits.rs:80; history::project's contract): at exactly the pace that
+    // uses 100% at the refill the tooltip agrees with the drawer that it lasts, and use with no
+    // elapsed time never reads "Nothing used yet".
+    #[test]
+    fn pace_tip_boundaries_match_the_projection() {
+        // 50% used halfway through a week: project says Lasts.
+        let now = 1_800_000_000_i64;
+        let week = 7 * 86_400_u64;
+        let resets_at = now + week as i64 / 2;
+        assert_eq!(crate::history::project(50.0, now, resets_at, week), Some(crate::history::Projection::Lasts));
+        assert!(!pace_tip(50.0, 0.5).contains("runs out"), "{}", pace_tip(50.0, 0.5));
+        assert!(pace_tip(50.0, 0.5).contains("about 100%"), "{}", pace_tip(50.0, 0.5));
+        assert!(!pace_tip(5.0, 0.0).contains("Nothing used"), "{}", pace_tip(5.0, 0.0));
+        assert!(pace_tip(0.0, 0.3).contains("Nothing used"));
     }
 
     // Requirement (design Pace): using more of a window never reads as less ahead.
