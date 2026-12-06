@@ -1,0 +1,2104 @@
+{
+  "requests": [
+    {
+      "provider": "claude",
+      "org": "8f3c2a10-1b2c-4d5e-8f90-0a1b2c3d4e5f",
+      "credit": "grant_01abc",
+      "key": "hr-0123456789abcdef0123456789abcdef",
+      "method": "POST",
+      "url": "https://api.anthropic.com/api/organizations/8f3c2a10-1b2c-4d5e-8f90-0a1b2c3d4e5f/reset_rate_limits",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-cli/2.1.332 (external, cli)",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "program": "cedar_ember",
+        "grant_id": "grant_01abc",
+        "request_id": "hr-0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "provider": "claude",
+      "org": "00000000-0000-0000-0000-000000000000",
+      "credit": "grant_01abc",
+      "key": "hr-0123456789abcdef0123456789abcdef",
+      "method": "POST",
+      "url": "https://api.anthropic.com/api/organizations/00000000-0000-0000-0000-000000000000/reset_rate_limits",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-cli/2.1.332 (external, cli)",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "program": "cedar_ember",
+        "grant_id": "grant_01abc",
+        "request_id": "hr-0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "provider": "codex",
+      "account": "acct-123",
+      "credit": "grant_01abc",
+      "key": "hr-0123456789abcdef0123456789abcdef",
+      "method": "POST",
+      "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "ChatGPT-Account-Id": "acct-123",
+        "User-Agent": "herdr-usage-limits",
+        "OpenAI-Beta": "codex-1",
+        "originator": "Codex Desktop",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "credit_id": "grant_01abc",
+        "redeem_request_id": "hr-0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "provider": "codex",
+      "account": null,
+      "credit": "grant_01abc",
+      "key": "hr-0123456789abcdef0123456789abcdef",
+      "method": "POST",
+      "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "ChatGPT-Account-Id": "",
+        "User-Agent": "herdr-usage-limits",
+        "OpenAI-Beta": "codex-1",
+        "originator": "Codex Desktop",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "credit_id": "grant_01abc",
+        "redeem_request_id": "hr-0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "provider": "claude",
+      "org": "8f3c2a10-1b2c-4d5e-8f90-0a1b2c3d4e5f",
+      "credit": "g-2",
+      "key": "k_2",
+      "method": "POST",
+      "url": "https://api.anthropic.com/api/organizations/8f3c2a10-1b2c-4d5e-8f90-0a1b2c3d4e5f/reset_rate_limits",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-cli/2.1.332 (external, cli)",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "program": "cedar_ember",
+        "grant_id": "g-2",
+        "request_id": "k_2"
+      }
+    },
+    {
+      "provider": "claude",
+      "org": "00000000-0000-0000-0000-000000000000",
+      "credit": "g-2",
+      "key": "k_2",
+      "method": "POST",
+      "url": "https://api.anthropic.com/api/organizations/00000000-0000-0000-0000-000000000000/reset_rate_limits",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-cli/2.1.332 (external, cli)",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "program": "cedar_ember",
+        "grant_id": "g-2",
+        "request_id": "k_2"
+      }
+    },
+    {
+      "provider": "codex",
+      "account": "acct-123",
+      "credit": "g-2",
+      "key": "k_2",
+      "method": "POST",
+      "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "ChatGPT-Account-Id": "acct-123",
+        "User-Agent": "herdr-usage-limits",
+        "OpenAI-Beta": "codex-1",
+        "originator": "Codex Desktop",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "credit_id": "g-2",
+        "redeem_request_id": "k_2"
+      }
+    },
+    {
+      "provider": "codex",
+      "account": null,
+      "credit": "g-2",
+      "key": "k_2",
+      "method": "POST",
+      "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+      "header": {
+        "Authorization": "Bearer $TOKEN$",
+        "ChatGPT-Account-Id": "",
+        "User-Agent": "herdr-usage-limits",
+        "OpenAI-Beta": "codex-1",
+        "originator": "Codex Desktop",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "credit_id": "g-2",
+        "redeem_request_id": "k_2"
+      }
+    }
+  ],
+  "outcomes": [
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "order"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "paused"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 200,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": {
+        "code": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": {
+        "code": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 200,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "order"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "paused"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 201,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": {
+        "code": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": {
+        "code": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 201,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "order"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "paused"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": {},
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 400,
+      "body": null,
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": {
+        "code": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": {
+        "code": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": {},
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 400,
+      "body": null,
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "reset"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "paused"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "weird"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": {},
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 401,
+      "body": null,
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": {
+        "code": "reset"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": {
+        "code": "weird"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": {},
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 401,
+      "body": null,
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "reset"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "paused"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "weird"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": {},
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 403,
+      "body": null,
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": {
+        "code": "reset"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": {
+        "code": "weird"
+      },
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": {},
+      "result": "signin"
+    },
+    {
+      "provider": "codex",
+      "status": 403,
+      "body": null,
+      "result": "signin"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "order"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "paused"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": {},
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 404,
+      "body": null,
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": {
+        "code": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": {
+        "code": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": {},
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 404,
+      "body": null,
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "order"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "paused"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "cooldown"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": {},
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 409,
+      "body": null,
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": {
+        "code": "reset"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "used"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "nothing"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "gone"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": {
+        "code": "weird"
+      },
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": {},
+      "result": "refused"
+    },
+    {
+      "provider": "codex",
+      "status": 409,
+      "body": null,
+      "result": "refused"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "paused"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "weird"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 429,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": {
+        "code": "reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": {
+        "code": "weird"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 429,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "paused"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "weird"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 500,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": {
+        "code": "reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": {
+        "code": "weird"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 500,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "already_used"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "not_limited"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "ineligible"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "no_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "unknown_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "not_next_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "cooldown"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "paused"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "low_priority_active"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "reset_unconfirmed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "stamp_indeterminate"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "weird"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "unavailable",
+        "reason": "cooldown"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {
+        "result": "unavailable",
+        "reason": "no_grant"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "claude",
+      "status": 503,
+      "body": null,
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": {
+        "code": "reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": {
+        "code": "already_redeemed"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": {
+        "code": "nothing_to_reset"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": {
+        "code": "no_credit"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": {
+        "code": "weird"
+      },
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": {},
+      "result": "noanswer"
+    },
+    {
+      "provider": "codex",
+      "status": 503,
+      "body": null,
+      "result": "noanswer"
+    }
+  ],
+  "credits": [
+    {
+      "body": {
+        "credits": [
+          {
+            "id": "c_late",
+            "expires_at": "2027-12-01T00:00:00Z"
+          },
+          {
+            "id": "c_soon",
+            "expires_at": "2027-01-01T00:00:00Z"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": "c_late"
+    },
+    {
+      "body": {
+        "credits": [
+          {
+            "id": "c_used",
+            "status": "redeemed",
+            "expires_at": "2027-01-01T00:00:00Z"
+          },
+          {
+            "id": "c_ok",
+            "status": "available",
+            "expires_at": "2027-06-01T00:00:00Z"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": "c_ok"
+    },
+    {
+      "body": {
+        "credits": [
+          {
+            "id": "c_gone",
+            "expires_at": "2020-01-01T00:00:00Z"
+          },
+          {
+            "id": "c_open"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": "c_open"
+    },
+    {
+      "body": {
+        "credits": [
+          {
+            "id": "bad id!"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": null
+    },
+    {
+      "body": {
+        "credits": []
+      },
+      "now": 1800000000,
+      "chosen": null
+    },
+    {
+      "body": {},
+      "now": 1800000000,
+      "chosen": null
+    }
+  ]
+}

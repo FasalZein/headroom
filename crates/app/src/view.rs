@@ -119,6 +119,20 @@ pub struct AccountView {
     pub limits: Vec<Limit>,
     pub balances: Vec<String>,
     pub reset_credits: Option<u32>,
+    /// Claude and Codex Reset Credits can be spent from the popup.
+    pub can_spend: bool,
+    /// The inline confirm panel or the last spend's result (reset_spend::decorate).
+    pub spend: Option<SpendView>,
+}
+
+/// The Reset Credit panel of one Account (docs/design.md, Reset credit).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpendView {
+    Armed { question: String },
+    Resetting { question: String },
+    Failed { question: String, error: String },
+    Done { text: String },
+    Refused { text: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -327,6 +341,8 @@ fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
             .map(|r| r.balances.iter().map(balance_line).collect())
             .unwrap_or_default(),
         reset_credits: report.and_then(|r| r.reset_credits).filter(|n| *n > 0),
+        can_spend: matches!(a.provider, ProviderId::Claude | ProviderId::Codex),
+        spend: None,
     }
 }
 
@@ -437,6 +453,149 @@ pub struct Actions {
     pub sign_in: fn(ProviderId),
     pub dashboard: fn(),
     pub settings: fn(),
+    /// Reset Credit panel: Use credit, Cancel (and OK), Reset now, Try again; by Account id.
+    pub use_credit: fn(&str),
+    pub cancel_credit: fn(&str),
+    pub confirm_credit: fn(&str),
+    pub retry_credit: fn(&str),
+}
+
+fn press_id<S: 'static>(el: El, f: fn(&str), id: &str) -> El {
+    let id = id.to_owned();
+    el.on_press_tx(move |_: &mut S, _: &mut Tx| f(&id))
+}
+
+/// The one primary button of the confirm panel: `pri` fill, `pri-ink` label.
+fn button_primary(key: &str, text_: &str, ink: &Ink) -> El {
+    row()
+        .key(key.to_owned())
+        .h(24.0)
+        .px(10.0)
+        .radius(space::RADIUS_CONTROL)
+        .fill(ink.pri)
+        .items_center()
+        .role("button")
+        .label(text_.to_owned())
+        .child(label(text_.to_owned(), ty::BUTTON, ink.pri_ink).single_line())
+}
+
+fn credit_el<S: 'static>(a: &AccountView, n: Option<u32>, ink: &Ink, actions: &Actions) -> El {
+    let k = &a.id;
+    let count = match n {
+        Some(1) => "1 reset credit".to_owned(),
+        Some(n) => format!("{n} reset credits"),
+        None => "No reset credits left".to_owned(),
+    };
+    let panel = |q: &str| {
+        col()
+            .key(format!("acct-{k}-confirm"))
+            .w_full()
+            .mt(6.0)
+            .px(12.0)
+            .py(12.0)
+            .gap(space::ITEM)
+            .radius(8.0)
+            .fill(ink.btn)
+            .role("alertdialog")
+            .label("Confirm reset".to_owned())
+            .child(label(q.to_owned(), ty::BODY, ink.ink).wrap())
+    };
+    let actions_row = || {
+        row()
+            .key(format!("acct-{k}-confirm-acts"))
+            .w_full()
+            .gap(space::ITEM)
+            .items_center()
+    };
+    match &a.spend {
+        None => {
+            let r = row()
+                .key(format!("acct-{k}-credits"))
+                .w_full()
+                .pt(6.0)
+                .items_center()
+                .child(label(count, ty::SMALL, ink.muted).grow(1.0).single_line());
+            if a.can_spend && n.is_some() {
+                r.child(press_id::<S>(
+                    hairline::button_sm(&format!("acct-{k}-use-credit"), "Use credit", ink),
+                    actions.use_credit,
+                    k,
+                ))
+            } else {
+                r
+            }
+        }
+        Some(SpendView::Armed { question }) => panel(question).child(
+            actions_row()
+                .child(row().grow(1.0))
+                .child(press_id::<S>(
+                    hairline::button_sm(&format!("acct-{k}-cancel"), "Cancel", ink),
+                    actions.cancel_credit,
+                    k,
+                ))
+                .child(press_id::<S>(
+                    button_primary(&format!("acct-{k}-reset-now"), "Reset now", ink),
+                    actions.confirm_credit,
+                    k,
+                )),
+        ),
+        Some(SpendView::Resetting { question }) => panel(question).child(
+            actions_row()
+                .child(row().grow(1.0))
+                .child(hairline::button_sm(&format!("acct-{k}-cancel"), "Cancel", ink).opacity(0.45))
+                .child(button_primary(&format!("acct-{k}-resetting"), "Resetting…", ink).opacity(0.45)),
+        ),
+        Some(SpendView::Failed { question, error }) => panel(question)
+            .child(
+                label(error.clone(), ty::SMALL, ink.crit_t)
+                    .key(format!("acct-{k}-spend-error"))
+                    .wrap(),
+            )
+            .child(
+                actions_row()
+                    .child(row().grow(1.0))
+                    .child(press_id::<S>(
+                        hairline::button_sm(&format!("acct-{k}-cancel"), "Cancel", ink),
+                        actions.cancel_credit,
+                        k,
+                    ))
+                    .child(press_id::<S>(
+                        button_primary(&format!("acct-{k}-try-again"), "Try again", ink),
+                        actions.retry_credit,
+                        k,
+                    )),
+            ),
+        Some(SpendView::Done { text: t }) | Some(SpendView::Refused { text: t }) => {
+            let color = if matches!(a.spend, Some(SpendView::Refused { .. })) {
+                ink.crit_t
+            } else {
+                ink.muted
+            };
+            col()
+                .key(format!("acct-{k}-credits"))
+                .w_full()
+                .pt(6.0)
+                .gap(4.0)
+                .child(
+                    row()
+                        .key(format!("acct-{k}-spend-result"))
+                        .w_full()
+                        .items_center()
+                        .gap(space::ITEM)
+                        .child(label(t.clone(), ty::SMALL, color).grow(1.0).shrink().wrap())
+                        .child(press_id::<S>(
+                            hairline::button_sm(&format!("acct-{k}-ok"), "OK", ink),
+                            actions.cancel_credit,
+                            k,
+                        )),
+                )
+                .child(
+                    label(count, ty::SMALL, ink.muted)
+                        .key(format!("acct-{k}-credit-count"))
+                        .single_line(),
+                )
+        }
+    }
 }
 
 fn press<S: 'static>(el: El, f: fn()) -> El {
@@ -595,13 +754,8 @@ fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actions) -> El {
                 .opacity(if a.notice.is_some() { hairline::STALE } else { 1.0 }),
         );
     }
-    if let Some(n) = a.reset_credits {
-        let s = if n == 1 {
-            "1 reset credit".to_owned()
-        } else {
-            format!("{n} reset credits")
-        };
-        c = c.child(label(s, ty::SMALL, ink.muted).key(format!("acct-{k}-credits")).pt(6.0));
+    if a.reset_credits.is_some() || a.spend.is_some() {
+        c = c.child(credit_el::<S>(a, a.reset_credits, ink, actions));
     }
     c
 }

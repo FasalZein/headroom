@@ -19,6 +19,7 @@ pub mod oauth;
 pub mod ollama;
 pub mod opencode;
 pub mod openrouter;
+pub mod spend;
 pub mod zai;
 
 pub use amp::AmpProvider;

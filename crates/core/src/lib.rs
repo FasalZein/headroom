@@ -15,6 +15,7 @@ pub mod secret;
 pub mod secret_store;
 pub mod sign_in;
 pub mod snapshot;
+pub mod spend;
 pub mod store;
 pub mod token_record;
 pub mod token_refresh;

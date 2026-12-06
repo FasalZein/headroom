@@ -19,7 +19,7 @@ pub const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 pub const ENV_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// The usage endpoint reports Reset Credit grants only to recent Claude Code versions
 /// (`ineligible_reason: cli_version` otherwise), so requests name a current one.
-const USER_AGENT: &str = "claude-cli/2.1.332 (external, cli)";
+pub(crate) const USER_AGENT: &str = "claude-cli/2.1.332 (external, cli)";
 const HOUR: u64 = 3600;
 const WEEK: u64 = 7 * 24 * HOUR;
 const P: ProviderId = ProviderId::Claude;

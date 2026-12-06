@@ -1,0 +1,127 @@
+//! Differential test (ticket #27): Headroom's Reset Credit spend requests, answer mapping and
+//! Codex credit choice against herdr's usage-limits mod on the same inputs
+//! (fixtures/spend/herdr.json from scripts/herdr-spend-reference.mjs).
+
+use headroom_core::spend::{Answer, SpendKey, SpendTarget};
+use headroom_core::{HttpRequest, HttpResponse, HttpTransport, Secret, TransportError, UnixTime};
+use headroom_providers::spend::{self, CLAUDE_BASE_URL, CODEX_BASE_URL};
+use serde_json::Value;
+use std::sync::Mutex;
+
+fn reference() -> Value {
+    serde_json::from_str(include_str!("fixtures/spend/herdr.json")).unwrap()
+}
+
+fn header<'a>(r: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+// Requirement (ticket #27 differential): the same grant/credit and key give herdr's method, URL,
+// JSON body and Provider headers (User-Agent and the bearer are Headroom's own).
+#[test]
+fn spend_requests_match_herdr() {
+    let token = Secret::new("t");
+    for case in reference()["requests"].as_array().unwrap() {
+        let key = SpendKey::new(case["key"].as_str().unwrap()).unwrap();
+        let credit = case["credit"].as_str().unwrap().to_owned();
+        let req = match case["provider"].as_str().unwrap() {
+            "claude" => {
+                let target = SpendTarget {
+                    org: Some(case["org"].as_str().unwrap().into()),
+                    credit,
+                };
+                spend::claude::spend_request(CLAUDE_BASE_URL, &token, &target, &key).unwrap()
+            }
+            _ => {
+                let target = SpendTarget { org: None, credit };
+                spend::codex::spend_request(CODEX_BASE_URL, &token, case["account"].as_str(), &target, &key)
+            }
+        };
+        assert!(matches!(req.method, headroom_core::http::Method::Post), "{case}");
+        assert_eq!(req.url, case["url"].as_str().unwrap());
+        let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body, case["body"], "body for {}", case["url"]);
+        for (name, want) in case["header"].as_object().unwrap() {
+            if name == "Authorization" || name == "User-Agent" {
+                continue;
+            }
+            let want = want.as_str().unwrap();
+            // herdr sends an empty ChatGPT-Account-Id when it knows none; Headroom leaves it out.
+            if name == "ChatGPT-Account-Id" && want.is_empty() {
+                assert_eq!(header(&req, name), None);
+                continue;
+            }
+            assert_eq!(header(&req, name), Some(want), "header {name} for {}", case["url"]);
+        }
+        assert!(req.bearer.is_some());
+    }
+}
+
+struct One(HttpResponse, Mutex<usize>);
+impl HttpTransport for One {
+    fn send(&self, _: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        *self.1.lock().unwrap() += 1;
+        Ok(self.0.clone())
+    }
+}
+
+fn class(a: &Answer) -> &'static str {
+    match a {
+        Answer::Done => "used",
+        Answer::Refused(_) => "refused",
+        Answer::NoAnswer(_) => "noanswer",
+    }
+}
+
+// Requirement (spec #65, ticket #27 differential): every status and answer body lands in the same
+// class as herdr's (herdr "used" = done, "noanswer" = may have spent, retry; anything else refused).
+#[test]
+fn spend_answers_match_herdr() {
+    let token = Secret::new("t");
+    let key = SpendKey::new("k").unwrap();
+    for case in reference()["outcomes"].as_array().unwrap() {
+        let body = serde_json::to_vec(&case["body"]).unwrap();
+        let http = One(
+            HttpResponse::json(case["status"].as_u64().unwrap() as u16, body),
+            Mutex::new(0),
+        );
+        let answer = match case["provider"].as_str().unwrap() {
+            "claude" => {
+                let t = SpendTarget {
+                    org: Some("o".into()),
+                    credit: "g".into(),
+                };
+                spend::claude::spend("http://x", &token, &t, &key, &http)
+            }
+            _ => {
+                let t = SpendTarget {
+                    org: None,
+                    credit: "c".into(),
+                };
+                spend::codex::spend("http://x", &token, None, &t, &key, &http)
+            }
+        };
+        let want = match case["result"].as_str().unwrap() {
+            r @ ("used" | "noanswer") => r,
+            _ => "refused",
+        };
+        assert_eq!(class(&answer), want, "{case} -> {answer:?}");
+        assert_eq!(*http.1.lock().unwrap(), 1, "one spend sends one request");
+    }
+}
+
+// Requirement (ticket #27 differential): the Codex credit spent is the one herdr picks.
+#[test]
+fn codex_credit_choice_matches_herdr() {
+    for case in reference()["credits"].as_array().unwrap() {
+        let now = UnixTime(case["now"].as_i64().unwrap());
+        assert_eq!(
+            spend::codex::choose_credit(&case["body"], now).as_deref(),
+            case["chosen"].as_str(),
+            "{case}"
+        );
+    }
+}

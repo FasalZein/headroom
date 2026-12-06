@@ -14,6 +14,7 @@ mod device_sign_in;
 mod grok_sign_in;
 mod notices;
 mod place;
+mod reset_spend;
 mod settings;
 mod view;
 
@@ -227,7 +228,8 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
             None => shown,
         }
     });
-    let model = model_of(s, shown.as_ref());
+    let mut model = model_of(s, shown.as_ref());
+    reset_spend::decorate(&mut model);
     let actions = view::Actions {
         refresh: || start_round(Trigger::RefreshNow),
         sign_in,
@@ -235,6 +237,10 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         // The Settings window is a separate ticket; until it lands the button closes the popup
         // and says so in the log.
         settings: open_settings,
+        use_credit: reset_spend::use_credit,
+        cancel_credit: reset_spend::cancel,
+        confirm_credit: reset_spend::confirm,
+        retry_credit: reset_spend::retry,
     };
     view::popup::<Popup>(
         &model,
@@ -348,6 +354,16 @@ fn appearance(system_dark: bool) -> (bool, bool) {
         _ => {}
     }
     (system_dark, cfg!(target_os = "macos"))
+}
+
+/// Test-endpoints builds: HEADROOM_TEST_KEEP_POPUP=1 keeps the popup open when it loses focus, so
+/// an e2e run that clicks inside it survives other windows (or a locked screen) taking focus.
+fn keep_popup_open() -> bool {
+    #[cfg(feature = "test-endpoints")]
+    if std::env::var("HEADROOM_TEST_KEEP_POPUP").is_ok_and(|v| v == "1") {
+        return true;
+    }
+    false
 }
 
 fn codex() -> CodexProvider {
@@ -1043,7 +1059,7 @@ fn main() {
         .fit_content_height()
         .configured_options(options)
         .on_focus(|_, focused, tx| {
-            if !focused {
+            if !focused && !keep_popup_open() {
                 tx.close_window();
             }
         });
@@ -1060,6 +1076,17 @@ fn main() {
     {
         unreachable!("CTX is set once, in main");
     }
+    reset_spend::set_hooks(reset_spend::Hooks {
+        changed: || ctx().app.update(|_, _| {}),
+        read_again: || start_round(Trigger::RefreshNow),
+        login: |id| {
+            let http = DirectTransport::new();
+            let store = lock(&ctx().store);
+            reset_spend::resolve(id, &claude(), &codex(), store.as_ref(), &system_store(), &http, now())
+        },
+        http: || Box::new(DirectTransport::new()),
+        now,
+    });
     SCALE
         .set(scale)
         .unwrap_or_else(|_| unreachable!("SCALE is set once, in main"));
