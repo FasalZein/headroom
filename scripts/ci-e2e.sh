@@ -4,16 +4,21 @@
 # downloads its artifacts (screenshots, logs, results.txt) to
 # ~/.pi/artifacts/headroom/ci-e2e/<branch>/<run id>/.
 #
-#   scripts/ci-e2e.sh <branch> [glob]
+#   scripts/ci-e2e.sh <branch> [selection]
 #
-# Without a glob the push run tests every script. With one (a glob in scripts/, e.g.
-# 'e2e-popup-macos.sh' or 'e2e-{popup,feed}-*'), the script dispatches a run with that glob, which
-# cancels the push run (same concurrency group). Exit status: the run's conclusion (0 = success).
+# Without a selection the push run tests every script. With one (scripts/e2e-select.sh: globs with
+# braces or short names, e.g. 'popup, restart' or 'e2e-{popup,feed}-macos.sh'), the script
+# dispatches a run with it, which cancels the push run (same concurrency group). A selection that
+# names no script stops here, before any push. Exit status: the run's conclusion (0 = success).
 # Needs gh logged in with push access. Force-pushes only the e2e/<branch> ref.
 set -euo pipefail
-[[ $# -ge 1 && $# -le 2 ]] || { echo 'usage: scripts/ci-e2e.sh <branch> [glob]' >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 ]] || { echo 'usage: scripts/ci-e2e.sh <branch> [selection]' >&2; exit 2; }
 branch=e2e/$1 glob=${2:-}
 cd "$(dirname "$0")/.."
+if [[ -n $glob ]]; then
+  selected=$(scripts/e2e-select.sh "$glob")  # set -e: no match ends the script here
+  echo "ci-e2e: selected: $(tr '\n' ' ' <<<"$selected")"
+fi
 sha=$(git rev-parse HEAD)
 dest="$HOME/.pi/artifacts/headroom/ci-e2e/$1"
 

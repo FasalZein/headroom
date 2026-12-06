@@ -12,7 +12,7 @@ cargo fmt --all --check
 # scripts/e2e-env.sh refuses to run outside CI unless HEADROOM_E2E_LOCAL=1 (AGENTS.md).
 grep -q 'HEADROOM_E2E_LOCAL' scripts/e2e-env.sh || { echo "verify: scripts/e2e-env.sh lost its CI-only guard" >&2; exit 1; }
 for f in scripts/e2e-*.sh; do
-  [ "$f" = scripts/e2e-env.sh ] && continue
+  case $f in scripts/e2e-env.sh | scripts/e2e-select.sh) continue ;; esac
   if ! grep -q '^source "$(dirname "$0")/e2e-env.sh"$' "$f" || ! grep -q 'isolated "' "$f"; then
     echo "verify: $f does not launch the app through scripts/e2e-env.sh isolated" >&2
     exit 1

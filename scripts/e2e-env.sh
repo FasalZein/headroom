@@ -67,7 +67,9 @@ e2e_wait_servers() {
       [ "$port" -ge 1024 ] && ports+=("$port")
     done
   done
-  for port in "${ports[@]}"; do
+  # ${a[@]+...}: bash 3.2 under set -u calls an empty array unbound (run 47638076458 killed every
+  # launch without a fake server: settings, login-item, popup).
+  for port in ${ports[@]+"${ports[@]}"}; do
     # A listening port is enough: some fake servers delay every answer on purpose (e2e-restart).
     until nc -z 127.0.0.1 "$port" 2>/dev/null; do
       [ "$SECONDS" -lt "$deadline" ] || { echo "e2e: fake server on port $port did not answer in 15 s" >&2; break; }
