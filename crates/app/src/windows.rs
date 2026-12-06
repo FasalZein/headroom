@@ -25,6 +25,9 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         credit: CREDIT,
         escape: reset_spend::escape,
         pin: pin_account,
+        flip: flip_display,
+        account: account_action,
+        provider: provider_action,
         update: crate::updates::ACTIONS,
     };
     view::popup::<Popup>(
@@ -153,6 +156,7 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
         thresholds: *lock(&THRESHOLDS),
+        prefs: *lock(&PREFS),
     });
     for a in model.sections.iter_mut().flat_map(|sec| sec.accounts.iter_mut()) {
         a.pinned = s.pinned.iter().any(|p| p.as_str() == a.id);
@@ -167,6 +171,77 @@ pub(super) static ACCOUNT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub(super) static THRESHOLDS: Mutex<headroom_core::AlertThresholds> =
     Mutex::new(headroom_core::AlertThresholds::DEFAULT);
 
+/// The display preferences (reset/amount formats, Privacy Mode, Default Tab, Unify), read at
+/// launch and after each change.
+pub(crate) static PREFS: Mutex<headroom_core::display::DisplayPrefs> =
+    Mutex::new(headroom_core::display::DisplayPrefs {
+        reset: headroom_core::display::ResetDisplay::Countdown,
+        amount: headroom_core::display::AmountDisplay::Left,
+        default_tab: headroom_core::display::DefaultTab::Priority,
+        privacy_mode: false,
+        unify: headroom_core::display::Unify {
+            claude: false,
+            codex: false,
+        },
+    });
+
+/// A click on a reset time or an amount (popup, Dashboard), the Privacy Mode switch: saves the
+/// toggled preference, then redraws every row on both tabs.
+pub(crate) fn flip_display(t: headroom::interact::Toggle) {
+    let saved = lock(&ctx().store)
+        .as_ref()
+        .map(|store| headroom::interact::toggle_saved(store, t));
+    match saved {
+        Some(Ok(p)) => {
+            *lock(&PREFS) = p;
+            eprintln!(
+                "headroom: display {t:?} -> reset {} amount {} privacy {}",
+                p.reset.key(),
+                p.amount.key(),
+                p.privacy_mode
+            );
+            ctx().app.update(|_, _| {});
+        }
+        Some(Err(e)) => eprintln!("headroom: display {t:?}: {e}"),
+        None => eprintln!("headroom: display {t:?}: no state store"),
+    }
+}
+
+/// An account header menu pick (popup; the Dashboard can reuse it). Rename, Sign in again,
+/// Replace key and Remove (with its confirm) open Settings > Accounts, where those editors live.
+pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction) {
+    use headroom::interact::AccountAction as A;
+    eprintln!("headroom: account menu {action:?}");
+    match action {
+        A::Refresh => start_round(Trigger::RefreshNow),
+        A::Pin(on) => pin_account(id, on),
+        A::Hide => {
+            let hidden = lock(&ctx().store)
+                .as_ref()
+                .map(|store| store.set_hidden(&AccountId::new(id), true));
+            match hidden {
+                Some(Ok(())) => settings_changed(),
+                Some(Err(e)) => eprintln!("headroom: hide {id}: {e}"),
+                None => eprintln!("headroom: hide {id}: no state store"),
+            }
+        }
+        A::Rename | A::SignInAgain | A::ReplaceKey | A::Remove => open_settings(),
+        // Not offered: the menu builds it only with a card renderer (can_share).
+        A::ShareScreenshot => {}
+    }
+}
+
+/// A Provider header menu pick.
+pub(crate) fn provider_action(provider: ProviderId, action: headroom::interact::ProviderAction) {
+    use headroom::interact::ProviderAction as P;
+    eprintln!("headroom: provider menu {} {action:?}", provider.key());
+    match action {
+        P::Refresh => start_round(Trigger::RefreshNow),
+        P::ManageAccounts => open_settings(),
+        P::Unify(on) => flip_display(headroom::interact::Toggle::Unify(provider, on)),
+    }
+}
+
 /// The chosen appearance (settings): 0 System, 1 Light, 2 Dark.
 pub(super) static APPEARANCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -174,6 +249,10 @@ pub(super) static APPEARANCE: std::sync::atomic::AtomicU8 = std::sync::atomic::A
 pub(super) fn load_view_settings(store: &Store) {
     match store.accounts() {
         Ok(a) => *lock(&ACCOUNT_ORDER) = a.into_iter().map(|a| a.id.to_string()).collect(),
+        Err(e) => eprintln!("headroom: {e}"),
+    }
+    match store.display_prefs() {
+        Ok(p) => *lock(&PREFS) = p,
         Err(e) => eprintln!("headroom: {e}"),
     }
     match store.settings() {
@@ -312,4 +391,106 @@ pub(super) fn open_add_account() {
     ctx()
         .app
         .update(|_, tx| settings::open_with(tx, settings::Tab::Accounts, true));
+}
+
+/// Test builds: the popup offscreen (Rune `--snap <png>`) from a fixed Snapshot under display
+/// preferences named by `state`: `default` (countdown, left), `flipped` (exact time, used),
+/// `privacy` (Privacy Mode on). scripts/snap-popup.sh renders each beside the mockup.
+#[cfg(feature = "test-endpoints")]
+pub(crate) fn snap_popup(state: &str) {
+    use headroom_core::display::{AmountDisplay, DisplayPrefs, ResetDisplay};
+    let mut prefs = DisplayPrefs::default();
+    match state {
+        "flipped" => {
+            prefs.reset = ResetDisplay::ExactTime;
+            prefs.amount = AmountDisplay::Used;
+        }
+        "privacy" => prefs.privacy_mode = true,
+        _ => {}
+    }
+    *lock(&PREFS) = prefs;
+    fn snap_view(_: &(), cx: &mut Cx<()>) -> El {
+        let (dark, _) = appearance(cx.system_dark());
+        let ink = hairline::Ink::of(dark);
+        hairline::focus_ring(cx, &ink);
+        let t = now().0;
+        let w = |id: &str, label: &str, pct: f64, ahead: i64, len: u64| headroom_core::UsageWindow {
+            id: id.into(),
+            label: label.into(),
+            percent_used: headroom_core::Percent::clamped(pct).expect("finite"),
+            resets_at: Some(UnixTime(t + ahead)),
+            duration_secs: Some(len),
+        };
+        let acct = |id: &str, provider, label: &str, plan: &str, windows| headroom_core::AccountSnapshot {
+            id: id.into(),
+            provider,
+            source: headroom_core::AccountSource::Detected,
+            label: label.into(),
+            status: headroom_core::AccountStatus::Ok(headroom_core::UsageReport {
+                reset_credits: None,
+                subscription: Some(plan.into()),
+                balances: Vec::new(),
+                windows,
+            }),
+        };
+        let snap = Snapshot {
+            taken_at: UnixTime(t - 30),
+            accounts: vec![
+                acct(
+                    "claude:work",
+                    ProviderId::Claude,
+                    "work@example.com",
+                    "Max",
+                    vec![
+                        w("five_hour", "Session", 41.0, 7_920, 18_000),
+                        w("seven_day", "Weekly", 86.0, 259_200, 604_800),
+                    ],
+                ),
+                acct(
+                    "codex:me",
+                    ProviderId::Codex,
+                    "Personal",
+                    "Plus",
+                    vec![
+                        w("primary", "5-hour", 22.0, 1_320, 18_000),
+                        w("secondary", "Weekly", 97.0, 86_400, 604_800),
+                    ],
+                ),
+            ],
+        };
+        let model = view::model(&view::Input {
+            snapshot: Some(&snap),
+            last_ok: &[],
+            retry_at: &|_| None,
+            broken_since: &|_| None,
+            reading: false,
+            interval_secs: 300,
+            order: &[ProviderId::Claude, ProviderId::Codex],
+            now: UnixTime(t),
+            h24: true,
+            sign_in: &SIGN_IN,
+            thresholds: headroom_core::AlertThresholds::DEFAULT,
+            prefs: *lock(&PREFS),
+        });
+        let actions = view::Actions {
+            refresh: || {},
+            sign_in: |_| {},
+            dashboard: || {},
+            settings: || {},
+            add_account: || {},
+            credit: CREDIT,
+            escape: |_| false,
+            pin: |_, _| {},
+            flip: |_| {},
+            account: |_, _| {},
+            provider: |_, _| {},
+            update: crate::updates::ACTIONS,
+        };
+        view::popup::<()>(&model, None, &ink, false, 700.0, &actions, None)
+    }
+    App::new(AppSpec {
+        fonts: &hairline::FONTS,
+        ..AppSpec::new("Headroom", (360.0, 900.0), || (), snap_view)
+    })
+    .run();
 }

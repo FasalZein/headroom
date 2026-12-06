@@ -102,6 +102,7 @@ pub(super) fn limits_of(
     stale: bool,
     h24: bool,
     thresholds: AlertThresholds,
+    prefs: &headroom_core::display::DisplayPrefs,
 ) -> Vec<Limit> {
     report
         .windows
@@ -110,11 +111,15 @@ pub(super) fn limits_of(
             let current = w.is_current(now);
             let elapsed = limits::elapsed_share(w.resets_at, w.duration_secs, now).filter(|_| current);
             let percent = current.then(|| w.percent_used.value());
+            let text = headroom::display::row_text(w, now, prefs.reset, prefs.amount, &Local, h24);
             Limit {
                 label: w.label.clone(),
                 percent,
                 elapsed,
-                reset: w.resets_at.and_then(|r| limits::reset_label(r, now, &Local, h24)),
+                amount: current.then_some(text.amount),
+                amount_tip: text.amount_tooltip,
+                reset: text.reset,
+                reset_tip: text.reset_tooltip,
                 pace: percent.zip(elapsed).map(|(p, e)| Pace::of(p, e).text()),
                 stale,
                 thresholds,
@@ -195,11 +200,11 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
     let stale = notice.is_some();
     AccountView {
         id: a.id.clone(),
-        label: a.label.clone(),
+        label: headroom::interact::shown_name(&a.label, &input.prefs),
         plan: report.and_then(|r| r.subscription.clone()),
         notice,
         limits: report
-            .map(|r| limits_of(r, now, stale, input.h24, input.thresholds))
+            .map(|r| limits_of(r, now, stale, input.h24, input.thresholds, &input.prefs))
             .unwrap_or_default(),
         balances: report
             .map(|r| r.balances.iter().map(balance_line).collect())
@@ -208,6 +213,16 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         can_spend: matches!(a.provider, ProviderId::Claude | ProviderId::Codex),
         spend: None,
         pinned: false,
+        menu: headroom::interact::AccountMenu {
+            pinned: false,
+            relogin: match a.source {
+                AccountSource::SignedIn if input.sign_in.contains(&a.provider) => headroom::interact::Relogin::SignIn,
+                AccountSource::SignedIn => headroom::interact::Relogin::ReplaceKey,
+                _ => headroom::interact::Relogin::None,
+            },
+            removable: a.source == AccountSource::SignedIn,
+            can_share: false,
+        },
     }
 }
 
@@ -229,6 +244,7 @@ pub fn model(input: &Input) -> Model {
         refreshing: input.reading,
         interval_secs: input.interval_secs,
         thresholds: input.thresholds,
+        prefs: input.prefs,
     };
     let Some(snapshot) = input.snapshot else {
         return done(Header::FirstFetch);
@@ -298,7 +314,7 @@ pub fn model(input: &Input) -> Model {
                 format!(
                     "Next refill: {} {} {} in {}",
                     a.provider.name(),
-                    a.label,
+                    headroom::interact::shown_name(&a.label, &input.prefs),
                     w.label.to_lowercase(),
                     limits::countdown(t.0 - input.now.0)
                 )
@@ -312,5 +328,6 @@ pub fn model(input: &Input) -> Model {
         refreshing: input.reading,
         interval_secs: input.interval_secs,
         thresholds: input.thresholds,
+        prefs: input.prefs,
     }
 }

@@ -181,6 +181,13 @@ pub struct Limit {
     pub pace: Option<String>,
     /// Shown at 45% opacity (last values of a failed read).
     pub stale: bool,
+    /// The amount under the display preferences ("58%" left, `display::row_text`); None shows
+    /// `percent` as used.
+    pub amount: Option<String>,
+    /// The other amount ("42% used"), the amount's tooltip.
+    pub amount_tip: Option<String>,
+    /// The reset in the other format, the reset's tooltip.
+    pub reset_tip: Option<String>,
     /// The user's warn and critical thresholds (Settings → Alerts).
     pub thresholds: AlertThresholds,
 }
@@ -256,13 +263,36 @@ pub fn usage_bar(key: &str, limit: &Limit, ink: &Ink) -> El {
 
 /// The shared limit row: label 88 · bar · % 34 · reset 70, gap 10, height 22.
 pub fn limit_row(key: &str, limit: &Limit, ink: &Ink) -> El {
+    limit_row_with::<()>(key, limit, ink, None)
+}
+
+/// `limit_row` with OpenUsage's interactions: a click on the amount or the reset runs `flip`
+/// (`interact::Toggle::Amount` / `Reset`); the amount, the reset and the bar (pace) show the
+/// other reading as a tooltip after 400 ms (the window's kit `HelpLook`).
+pub fn limit_row_with<S: 'static>(
+    key: &str,
+    limit: &Limit,
+    ink: &Ink,
+    flip: Option<fn(crate::interact::Toggle)>,
+) -> El {
+    use crate::interact::Toggle;
+    let tip = |e: El, t: &Option<String>| match t {
+        Some(t) => e.help(t.clone()).help_delay(crate::kit::controls::TOOLTIP_DELAY_SECS),
+        None => e,
+    };
+    let click = |e: El, t: Toggle| match flip {
+        Some(f) => e.role("button").on_press_tx(move |_: &mut S, _: &mut rune::Tx| f(t)),
+        None => e,
+    };
     let level = limit.level();
     let percent = match limit.percent {
-        Some(p) => text(format!("{}%", p.round())).font(if level == Level::Critical {
-            ty::FIGURE_CRIT
-        } else {
-            ty::FIGURE
-        }),
+        Some(p) => {
+            text(limit.amount.clone().unwrap_or_else(|| format!("{}%", p.round()))).font(if level == Level::Critical {
+                ty::FIGURE_CRIT
+            } else {
+                ty::FIGURE
+            })
+        }
         None => text("–").font(ty::FIGURE),
     };
     let r = row()
@@ -280,24 +310,32 @@ pub fn limit_row(key: &str, limit: &Limit, ink: &Ink) -> El {
                 .single_line()
                 .truncate(),
         )
-        .child(usage_bar(key, limit, ink))
-        .child(
-            percent
-                .key(format!("{key}-pct"))
-                .color(ink.figure(level))
-                .w(space::COL_PERCENT)
-                .align(Align::End)
-                .single_line(),
-        )
-        .child(
-            text(limit.reset.clone().unwrap_or_default())
-                .key(format!("{key}-reset"))
-                .font(ty::FIGURE)
-                .color(ink.muted)
-                .w(space::COL_RESET)
-                .align(Align::End)
-                .single_line(),
-        );
+        .child(tip(usage_bar(key, limit, ink), &limit.pace))
+        .child(click(
+            tip(
+                percent
+                    .key(format!("{key}-pct"))
+                    .color(ink.figure(level))
+                    .w(space::COL_PERCENT)
+                    .align(Align::End)
+                    .single_line(),
+                &limit.amount_tip,
+            ),
+            Toggle::Amount,
+        ))
+        .child(click(
+            tip(
+                text(limit.reset.clone().unwrap_or_default())
+                    .key(format!("{key}-reset"))
+                    .font(ty::FIGURE)
+                    .color(ink.muted)
+                    .w(space::COL_RESET)
+                    .align(Align::End)
+                    .single_line(),
+                &limit.reset_tip,
+            ),
+            Toggle::Reset,
+        ));
     if limit.stale { r.opacity(STALE) } else { r }
 }
 

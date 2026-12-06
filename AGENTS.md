@@ -363,7 +363,8 @@ Provider must choose). Settings offscreen: `scripts/snap-settings.sh <out> [acco
 build, `HEADROOM_SNAP_SETTINGS=<page>` seeds a temp store and renders through Rune `--snap`; no title bar, headless ignores
 `fit_content_height` so the script trims the empty bottom). Tooltips: `El::help` + `kit::TOOLTIP_DELAY_SECS` (400 ms); the
 bubble look is `kit::tooltip_look`, installed by `hairline::focus_ring`; CI proof `scripts/e2e-tooltip-macos.sh`.
-Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
+Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy]` (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
+`windows::snap_popup`: a fixed Snapshot under each display-preference state, light + dark). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
 <png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).
 
 ## Icon

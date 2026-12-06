@@ -68,6 +68,9 @@ pub fn sheet(dark: bool) -> El {
         pace: None,
         stale: false,
         thresholds: AlertThresholds::DEFAULT,
+        amount: None,
+        amount_tip: None,
+        reset_tip: None,
     };
     col()
         .w(720.0)

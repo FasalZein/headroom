@@ -89,6 +89,18 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             ),
             ink,
         ))
+        .child(setting_row(
+            "privacy",
+            "Privacy Mode",
+            Some("Hides account names and e-mails in every Headroom window."),
+            switch(
+                "privacy-switch",
+                crate::windows::PREFS.lock().is_ok_and(|p| p.privacy_mode),
+                ink,
+            )
+            .on_press(|_: &mut State| crate::windows::flip_display(headroom::interact::Toggle::Privacy)),
+            ink,
+        ))
         .child(updates_row(ink))
 }
 

@@ -116,7 +116,8 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                 .single_line(),
         );
     }
-    let (id, pinned, pin) = (a.id.clone(), a.pinned, actions.pin);
+    let (id, pinned, pin, on_account) = (a.id.clone(), a.pinned, actions.pin, actions.account);
+    let menu = headroom::interact::AccountMenu { pinned, ..a.menu };
     let mut c = col().key(format!("acct-{k}")).w_full().gap(0.0).child(
         row()
             .key(format!("acct-{k}-head"))
@@ -130,31 +131,35 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                     .key(format!("acct-{k}-pinned"))
                     .single_line()
             }))
-            // Secondary click: "Pin to menu bar" / "Unpin from menu bar". Where Rune has no native
+            // Secondary click: the account menu (interact::account_menu). Where Rune has no popup
             // menu (Linux) the click toggles the pin directly.
             .on_secondary_press(move |_: &mut S, at, tx| {
                 if !rune::popup_menu_supported() {
                     return pin(&id, !pinned);
                 }
-                let title = if pinned {
-                    "Unpin from menu bar"
-                } else {
-                    "Pin to menu bar"
-                };
-                let menu = rune::PopupMenu::new().item(rune::PopupItem::new("pin", title));
+                let entries = headroom::interact::account_menu(menu);
                 let id = id.clone();
-                tx.popup_menu(menu, at, move |_: &mut S, picked, _| {
-                    if picked == Some("pin") {
-                        pin(&id, !pinned);
-                    }
-                });
+                tx.popup_menu(
+                    headroom::interact::popup_menu(&entries),
+                    at,
+                    move |_: &mut S, picked, _| {
+                        if let Some(action) = headroom::interact::picked(&entries, picked) {
+                            on_account(&id, action);
+                        }
+                    },
+                );
             }),
     );
     if let Some(n) = &a.notice {
         c = c.child(notice_el::<S>(&format!("acct-{k}-notice"), n, ink, actions));
     }
     for (i, l) in a.limits.iter().enumerate() {
-        c = c.child(hairline::limit_row(&format!("acct-{k}-w{i}"), l, ink));
+        c = c.child(hairline::limit_row_with::<S>(
+            &format!("acct-{k}-w{i}"),
+            l,
+            ink,
+            Some(actions.flip),
+        ));
     }
     if a.notice.is_none() && a.limits.is_empty() && a.balances.is_empty() {
         c = c.child(label(NO_WINDOWS, ty::SMALL, ink.muted).key(format!("acct-{k}-none")));
@@ -249,6 +254,7 @@ pub fn popup<S: 'static>(
         .max_h(max_list_h)
         .scroll(ScrollSpec::default());
     for s in &m.sections {
+        let (provider, prefs, on_provider) = (s.provider, m.prefs, actions.provider);
         list = list.child(hairline::hairline(&format!("hair-{}", s.provider.key()), ink));
         let mut sec = col()
             .key(format!("prov-{}", s.provider.key()))
@@ -259,8 +265,24 @@ pub fn popup<S: 'static>(
             .gap(space::ITEM)
             .child(
                 row()
+                    .key(format!("prov-{}-head", s.provider.key()))
                     .gap(6.0)
                     .items_center()
+                    .on_secondary_press(move |_: &mut S, at, tx| {
+                        if !rune::popup_menu_supported() {
+                            return;
+                        }
+                        let entries = headroom::interact::provider_menu(provider, &prefs);
+                        tx.popup_menu(
+                            headroom::interact::popup_menu(&entries),
+                            at,
+                            move |_: &mut S, picked, _| {
+                                if let Some(action) = headroom::interact::picked(&entries, picked) {
+                                    on_provider(provider, action);
+                                }
+                            },
+                        );
+                    })
                     .child(headroom::kit::provider_badge(s.provider, 14.0, ink.ink))
                     .child(
                         label(s.provider.name(), ty::PROVIDER, ink.ink).key(format!("prov-{}-name", s.provider.key())),
@@ -306,6 +328,31 @@ pub fn popup<S: 'static>(
             .child(close_after::<S>(
                 hairline::button_sm("settings", "Settings", ink),
                 actions.settings,
-            )),
+            ))
+            .child(footer_menu::<S>(m.prefs.privacy_mode, ink, actions.flip)),
     )
+}
+
+/// The footer's More menu: the manual Privacy Mode switch (checked while on). Where Rune has no
+/// popup menu (Linux) a click flips it directly.
+fn footer_menu<S: 'static>(privacy: bool, ink: &Ink, flip: fn(headroom::interact::Toggle)) -> El {
+    use headroom::interact::Toggle;
+    headroom::kit::icon_button(
+        "footer-more",
+        headroom::kit::UiIcon::More,
+        "More",
+        headroom::kit::Look::Rest,
+        ink,
+    )
+    .on_press_tx(move |_: &mut S, tx: &mut Tx| {
+        if !rune::popup_menu_supported() {
+            return flip(Toggle::Privacy);
+        }
+        let menu = rune::PopupMenu::new().item(rune::PopupItem::new("privacy", "Privacy Mode").checked(privacy));
+        tx.popup_menu(menu, "footer-more", move |_: &mut S, picked, _| {
+            if picked == Some("privacy") {
+                flip(Toggle::Privacy);
+            }
+        });
+    })
 }

@@ -48,6 +48,8 @@ pub struct Input<'a> {
     pub sign_in: &'a [ProviderId],
     /// The user's warn and critical thresholds (Settings → Alerts).
     pub thresholds: AlertThresholds,
+    /// Reset and amount formats, Privacy Mode (`headroom::interact`).
+    pub prefs: headroom_core::display::DisplayPrefs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +95,8 @@ pub struct AccountView {
     pub spend: Option<SpendView>,
     /// A Pinned Account: its percent shows in the menu bar (set from the store after `model`).
     pub pinned: bool,
+    /// What the account header's right-click menu offers (`interact::account_menu`).
+    pub menu: headroom::interact::AccountMenu,
 }
 
 /// The Reset Credit panel of one Account (docs/design.md, Reset credit).
@@ -149,6 +153,9 @@ pub struct Model {
     pub interval_secs: u64,
     /// The user's warn and critical thresholds (Settings → Alerts).
     pub thresholds: AlertThresholds,
+    /// The display preferences: the footer menu shows Privacy Mode checked, the Provider menu the
+    /// Unify switch.
+    pub prefs: headroom_core::display::DisplayPrefs,
 }
 
 /// Actions the popup's controls run.
@@ -165,6 +172,12 @@ pub struct Actions {
     pub escape: fn(&[String]) -> bool,
     /// Pins (true) or unpins an Account to the menu bar (account header context menu).
     pub pin: fn(&str, bool),
+    /// A click on a reset time or an amount: flips every row's format (persisted).
+    pub flip: fn(headroom::interact::Toggle),
+    /// An account header menu pick, by Account id.
+    pub account: fn(&str, headroom::interact::AccountAction),
+    /// A Provider header menu pick.
+    pub provider: fn(ProviderId, headroom::interact::ProviderAction),
     pub update: UpdateActions,
 }
 
@@ -186,12 +199,77 @@ pub struct CreditActions {
 mod tests {
     use super::{Header, Input, as_stored, model};
     use headroom::limits::Level;
+    use headroom_core::display::{AmountDisplay, DisplayPrefs, ResetDisplay};
     use headroom_core::{
         AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Percent, ProviderId,
         Snapshot, UnixTime, UsageReport, UsageWindow,
     };
     use hegel::TestCase;
     use hegel::generators as gs;
+
+    // Requirement (docs/spec.md, Display preferences + Privacy Mode; OpenUsage click-to-flip): every
+    // limit row shows the amount and reset in the stored formats with the other format as its
+    // tooltip (display::row_text), and while Privacy Mode is on no Account name is shown.
+    #[hegel::test(test_cases = 300)]
+    fn rows_follow_display_prefs_and_privacy_mode(tc: TestCase) {
+        let now = 1_800_000_000i64;
+        let pct = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+        let ahead = tc.draw(gs::integers::<i64>().min_value(1).max_value(40_000_000));
+        let prefs = DisplayPrefs {
+            reset: tc.draw(gs::sampled_from(vec![ResetDisplay::Countdown, ResetDisplay::ExactTime])),
+            amount: tc.draw(gs::sampled_from(vec![AmountDisplay::Used, AmountDisplay::Left])),
+            privacy_mode: tc.draw(gs::booleans()),
+            ..DisplayPrefs::default()
+        };
+        let w = UsageWindow {
+            id: "w".into(),
+            label: "Weekly".into(),
+            percent_used: Percent::clamped(pct).expect("finite"),
+            resets_at: Some(UnixTime(now + ahead)),
+            duration_secs: Some(604_800),
+        };
+        let snapshot = Snapshot {
+            taken_at: UnixTime(now),
+            accounts: vec![AccountSnapshot {
+                id: "codex:a".into(),
+                provider: ProviderId::Codex,
+                source: AccountSource::Detected,
+                label: "a@example.com".into(),
+                status: AccountStatus::Ok(UsageReport {
+                    reset_credits: None,
+                    subscription: None,
+                    balances: Vec::new(),
+                    windows: vec![w.clone()],
+                }),
+            }],
+        };
+        let m = model(&Input {
+            snapshot: Some(&snapshot),
+            last_ok: &[],
+            retry_at: &|_| None,
+            reading: false,
+            interval_secs: 300,
+            order: &[ProviderId::Codex],
+            now: UnixTime(now),
+            broken_since: &|_| None,
+            h24: true,
+            sign_in: &[],
+            thresholds: AlertThresholds::DEFAULT,
+            prefs,
+        });
+        let a = &m.sections[0].accounts[0];
+        let want = headroom::display::row_text(&w, UnixTime(now), prefs.reset, prefs.amount, &chrono::Local, true);
+        let l = &a.limits[0];
+        assert_eq!(l.amount.as_deref(), Some(want.amount.as_str()));
+        assert_eq!(l.amount_tip, want.amount_tooltip);
+        assert_eq!(l.reset, want.reset);
+        assert_eq!(l.reset_tip, want.reset_tooltip);
+        assert_eq!(a.label == headroom::privacy::MASK, prefs.privacy_mode, "{}", a.label);
+        if prefs.privacy_mode {
+            // No name anywhere in the popup, the header's next refill included.
+            assert!(!format!("{m:?}").contains("a@example.com"), "{m:?}");
+        }
+    }
 
     // Requirement (#2, story 11; #21 criterion 3): the popup shows no percent for a window whose
     // Window Reset time has passed (reset <= now); a window whose reset is ahead, or that reports
@@ -248,6 +326,7 @@ mod tests {
             h24: true,
             sign_in: &[],
             thresholds: AlertThresholds::DEFAULT,
+            prefs: DisplayPrefs::default(),
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());
@@ -341,6 +420,7 @@ mod tests {
             h24: true,
             sign_in: &[],
             thresholds: t,
+            prefs: DisplayPrefs::default(),
         });
         // A window is current until its reset time has come (a reset at now has passed).
         let current = |reset: &Option<i64>| reset.is_none_or(|r| r > now);
