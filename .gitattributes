@@ -1,0 +1,3 @@
+# Signed update fixtures are byte-exact: SHA256SUMS hashes and minisign signatures break if a Windows checkout
+# converts them to CRLF (CI run 47649175430: BadSignature on windows-latest).
+crates/core/tests/fixtures/update/** -text
