@@ -82,7 +82,8 @@ window() { # <min width>: a viewable top-level window at least that wide
     [ "${w:-0}" -ge "$1" ] && { echo "$id"; return; }
   done
 }
-key() { xdotool key --window "$win" --clearmodifiers "$@"; sleep 0.4; }
+# To the focused window (xdotool --window would send synthetic events, which winit drops).
+key() { xdotool key --clearmodifiers "$@"; sleep 0.4; }
 # Tab through the window until <menu key> logs <pattern>; at most <n> Tabs.
 tab_to_menu() { # <menu key> <pattern> <n>
   local m i
@@ -103,6 +104,11 @@ sleep 10
 win=$(window 300); [ -n "$win" ] || fail "no popup window"
 focus_win
 import -window root "$out/1-popup.png"
+# The Default Tab is Priority (no Provider headers): Tab to All usage (refresh, Priority, All usage)
+# and press it.
+key Tab; key Tab; key Tab; key space
+sleep 1
+import -window root "$out/1b-popup-all-usage.png"
 tab_to_menu Menu 'provider menu open' 8 || fail "the Menu key never opened the Provider menu"
 wait_log 'in-window menu open (dashboard false' 5 || fail "the Provider menu did not open in the window"
 ok "Menu key on the Provider header: the Provider menu opens in the popup"
