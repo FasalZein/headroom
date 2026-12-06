@@ -84,13 +84,28 @@ grep -q "sni-host: drew $item" "$out/sni-host.log" || fail "sni-host did not dra
 sleep 1
 import -window root "$out/1-tray.png"
 
+# The first refresh changes the item's title ("Headroom" -> "–"), and the host then destroys and
+# redraws its label and shrinks its window. A click during that redraw is lost: wait until the
+# host has drawn nothing new for 2 s (at most 20 s).
+draws=-1
+for _ in $(seq 10); do
+  now=$(grep -c 'sni-host: drew' "$out/sni-host.log" || true)
+  [[ $now == "$draws" ]] && break
+  draws=$now
+  sleep 2
+done
 # Click the item in the host window (top-left of the display); the host calls Activate(x, y).
+# Geometry is read just before each click, as the window resizes with the title.
 host=$(xdotool search --name '^sni-host$' | head -1)
 [[ -n $host ]] || fail "no sni-host window"
-eval "$(xdotool getwindowgeometry --shell "$host")"
 before=$(xwininfo -root -children | grep -c '^ *0x' || true)
-xdotool mousemove --sync $((X + 12)) $((Y + HEIGHT / 2)) click 1
-grep -q 'sni-host: Activate' "$out/sni-host.log" || sleep 1
+for attempt in 1 2 3; do
+  eval "$(xdotool getwindowgeometry --shell "$host")"
+  echo "click $attempt at $((X + 12)),$((Y + HEIGHT / 2)) (host $X,$Y ${WIDTH}x$HEIGHT)" | tee -a "$out/dbus.txt"
+  xdotool mousemove --sync $((X + 12)) $((Y + HEIGHT / 2)) click 1
+  for _ in $(seq 8); do grep -q 'sni-host: Activate' "$out/sni-host.log" && break; sleep 0.25; done
+  grep -q 'sni-host: Activate' "$out/sni-host.log" && break
+done
 grep -q 'sni-host: Activate' "$out/sni-host.log" || fail "the click did not reach the host"
 
 # The popup: a new mapped top-level window whose right edge is at the right screen edge, near the top.

@@ -21,7 +21,7 @@ dest="$HOME/.pi/artifacts/headroom/ci-e2e/$1"
 find_run() { # <event>
   local id
   for _ in $(seq 60); do
-    id=$(gh run list --workflow e2e.yml --branch "$branch" --commit "$sha" --event "$1" -L 1 --json databaseId -q '.[0].databaseId')
+    id=$(gh run list --workflow e2e.yml --branch "$branch" --commit "$sha" --event "$1" -L 1 --json databaseId -q '.[0].databaseId' || true)
     [[ -n $id && $id != "$2" ]] && { echo "$id"; return; }
     sleep 5
   done
