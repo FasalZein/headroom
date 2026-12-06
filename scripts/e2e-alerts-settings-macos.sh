@@ -102,7 +102,8 @@ popup_times() {
 # 1. Alerts: both switches off by default, each click stores it on, kept after a restart.
 start alerts
 shot 01-alerts-default
-[ "$(q 'SELECT notify_burning_fast, notify_use_it_or_lose_it FROM settings')" = "0|0" ] || fail "defaults $(q 'SELECT notify_burning_fast, notify_use_it_or_lose_it FROM settings')"
+# No settings row until the first save means the defaults (both off).
+case "$(q 'SELECT notify_burning_fast, notify_use_it_or_lose_it FROM settings')" in "" | "0|0") ;; *) fail "defaults $(q 'SELECT notify_burning_fast, notify_use_it_or_lose_it FROM settings')" ;; esac
 click_at 671 263
 [ "$(q 'SELECT notify_burning_fast FROM settings')" = 1 ] || fail "Burning fast click not stored"
 click_at 671 308
