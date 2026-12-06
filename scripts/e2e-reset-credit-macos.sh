@@ -50,10 +50,26 @@ control '{"status":200,"used":91,"weekly":40,"credits":2}'
 python3 scripts/fake-codex-server.py "$port" "$tmp/srv" &
 pids+=($!)
 
+# The credit rows are on All usage; the popup opens on its Default Tab (Priority unless set), so
+# each state store starts with Default Tab All usage. A first launch with no login creates it.
+mkdir -p "$tmp/nologin"
+all_usage() { # <RUNE_DIRS_ROOT>
+  local db="$1/data/io.github.fasalzein.headroom/state.sqlite3" p
+  if [ ! -f "$db" ]; then
+    isolated "$tmp/home" CODEX_HOME="$tmp/nologin" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$1" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
+    p=$!
+    for _ in $(seq 80); do sqlite3 "$db" "SELECT 1 FROM display_prefs LIMIT 1" >/dev/null 2>&1 && break; sleep 0.25; done
+    sleep 1; kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
+  fi
+  sqlite3 "$db" "INSERT OR REPLACE INTO display_prefs (id, reset_display, amount_display, default_tab, privacy_mode, unify_claude, unify_codex) VALUES (1, 'countdown', 'left', 'all_usage', 0, 0, 0)" \
+    || fail "cannot set the Default Tab in $db"
+}
 app=
 start() { # <mode>
+  local root=${ROOT:-$tmp/root-$RANDOM}
+  all_usage "$root"
   isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
-    HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="${ROOT:-$tmp/root-$RANDOM}" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
+    HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")
   sleep 3
@@ -230,6 +246,7 @@ python3 scripts/fake-claude-server.py "$cport" "$tmp/csrv" &
 pids+=($!)
 for mode in light dark; do
   export ROOT="$tmp/root-claude-$mode"
+  all_usage "$ROOT"
   isolated "$tmp/home" CODEX_HOME="$tmp/nocodex" CLAUDE_CONFIG_DIR="$tmp/claude" HEADROOM_CLAUDE_BASE_URL="http://127.0.0.1:$cport" \
     HEADROOM_APPEARANCE="$mode" HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$ROOT" \
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
