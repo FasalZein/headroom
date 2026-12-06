@@ -12,6 +12,7 @@
 mod dashboard;
 mod device_sign_in;
 mod grok_sign_in;
+mod hotkey;
 mod notices;
 mod place;
 mod reset_spend;
@@ -186,6 +187,8 @@ fn init() -> Popup {
 fn poll(s: &mut Popup, _: f64, tx: &mut Tx) -> bool {
     if !s.fonts_added {
         s.fonts_added = true;
+        // Registration needs the running app: the first poll is the first moment it runs.
+        hotkey::apply_stored();
         for font in hairline::FONTS {
             eprintln!("headroom: font families {:?}", tx.add_font(font));
         }

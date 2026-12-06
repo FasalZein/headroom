@@ -77,6 +77,8 @@ pub struct State {
     login_item: rune::LoginItemStatus,
     /// A running sign-in's progress line (device code, waiting, done), shown in the sheet.
     sign_in: Option<String>,
+    /// The global shortcut recorder (General).
+    shortcut: rune_headless::ShortcutRecorderState,
     /// A row drag in progress: (row index it started on, index it would land on).
     drag: Option<(usize, usize)>,
 }
@@ -163,6 +165,7 @@ fn init(tab: Tab) -> State {
         login_item: rune::LoginItemStatus::Disabled,
         sign_in: None,
         drag: None,
+        shortcut: rune_headless::ShortcutRecorderState::new(crate::hotkey::current()),
     };
     reload(&mut s);
     s

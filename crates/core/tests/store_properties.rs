@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::{Datelike, Months, NaiveDate};
 use headroom_core::{
     AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, Appearance, CivilDate, HistorySample,
-    Percent, PopupCorner, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule,
-    Settings, Snapshot, Store, UnixTime, UsageReport, UsageWindow,
+    Percent, PopupCorner, PopupShortcut, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate,
+    RenewalSchedule, Settings, Snapshot, Store, UnixTime, UsageReport, UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -108,6 +108,13 @@ fn accounts_settings_and_renewals_survive_reopen(tc: TestCase) {
         linux_popup_corner: tc.draw(gs::sampled_from(PopupCorner::ALL.to_vec())),
         history_retention_days: tc.draw(gs::integers::<u16>()),
         appearance: tc.draw(gs::sampled_from(Appearance::ALL.to_vec())),
+        popup_shortcut: match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => PopupShortcut::Default,
+            1 => PopupShortcut::Off,
+            _ => {
+                PopupShortcut::Custom(tc.draw(gs::sampled_from(vec!["ctrl+alt+u".to_owned(), "super+shift+h".into()])))
+            }
+        },
     };
     let renewals: Vec<RenewalDate> = accounts
         .iter()

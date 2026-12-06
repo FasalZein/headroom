@@ -2,6 +2,7 @@
 
 use super::*;
 use headroom::login_item;
+use headroom_core::PopupShortcut;
 
 pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
     let secs = s.settings.refresh_interval.secs();
@@ -51,6 +52,7 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             ink,
         ))
         .child(pinned_row(s, ink))
+        .child(shortcut_row(s, ink))
         .child(setting_row(
             "appearance",
             "Appearance",
@@ -120,6 +122,69 @@ pub(super) fn toggle_pin(s: &mut State, id: &AccountId) {
         Err(e) => Err(e.to_string()),
     });
     crate::settings_changed();
+}
+
+/// "Open Headroom": the global shortcut that toggles the popup. Click the field, press the keys;
+/// Escape cancels, Backspace or Clear removes it.
+pub(super) fn shortcut_row(s: &State, ink: &Ink) -> El {
+    let r = &s.shortcut;
+    let caps = r.keycaps();
+    let shown = if !caps.is_empty() {
+        caps.join("")
+    } else if r.is_recording() {
+        "Press shortcut".into()
+    } else {
+        "None".into()
+    };
+    let visual = row()
+        .h(26.0)
+        .min_w(120.0)
+        .px(10.0)
+        .radius(space::RADIUS_CONTROL)
+        .items_center()
+        .fill(if r.is_recording() { ink.sel } else { ink.btn })
+        .child(hairline::label(shown, ty::SMALL, ink.ink).single_line());
+    let recorder = rune_headless::ShortcutRecorder::new("shortcut", r, visual, |s: &mut State| &mut s.shortcut)
+        .label("Open Headroom")
+        .on_change(|s: &mut State, next, _| change_shortcut(s, next))
+        .build();
+    let clear = row()
+        .key("shortcut-clear")
+        .h(26.0)
+        .px(10.0)
+        .radius(space::RADIUS_CONTROL)
+        .items_center()
+        .fill(ink.btn)
+        .role("button")
+        .label("Clear shortcut")
+        .child(hairline::label("Clear", ty::SMALL, ink.ink))
+        .on_press(|s: &mut State| {
+            let result = change_shortcut(s, None);
+            s.shortcut.finish_change(None, result);
+        });
+    let sub = match r.error() {
+        Some(e) => rune_headless::shortcut_error_message(e, r.refused()),
+        None => "Opens and closes the popup from any app.".into(),
+    };
+    setting_row(
+        "shortcut",
+        "Open Headroom",
+        Some(&sub),
+        row().gap(6.0).items_center().child(recorder).child(clear),
+        ink,
+    )
+}
+
+/// Registers the recorded shortcut (None: clears it) and saves it once the OS took it.
+fn change_shortcut(s: &mut State, next: Option<&rune::Shortcut>) -> Result<(), rune::ShortcutError> {
+    crate::hotkey::apply(next)?;
+    let setting = match next {
+        None => PopupShortcut::Off,
+        Some(n) if n.to_string() == crate::hotkey::default_accelerator() => PopupShortcut::Default,
+        Some(n) => PopupShortcut::Custom(n.to_string()),
+    };
+    save_settings(s, |st| st.popup_shortcut = setting);
+    Ok(())
 }
 
 /// A 34 × 20 switch.

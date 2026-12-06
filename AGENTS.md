@@ -144,6 +144,12 @@ ubuntu-latest for every push and pull request.
   (log lines `tray item shown` / `tray title …`; menu-bar screenshots can catch another run's item, or miss ours
   behind the notch). `scripts/e2e-tray-pins-macos.sh <out-dir>`: Codex + OpenRouter, nothing pinned → tightest;
   pins stored, relaunch → "<OpenRouter %>  55%", Settings General screenshot.
+- Global shortcut (`crates/app/src/hotkey.rs`): Rune's own global shortcuts at the pinned rev
+  (`AppHandle::register_shortcut`; Carbon hotkey on macOS, no Accessibility permission), registered at the first
+  poll from `settings.popup_shortcut` (migration 10: NULL = platform default, '' = off, else Rune accelerator
+  text). Settings → General uses rune-headless's `ShortcutRecorder`; a change registers the new chord before
+  releasing the old one and saves only when the OS took it. `scripts/e2e-hotkey-macos.sh` posts ⌘⇧U to the HID
+  stream (`scripts/hotkey.swift`) with Finder frontmost: CI only (refuses without CI=true).
 - Notifications: core `notify` (one fn per rule; `Notifier::observe` → `Alert`s with a `LedgerKey`; `notify_each`
   marks each in the store's notification ledger and posts it before marking the next), app `notices.rs` (rune-notify
   post after every published read; a click opens the popup with that Account first). At launch the Notifier is rebuilt

@@ -91,6 +91,9 @@ const MIGRATIONS: &[&str] = &[
     // 9: the Account's place among the Pinned Accounts the tray title shows (lowest first).
     // NULL: not pinned. The tray_mode and pinned_providers columns of schema 3 are no longer read.
     "ALTER TABLE accounts ADD COLUMN pin INTEGER;",
+    // 10: the global shortcut that toggles the popup. NULL: the platform default; '': none;
+    // else an accelerator ("super+shift+u").
+    "ALTER TABLE settings ADD COLUMN popup_shortcut TEXT;",
 ];
 
 /// The schema version this build writes.
@@ -218,6 +221,36 @@ impl Appearance {
     }
 }
 
+/// The global shortcut that toggles the popup (Settings → General).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PopupShortcut {
+    /// The platform's default (⌘⇧U on macOS, Ctrl+Shift+U on Windows, Ctrl+Alt+U on Linux).
+    Default,
+    /// Cleared by the user: no global shortcut.
+    Off,
+    /// A recorded accelerator in Rune's `Shortcut` text form, such as `ctrl+alt+h`. Never empty.
+    Custom(String),
+}
+
+impl PopupShortcut {
+    /// The stored column value: NULL for Default, '' for Off.
+    fn column(&self) -> Option<&str> {
+        match self {
+            PopupShortcut::Default => None,
+            PopupShortcut::Off => Some(""),
+            PopupShortcut::Custom(a) => Some(a),
+        }
+    }
+
+    fn from_column(v: Option<String>) -> Self {
+        match v {
+            None => PopupShortcut::Default,
+            Some(a) if a.is_empty() => PopupShortcut::Off,
+            Some(a) => PopupShortcut::Custom(a),
+        }
+    }
+}
+
 /// Why a pin was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinRefused {
@@ -240,6 +273,7 @@ pub struct Settings {
     /// Days usage history samples are kept (default 90).
     pub history_retention_days: u16,
     pub appearance: Appearance,
+    pub popup_shortcut: PopupShortcut,
 }
 
 impl Default for Settings {
@@ -253,6 +287,7 @@ impl Default for Settings {
             linux_popup_corner: PopupCorner::TopRight,
             history_retention_days: 90,
             appearance: Appearance::System,
+            popup_shortcut: PopupShortcut::Default,
         }
     }
 }
@@ -649,7 +684,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                        linux_popup_corner, history_retention_days, appearance
+                        linux_popup_corner, history_retention_days, appearance, popup_shortcut
                  FROM settings WHERE id = 1",
                 [],
                 |r| {
@@ -661,12 +696,13 @@ impl Store {
                         r.get::<_, String>(4)?,
                         r.get::<_, u16>(5)?,
                         r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(sql("read settings"))?;
-        let Some((interval, thresholds, lead, login, corner, retention, appearance)) = row else {
+        let Some((interval, thresholds, lead, login, corner, retention, appearance, shortcut)) = row else {
             return Ok(Settings::default());
         };
         Ok(Settings {
@@ -679,6 +715,7 @@ impl Store {
                 .ok_or_else(|| bad("settings.linux_popup_corner", &corner))?,
             history_retention_days: retention,
             appearance: Appearance::from_key(&appearance).ok_or_else(|| bad("settings.appearance", &appearance))?,
+            popup_shortcut: PopupShortcut::from_column(shortcut),
         })
     }
 
@@ -687,11 +724,11 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                                       linux_popup_corner, history_retention_days, appearance)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                                       linux_popup_corner, history_retention_days, appearance, popup_shortcut)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
                    renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
-                   history_retention_days = ?6, appearance = ?7",
+                   history_retention_days = ?6, appearance = ?7, popup_shortcut = ?8",
                 params![
                     s.refresh_interval.secs(),
                     thresholds,
@@ -699,7 +736,8 @@ impl Store {
                     s.launch_at_login,
                     s.linux_popup_corner.key(),
                     s.history_retention_days,
-                    s.appearance.key()
+                    s.appearance.key(),
+                    s.popup_shortcut.column()
                 ],
             )
             .map_err(sql("save settings"))?;
