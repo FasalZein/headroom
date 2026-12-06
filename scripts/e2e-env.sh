@@ -51,6 +51,10 @@ isolated() {
     RUNE_CREDENTIALS=memory RUNE_LOGIN_ITEM=memory "$@"
 }
 
+# Every python3 the script starts (fake servers, helpers) loads scripts/e2e-python/sitecustomize.py:
+# no host-name lookup, so macOS shows no local-network dialog.
+export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-python${PYTHONPATH:+:$PYTHONPATH}"
+
 # Waits (at most 15 s in total) until every local fake server named in the arguments
 # (http://127.0.0.1:<port>, port 1024 and up; :9 and other low ports stand for "closed") answers an
 # HTTP request. On a cold CI runner a Python fake server can take seconds to start, and the app's
