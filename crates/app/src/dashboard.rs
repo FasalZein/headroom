@@ -7,7 +7,8 @@
 //! the burn chart drawer) go between the header and the body and into `limit_el`; the month
 //! calendar (#26) goes at the top of `rail`, above Renewals.
 
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use headroom::calendar::{self, Mark};
 use headroom::hairline::{self, Ink, label, space, ty};
 use headroom::limits::{self, Level, WARN_AT};
 use headroom::metrics::{self, StatusCounts};
@@ -30,6 +31,10 @@ const COL_REFILL: f32 = 90.0;
 const COL_RENEWS: f32 = 110.0;
 /// Rows listed per rail metric.
 const RAIL_ROWS: usize = 5;
+/// Calendar day cell width: the rail's inner width over 7 columns.
+const DAY_W: f32 = (RAIL_W - 2.0 * SECTION) / 7.0;
+/// Today's day number (docs/design.md Calendar: `fill-t` 600).
+const TODAY: rune::TextStyle = rune::TextStyle::new(13.0, 600.0).lh(18.0);
 
 /// What the Dashboard shows beside the popup's model.
 pub struct Input<'a> {
@@ -578,7 +583,96 @@ fn rail_list(key: &str, title: &str, rows: &[RailRow], empty: &str, ink: &Ink) -
     c
 }
 
-fn rail_el(rail: Option<&Rail>, ink: &Ink) -> El {
+/// The local calendar day of a unix time.
+fn local_day(t: UnixTime) -> Option<CivilDate> {
+    let d = Local.timestamp_opt(t.0, 0).single()?.date_naive();
+    CivilDate::new(d.year(), d.month() as u8, d.day() as u8).ok()
+}
+
+/// Refill and renewal marks of the shown Accounts: each current Window Reset in its window's
+/// state, and each next Renewal Date.
+pub fn calendar_marks(input: &Input) -> Vec<(CivilDate, Mark)> {
+    let Some(s) = input.shown else { return Vec::new() };
+    let mut out = Vec::new();
+    for a in &s.accounts {
+        if let AccountStatus::Ok(r) = &a.status {
+            for w in r.current_windows(input.now) {
+                if let Some(d) = w.resets_at.and_then(local_day) {
+                    out.push((d, Mark::Refill(Level::of(w.percent_used.value()))));
+                }
+            }
+        }
+    }
+    for (_, d) in metrics::next_renewals(s, input.renewals) {
+        out.push((d, Mark::Renewal));
+    }
+    out
+}
+
+fn mark_el(m: Mark, ink: &Ink) -> El {
+    match m {
+        Mark::Refill(level) => row().size(5.0, 5.0).radius(2.5).fill(ink.bar(level)),
+        // The renewal diamond: an outlined square turned 45°.
+        Mark::Renewal => row()
+            .size(5.0, 5.0)
+            .border(1.2, ink.ink)
+            .rotate(std::f32::consts::FRAC_PI_4),
+    }
+}
+
+/// The month calendar (#26): today's month, Monday first, up to 3 marks a day, today in `sel`.
+fn calendar_el(input: &Input, ink: &Ink) -> El {
+    let (y, m) = calendar::month_of(input.today);
+    let grid = calendar::month_grid(y, m);
+    let placed = calendar::place(&grid, &calendar_marks(input));
+    let title = NaiveDate::from_ymd_opt(y, u32::from(m), 1).map_or_else(String::new, |d| d.format("%B %Y").to_string());
+    let mut c = col()
+        .key("dash-calendar")
+        .w_full()
+        .child(label(title, ty::PROVIDER, ink.ink).key("dash-cal-title").pb(8.0));
+    let mut head = row().w_full();
+    for d in ["M", "T", "W", "T", "F", "S", "S"] {
+        head = head.child(label(d, ty::MICRO, ink.muted).w(DAY_W).align(Align::Center));
+    }
+    c = c.child(head.pb(4.0));
+    for (wk, week) in grid.chunks(7).enumerate() {
+        let mut r = row().key(format!("dash-cal-w{wk}")).w_full();
+        for (i, cell) in week.iter().enumerate() {
+            let idx = wk * 7 + i;
+            let today = cell.date == input.today;
+            let color = if today {
+                ink.fill_t
+            } else if cell.in_month {
+                ink.ink
+            } else {
+                ink.faint
+            };
+            let style = if today { TODAY } else { ty::BODY };
+            let mut dots = row().h(5.0).gap(2.0).justify_center();
+            for mk in &placed[idx] {
+                dots = dots.child(mark_el(*mk, ink));
+            }
+            let mut day = col()
+                .key(format!("dash-cal-d{idx}"))
+                .w(DAY_W)
+                .h(34.0)
+                .radius(6.0)
+                .items_center()
+                .justify_center()
+                .gap(3.0)
+                .child(label(cell.date.day().to_string(), style, color))
+                .child(dots);
+            if today {
+                day = day.fill(ink.sel);
+            }
+            r = r.child(day);
+        }
+        c = c.child(r);
+    }
+    c
+}
+
+fn rail_el(input: &Input, rail: Option<&Rail>, ink: &Ink) -> El {
     let mut c = col()
         .key("dash-rail")
         .w(RAIL_W)
@@ -588,7 +682,6 @@ fn rail_el(rail: Option<&Rail>, ink: &Ink) -> El {
         .pb(SECTION)
         .gap(SECTION)
         .scroll(ScrollSpec::default());
-    // #26 (renewal calendar) goes here, above the lists.
     match rail {
         None => {
             for i in 0..3 {
@@ -602,6 +695,7 @@ fn rail_el(rail: Option<&Rail>, ink: &Ink) -> El {
         }
         Some(r) => {
             c = c
+                .child(calendar_el(input, ink))
                 .child(
                     col()
                         .key("dash-status")
@@ -660,6 +754,6 @@ pub fn window<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
                 .shrink()
                 .child(table::<S>(input.model, ink, actions))
                 .child(col().w(1.0).h_full().fill(ink.hair))
-                .child(rail_el(rail.as_ref(), ink)),
+                .child(rail_el(input, rail.as_ref(), ink)),
         )
 }

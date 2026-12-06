@@ -1,5 +1,6 @@
 //! Headroom app library: the parts of the app that integration tests reach (the keychain backend).
 
+pub mod calendar;
 pub mod clock;
 pub mod codex_signed_in;
 pub mod devin;
