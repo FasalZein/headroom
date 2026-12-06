@@ -2,7 +2,7 @@
 # Regenerates the committed icon rasters in assets/icon/ from the SVG masters there, so CI and the
 # packaging scripts need no rasteriser. Run it after changing an SVG and commit the results.
 #   headroom.svg           app icon master (64 px and up)
-#   headroom-small.svg     the same art tuned for 16-32 px (wider meter, no scale marks)
+#   headroom-small.svg     the same art tuned for 16-32 px (thicker surface line and rim)
 #   tray.svg, tray-1x.svg  tray glyph, 36 px (@2x) and 18 px (@1x), macOS template (black + alpha)
 # Writes: Headroom.icns (16-512 pt, @1x and @2x), headroom.ico (16, 24, 32, 48, 64, 256),
 #   headroom-256.png, headroom-512.png (Linux), tray-18.png, tray-36.png.
