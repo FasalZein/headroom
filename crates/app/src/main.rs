@@ -228,7 +228,7 @@ fn now() -> UnixTime {
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, vibrancy) = appearance(cx.system_dark());
     let shown = s.snapshot.as_ref().map(|snap| {
-        let shown = view::without_hidden(snap, &s.hidden);
+        let shown = in_user_order(view::without_hidden(snap, &s.hidden));
         match &s.focus {
             Some(id) => view::focused_first(shown, id),
             None => shown,
@@ -263,7 +263,10 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
 /// The Dashboard window's view: the same model as the popup (no notification focus), plus metrics.
 fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, _) = appearance(cx.system_dark());
-    let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
+    let shown = s
+        .snapshot
+        .as_ref()
+        .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
     let model = model_of(s, shown.as_ref());
     let input = dashboard::Input {
         model: &model,
@@ -316,6 +319,17 @@ fn open_dashboard() {
 fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
+    // Provider sections in the order of their first Account in the user's order, then the rest.
+    let mut order: Vec<ProviderId> = Vec::new();
+    for p in shown
+        .iter()
+        .flat_map(|snap| snap.accounts.iter().map(|a| a.provider))
+        .chain(PROVIDERS)
+    {
+        if !order.contains(&p) {
+            order.push(p);
+        }
+    }
     view::model(&view::Input {
         snapshot: shown,
         last_ok: &s.last_ok,
@@ -323,13 +337,46 @@ fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         broken_since: &broken_since,
         reading: s.reading > 0,
         interval_secs: s.interval.as_secs(),
-        order: &PROVIDERS,
+        order: &order,
         now: now(),
         renewals: &s.renewals,
         today: view::today(),
         h24: headroom::clock::uses_24h(),
         sign_in: &SIGN_IN,
     })
+}
+
+/// The user's Account order (Settings drag; state store), read at launch and after each change.
+static ACCOUNT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The chosen appearance (settings): 0 System, 1 Light, 2 Dark.
+static APPEARANCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Reads the Account order and the appearance from the store into the statics the views read.
+fn load_view_settings(store: &Store) {
+    match store.accounts() {
+        Ok(a) => *lock(&ACCOUNT_ORDER) = a.into_iter().map(|a| a.id.to_string()).collect(),
+        Err(e) => eprintln!("headroom: {e}"),
+    }
+    match store.settings() {
+        Ok(s) => {
+            let v = match s.appearance {
+                headroom_core::Appearance::System => 0,
+                headroom_core::Appearance::Light => 1,
+                headroom_core::Appearance::Dark => 2,
+            };
+            APPEARANCE.store(v, std::sync::atomic::Ordering::Relaxed);
+        }
+        Err(e) => eprintln!("headroom: {e}"),
+    }
+}
+
+/// The Snapshot's Accounts in the user's order; Accounts the order does not name keep theirs, last.
+fn in_user_order(mut snap: Snapshot) -> Snapshot {
+    let order = lock(&ACCOUNT_ORDER);
+    snap.accounts
+        .sort_by_key(|a| order.iter().position(|id| *id == a.id).unwrap_or(usize::MAX));
+    snap
 }
 
 /// Providers whose sign-in the tray menu starts; the popup's Sign in runs the same flow.
@@ -363,7 +410,14 @@ fn appearance(system_dark: bool) -> (bool, bool) {
         Ok("light") => return (false, false),
         _ => {}
     }
-    (system_dark, cfg!(target_os = "macos"))
+    let chosen = match APPEARANCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => headroom_core::Appearance::Light,
+        2 => headroom_core::Appearance::Dark,
+        _ => headroom_core::Appearance::System,
+    };
+    let dark = chosen.is_dark(system_dark);
+    // The popover material follows the system appearance: a forced other one draws opaque.
+    (dark, cfg!(target_os = "macos") && dark == system_dark)
 }
 
 /// The Reset Credit worker's view of the app (reset_spend). The store lock is held only to copy
@@ -633,7 +687,7 @@ fn add_codex_account() {
             eprintln!("headroom: Codex browser sign-in not available ({why}); {line}");
             let link = code.link().to_owned();
             self.0.update(move |s, tx| {
-                s.sign_in = Some(line);
+                s.sign_in = crate::sign_in_line(line);
                 if let Err(e) = tx.open_url(&link) {
                     eprintln!("headroom: cannot open {link}: {e}");
                 }
@@ -666,7 +720,7 @@ fn add_codex_account() {
             Err(e) => format!("Codex sign-in failed: {e}. No Account was added."),
         };
         eprintln!("headroom: {line}");
-        app.update(move |s, _| s.sign_in = Some(line));
+        app.update(move |s, _| s.sign_in = crate::sign_in_line(line));
         start_round(Trigger::RefreshNow);
     });
 }
@@ -875,7 +929,7 @@ fn sign_in_copilot() {
             t.set_title(title);
         }
     };
-    app.update(|s, _| s.sign_in = Some("GitHub Copilot: starting sign-in…".into()));
+    app.update(|s, _| s.sign_in = crate::sign_in_line("GitHub Copilot: starting sign-in…"));
     app.open();
     std::thread::spawn(move || {
         let host = GitHubHost::GitHub;
@@ -888,7 +942,7 @@ fn sign_in_copilot() {
             eprintln!("headroom: {line}");
             title(&code.user_code);
             shown.update(move |s, tx| {
-                s.sign_in = Some(line);
+                s.sign_in = crate::sign_in_line(line);
                 if let Err(e) = tx.open_url(&link) {
                     eprintln!("headroom: cannot open {link}: {e}");
                 }
@@ -907,7 +961,7 @@ fn sign_in_copilot() {
             },
         };
         eprintln!("headroom: {line}");
-        app.update(move |s, _| s.sign_in = Some(line));
+        app.update(move |s, _| s.sign_in = crate::sign_in_line(line));
         app.open();
         start_round(Trigger::RefreshNow);
     });
@@ -1099,6 +1153,9 @@ fn main() {
         eprintln!("headroom: loaded last Snapshot taken at {}", snap.taken_at.0);
     }
     let hidden = store.as_ref().map(hidden_ids).unwrap_or_default();
+    if let Some(s) = &store {
+        load_view_settings(s);
+    }
     let targets = tray_targets(&settings, store.as_ref());
     let interval = Duration::from_secs(u64::from(settings.refresh_interval.secs()));
     eprintln!(
@@ -1294,7 +1351,11 @@ fn settings_changed() {
         Some(Err(e)) => return eprintln!("headroom: {e}"),
         None => return,
     };
+    if let Some(store) = lock(&c.store).as_ref() {
+        load_view_settings(store);
+    }
     let interval = Duration::from_secs(u64::from(settings.refresh_interval.secs()));
+    // The update also redraws the popup and the Dashboard in the new appearance and order.
     c.app.update(move |s, tx| {
         if s.interval != interval {
             eprintln!("headroom: refresh every {}s", interval.as_secs());
@@ -1327,19 +1388,23 @@ fn sign_in_api_key(p: ProviderId, key: headroom_core::Secret) {
             ProviderId::Zai => &zai,
             other => return eprintln!("headroom: {}: no API-key sign-in", other.name()),
         };
-        let result = match lock(&ctx().store).as_ref() {
-            Some(store) => headroom_core::sign_in_with_api_key(
-                provider,
-                key,
-                &DirectTransport::new(),
-                &system_store(),
-                store,
-                now(),
-            )
-            .map(|s| s.account.id.to_string())
-            .map_err(|e| e.to_string()),
-            None => Err("no state store".into()),
-        };
+        // The read and the keychain write run without the store lock; only the add takes it.
+        let result = headroom_core::sign_in_with_api_key_then(
+            provider,
+            key,
+            &DirectTransport::new(),
+            &system_store(),
+            now(),
+            |account| match lock(&ctx().store).as_ref() {
+                Some(store) => store.add_account_if_new(account),
+                None => Err(headroom_core::StoreError::BadValue {
+                    column: "store",
+                    value: "no state store".into(),
+                }),
+            },
+        )
+        .map(|s| s.account.id.to_string())
+        .map_err(|e| e.to_string());
         let line = match result {
             Ok(id) => format!("Added {id}"),
             Err(e) => e,
@@ -1348,6 +1413,14 @@ fn sign_in_api_key(p: ProviderId, key: headroom_core::Secret) {
         settings::refresh(Some(line));
         start_round(Trigger::RefreshNow);
     });
+}
+
+/// A sign-in's progress line (device code, waiting, done): the popup shows it, and so does the
+/// Settings window's Add account sheet when it is open.
+fn sign_in_line(line: impl Into<String>) -> Option<String> {
+    let line = line.into();
+    settings::sign_in_status(line.clone());
+    Some(line)
 }
 
 #[cfg(test)]

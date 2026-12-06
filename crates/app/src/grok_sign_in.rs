@@ -17,7 +17,7 @@ pub(crate) fn sign_in_grok() {
             t.set_title(title);
         }
     };
-    app.update(|s, _| s.sign_in = Some("Grok: starting sign-in…".into()));
+    app.update(|s, _| s.sign_in = crate::sign_in_line("Grok: starting sign-in…"));
     app.open();
     std::thread::spawn(move || {
         let http = DirectTransport::new();
@@ -28,7 +28,7 @@ pub(crate) fn sign_in_grok() {
             eprintln!("headroom: {line}");
             set_tray_title(&code.user_code);
             shown.update(move |s, tx| {
-                s.sign_in = Some(line);
+                s.sign_in = crate::sign_in_line(line);
                 if let Err(e) = tx.open_url(&link) {
                     eprintln!("headroom: cannot open {link}: {e}");
                 }
@@ -47,7 +47,7 @@ pub(crate) fn sign_in_grok() {
             },
         };
         eprintln!("headroom: {line}");
-        app.update(move |s, _| s.sign_in = Some(line));
+        app.update(move |s, _| s.sign_in = crate::sign_in_line(line));
         app.open();
         start_round(Trigger::RefreshNow);
     });

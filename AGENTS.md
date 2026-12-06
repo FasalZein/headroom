@@ -143,6 +143,17 @@ ubuntu-latest for every push and pull request.
   crates/core/tests/alerts_properties.rs. Hidden Accounts are left out of the Usage Feed too (publish filters first).
   Launch at login: `rune::set_login_item` (in-memory with `RUNE_LOGIN_ITEM=memory`; never run live yet).
   Test builds: `HEADROOM_TEST_SETTINGS=accounts|alerts|general|add` opens Settings at launch.
+  Since 2026-12-06 (second pass): schema 6 (migration 6) adds `settings.appearance` (system|light|dark; `appearance()` in main.rs
+  applies it to popup, Dashboard and Settings; test builds' HEADROOM_APPEARANCE still overrides it) and
+  `accounts.position` (drag order; `Store::accounts` returns position order, unordered ones last by id; the popup
+  and Dashboard sort through `in_user_order`). Pinned chips use `PinnedProviders::toggle` (Full → "Unpin one
+  first", LastOne refused). The Renewal Date editor is rune-headless's DatePicker (workspace dep `rune-headless`,
+  same rev) styled with Hairline tokens, plus the typed field. Sign-in progress lines go through main.rs
+  `sign_in_line` to the popup and the sheet (device codes show in both). API-key sign-in uses core
+  `sign_in_with_api_key_then`: read and keychain write without the store lock. Refresh choices 1, 2, 5, 15, 30 min.
+  `scripts/e2e-settings-actions-macos.sh <out-dir>`: the whole action flow with store/feed/ledger checks
+  (window-relative coordinates; the window has a 32 pt title bar; it moves the window to {40, 100}). Clicking a
+  Sign in tile for a device-code Provider in a run starts a real device flow (nothing is stored unless approved).
   `scripts/e2e-settings-macos.sh <out-dir> [page…]`: each page light + dark from a seeded store.
   `scripts/settings-driver.sh` (sourced; `HR_PID`, `HR_OUT`) + `scripts/window-bounds.swift`: click/type/shot by
   window-relative points. Other workers' Headroom windows can sit over the default Settings position and take the

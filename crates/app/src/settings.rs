@@ -5,8 +5,9 @@
 
 use headroom::hairline::{self, Ink, space, ty};
 use headroom_core::{
-    AccountKey, AccountRecord, AccountSource, AccountStatus, AlertThresholds, CivilDate, Recurrence, RefreshInterval,
-    RenewalDate, RenewalSchedule, SecretStore, Settings, Store, TrayMode, lead_days,
+    AccountKey, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused,
+    Pinned, PinnedProviders, ProviderId, Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, SecretStore,
+    Settings, Store, TrayMode, lead_days,
 };
 use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text, text_input};
 
@@ -45,7 +46,7 @@ struct Row {
 /// An open inline editor on one Account row.
 enum Editing {
     Rename(String, TextEdit),
-    Renewal(String, TextEdit, Recurrence),
+    Renewal(String, TextEdit, Recurrence, rune_headless::DatePickerState),
     /// The remove confirmation for an in-app Account.
     Remove(String),
 }
@@ -63,6 +64,10 @@ pub struct State {
     /// The last action's outcome or error, shown at the top of the window.
     message: Option<String>,
     login_item: String,
+    /// A running sign-in's progress line (device code, waiting, done), shown in the sheet.
+    sign_in: Option<String>,
+    /// A row drag in progress: (row index it started on, index it would land on).
+    drag: Option<(usize, usize)>,
 }
 
 /// Test builds: opens Settings at a named page (accounts, alerts, general, add).
@@ -96,6 +101,13 @@ pub fn refresh(message: Option<String>) {
     }
 }
 
+/// A sign-in's progress line: the open Settings window shows it in the Add account sheet.
+pub fn sign_in_status(line: String) {
+    if let Some(h) = lock(&WINDOW).as_ref() {
+        h.update(move |s, _| s.sign_in = Some(line));
+    }
+}
+
 fn open_with(tx: &mut Tx, tab: Tab, sheet: bool) {
     if let Some(h) = lock(&WINDOW).as_ref() {
         h.update(move |s, tx| {
@@ -113,6 +125,11 @@ fn open_with(tx: &mut Tx, tab: Tab, sheet: bool) {
         .init(move || State { sheet, ..init(tab) })
         .app_id(headroom::keychain::BUNDLE_ID)
         .keep_running()
+        // A standard title bar showing the tab name (Rune's default draws content under it).
+        .chrome(rune::Chrome {
+            full_size_content: false,
+            ..Default::default()
+        })
         .fit_content_height();
     *lock(&WINDOW) = Some(app.handle());
     rune::open_window(WindowSpec::from_app(KEY, app));
@@ -132,6 +149,8 @@ fn init(tab: Tab) -> State {
         hub_status: None,
         message: None,
         login_item: String::new(),
+        sign_in: None,
+        drag: None,
     };
     reload(&mut s);
     s
@@ -402,17 +421,30 @@ fn accounts_tab(s: &State, ink: &Ink) -> El {
             ink.muted,
         )));
     }
-    for (i, r) in s.rows.iter().enumerate() {
-        if i > 0 {
-            list = list.child(hairline::hairline(&format!("acct-line-{i}"), ink));
+    // While a row is dragged it shows at the place it would land, highlighted.
+    let mut shown: Vec<(usize, &Row)> = s.rows.iter().enumerate().collect();
+    if let Some((from, to)) = s.drag
+        && from < shown.len()
+    {
+        let moved = shown.remove(from);
+        shown.insert(to.min(shown.len()), moved);
+    }
+    for (pos, (i, r)) in shown.into_iter().enumerate() {
+        if pos > 0 {
+            list = list.child(hairline::hairline(&format!("acct-line-{pos}"), ink));
         }
-        list = list.child(account_row(s, r, i, ink));
+        let el = account_row(s, r, i, ink);
+        list = list.child(if s.drag.is_some_and(|(f, _)| f == i) {
+            el.fill(ink.sel)
+        } else {
+            el
+        });
     }
     col().w_full().gap(space::ITEM + 2.0).child(list).child(
         row()
             .w_full()
             .items_center()
-            .child(hairline::label("The popup lists Accounts in this order.", ty::SMALL, ink.muted).grow(1.0))
+            .child(hairline::label("Drag to set the order in the tray popup.", ty::SMALL, ink.muted).grow(1.0))
             .child(primary("add-account", "Add account", ink).on_press(|s: &mut State| {
                 s.sheet = true;
                 s.message = None;
@@ -439,6 +471,7 @@ fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         .px(12.0)
         .gap(10.0)
         .items_center()
+        .child(grip(i, ink))
         .child(hairline::monogram(r.record.provider.name(), ink))
         .child(text_col);
     if r.login_broken {
@@ -465,7 +498,7 @@ fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         );
     }
     let editing_this = match &s.editing {
-        Some(Editing::Rename(e, _)) | Some(Editing::Renewal(e, _, _)) | Some(Editing::Remove(e)) => *e == id,
+        Some(Editing::Rename(e, _)) | Some(Editing::Renewal(e, _, _, _)) | Some(Editing::Remove(e)) => *e == id,
         None => false,
     };
     // Renewal Date field (132 wide).
@@ -503,7 +536,15 @@ fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
                     Some(sch) => (sch.anchor.to_string(), sch.recurrence),
                     None => (String::new(), Recurrence::Monthly),
                 };
-                s.editing = Some(Editing::Renewal(rid.clone(), TextEdit::new(text), rec));
+                let picked = CivilDate::parse(&text).ok().and_then(date_value);
+                let picker = match picked {
+                    Some(v) => rune_headless::DatePickerState::new(Some(v)),
+                    None => match date_value(crate::view::today()) {
+                        Some(t) => rune_headless::DatePickerState::with_focus(None, t),
+                        None => rune_headless::DatePickerState::new(None),
+                    },
+                };
+                s.editing = Some(Editing::Renewal(rid.clone(), TextEdit::new(text), rec, picker));
             }),
     );
     // More menu: Rename, Hide or Show (not for an in-app Account), Remove (in-app Accounts only).
@@ -592,65 +633,84 @@ fn editor(s: &State, i: usize, ink: &Ink) -> El {
                 }
             }))
             .child(hairline::button_sm("edit-cancel", "Cancel", ink).on_press(|s: &mut State| s.editing = None)),
-        Some(Editing::Renewal(_, edit, rec)) => base
-            .child(hairline::label("Renews", ty::SMALL, ink.muted))
-            .child(
-                field(edit, "renewal-field", 120.0, ink)
-                    .placeholder("2026-12-19", ink.faint)
-                    .on_edit(|s: &mut State| match &mut s.editing {
-                        Some(Editing::Renewal(_, e, _)) => e,
-                        _ => unreachable!("the date field shows only while editing a Renewal Date"),
-                    }),
-            )
-            .child(segmented(
-                "renewal-repeat",
-                &[
-                    (Recurrence::Monthly, "Monthly"),
-                    (Recurrence::Yearly, "Yearly"),
-                    (Recurrence::Once, "Once"),
-                ],
-                *rec,
-                ink,
-                |s, v| {
-                    if let Some(Editing::Renewal(_, _, r)) = &mut s.editing {
-                        *r = v;
-                    }
-                },
-            ))
-            .child(primary("renewal-save", "Save", ink).on_press(|s: &mut State| {
-                if let Some(Editing::Renewal(id, e, rec)) = &s.editing {
-                    let (id, text, rec) = (
-                        headroom_core::AccountId::new(id.clone()),
-                        e.text.trim().to_owned(),
-                        *rec,
-                    );
-                    match CivilDate::parse(&text) {
-                        Ok(date) => {
-                            s.editing = None;
-                            let r = RenewalDate {
-                                account_id: id,
-                                schedule: RenewalSchedule {
-                                    anchor: date,
-                                    recurrence: rec,
-                                },
-                            };
-                            with_store(s, |st| st.set_renewal(&r).map(|()| None).map_err(|e| e.to_string()));
-                            crate::settings_changed();
-                        }
-                        Err(_) => s.message = Some(format!("\"{text}\" is not a date; enter it as 2026-12-19.")),
-                    }
-                }
-            }))
-            .child(
-                hairline::button_sm("renewal-clear", "Clear", ink).on_press(|s: &mut State| {
-                    if let Some(Editing::Renewal(id, _, _)) = s.editing.take() {
-                        let id = headroom_core::AccountId::new(id);
-                        with_store(s, |st| st.clear_renewal(&id).map(|()| None).map_err(|e| e.to_string()));
-                        crate::settings_changed();
-                    }
-                }),
-            )
-            .child(hairline::button_sm("edit-cancel", "Cancel", ink).on_press(|s: &mut State| s.editing = None)),
+        Some(Editing::Renewal(_, edit, rec, picker)) => base.items_start().child(calendar(picker, ink)).child(
+            col()
+                .gap(space::ITEM)
+                .child(
+                    row()
+                        .gap(space::ITEM)
+                        .items_center()
+                        .child(hairline::label("Renews", ty::SMALL, ink.muted))
+                        .child(
+                            field(edit, "renewal-field", 120.0, ink)
+                                .placeholder("2026-12-19", ink.faint)
+                                .on_edit(|s: &mut State| match &mut s.editing {
+                                    Some(Editing::Renewal(_, e, _, _)) => e,
+                                    _ => unreachable!("the date field shows only while editing a Renewal Date"),
+                                }),
+                        )
+                        .child(segmented(
+                            "renewal-repeat",
+                            &[
+                                (Recurrence::Monthly, "Monthly"),
+                                (Recurrence::Yearly, "Yearly"),
+                                (Recurrence::Once, "Once"),
+                            ],
+                            *rec,
+                            ink,
+                            |s, v| {
+                                if let Some(Editing::Renewal(_, _, r, _)) = &mut s.editing {
+                                    *r = v;
+                                }
+                            },
+                        )),
+                )
+                .child(
+                    row()
+                        .gap(space::ITEM)
+                        .child(primary("renewal-save", "Save", ink).on_press(|s: &mut State| {
+                            if let Some(Editing::Renewal(id, e, rec, _)) = &s.editing {
+                                let (id, text, rec) = (
+                                    headroom_core::AccountId::new(id.clone()),
+                                    e.text.trim().to_owned(),
+                                    *rec,
+                                );
+                                match CivilDate::parse(&text) {
+                                    Ok(date) => {
+                                        s.editing = None;
+                                        let r = RenewalDate {
+                                            account_id: id,
+                                            schedule: RenewalSchedule {
+                                                anchor: date,
+                                                recurrence: rec,
+                                            },
+                                        };
+                                        with_store(s, |st| {
+                                            st.set_renewal(&r).map(|()| None).map_err(|e| e.to_string())
+                                        });
+                                        crate::settings_changed();
+                                    }
+                                    Err(_) => {
+                                        s.message = Some(format!("\"{text}\" is not a date; enter it as 2026-12-19."))
+                                    }
+                                }
+                            }
+                        }))
+                        .child(
+                            hairline::button_sm("renewal-clear", "Clear", ink).on_press(|s: &mut State| {
+                                if let Some(Editing::Renewal(id, _, _, _)) = s.editing.take() {
+                                    let id = headroom_core::AccountId::new(id);
+                                    with_store(s, |st| st.clear_renewal(&id).map(|()| None).map_err(|e| e.to_string()));
+                                    crate::settings_changed();
+                                }
+                            }),
+                        )
+                        .child(
+                            hairline::button_sm("edit-cancel", "Cancel", ink)
+                                .on_press(|s: &mut State| s.editing = None),
+                        ),
+                ),
+        ),
         Some(Editing::Remove(id)) => {
             let name = s
                 .rows
@@ -871,6 +931,8 @@ fn add_sheet(s: &State, ink: &Ink) -> El {
                 .child(primary("sheet-done", "Done", ink).on_press(|s: &mut State| {
                     s.sheet = false;
                     s.api_key = None;
+                    s.message = None;
+                    s.sign_in = None;
                     reload(s);
                 })),
         )
@@ -878,6 +940,7 @@ fn add_sheet(s: &State, ink: &Ink) -> El {
         .child(found)
         .child(hairline::hairline("sheet-line-1", ink))
         .child(heading("Sign in"))
+        .children(s.sign_in.as_ref().map(|line| sign_in_box(line, ink)))
         .child(grid)
         .child(hairline::hairline("sheet-line-2", ink))
         .child(heading("Proxy Hub"))
@@ -1017,8 +1080,8 @@ fn general_tab(s: &State, ink: &Ink) -> El {
                 "refresh",
                 &[
                     (60u32, "1 min"),
+                    (120, "2 min"),
                     (300, "5 min"),
-                    (600, "10 min"),
                     (900, "15 min"),
                     (1800, "30 min"),
                 ],
@@ -1063,6 +1126,86 @@ fn general_tab(s: &State, ink: &Ink) -> El {
             ),
             ink,
         ))
+        .child(pinned_row(s, ink))
+        .child(setting_row(
+            "appearance",
+            "Appearance",
+            None,
+            segmented(
+                "appearance",
+                &[
+                    (Appearance::System, "System"),
+                    (Appearance::Light, "Light"),
+                    (Appearance::Dark, "Dark"),
+                ],
+                s.settings.appearance,
+                ink,
+                |s, v| save_settings(s, |st| st.appearance = v),
+            ),
+            ink,
+        ))
+}
+
+/// The pinned Providers now: the chosen ones, else the first 2 added (as the tray shows them).
+fn pinned_now(s: &State) -> Vec<ProviderId> {
+    match &s.settings.pinned {
+        Pinned::Chosen(p) => p.providers().to_vec(),
+        Pinned::FirstAdded => {
+            let mut out: Vec<ProviderId> = Vec::new();
+            for r in &s.rows {
+                if !out.contains(&r.record.provider) && out.len() < 2 {
+                    out.push(r.record.provider);
+                }
+            }
+            out
+        }
+    }
+}
+
+/// "Pinned": a chip per Provider with an Account; pinned chips in `sel` with a `fill` edge.
+fn pinned_row(s: &State, ink: &Ink) -> El {
+    let pinned = pinned_now(s);
+    let mut providers: Vec<ProviderId> = Vec::new();
+    for p in pinned.iter().copied().chain(s.rows.iter().map(|r| r.record.provider)) {
+        if !providers.contains(&p) {
+            providers.push(p);
+        }
+    }
+    let mut chips = row().gap(6.0).wrap();
+    for p in providers {
+        let on = pinned.contains(&p);
+        let chip = row()
+            .key(format!("pin-{}", p.key()))
+            .h(26.0)
+            .px(10.0)
+            .gap(6.0)
+            .radius(13.0)
+            .items_center()
+            .fill(if on { ink.sel } else { ink.btn })
+            .role("checkbox")
+            .checked(on)
+            .label(p.name())
+            .child(hairline::monogram(p.name(), ink))
+            .child(hairline::label(p.name(), ty::SMALL, ink.ink))
+            .on_press(move |s: &mut State| toggle_pin(s, p));
+        chips = chips.child(if on { chip.border(1.0, ink.fill) } else { chip });
+    }
+    let on = s.settings.tray_mode == TrayMode::PinnedProviders;
+    let r = setting_row("pinned", "Pinned", Some("Up to 3, shown in the menu bar."), chips, ink);
+    if on { r } else { r.opacity(hairline::STALE) }
+}
+
+fn toggle_pin(s: &mut State, p: ProviderId) {
+    let now = pinned_now(s);
+    let current = match PinnedProviders::new(now) {
+        Some(c) => c.toggle(p),
+        None => PinnedProviders::new(vec![p]).ok_or(PinRefused::LastOne),
+    };
+    match current {
+        Ok(next) => save_settings(s, |st| st.pinned = Pinned::Chosen(next)),
+        Err(PinRefused::Full) => s.message = Some("Unpin one first.".into()),
+        Err(PinRefused::LastOne) => s.message = Some("Keep at least one Provider pinned.".into()),
+    }
 }
 
 /// A 34 × 20 switch.
@@ -1082,4 +1225,132 @@ fn switch(key: &str, on: bool, ink: &Ink) -> El {
         track = track.child(knob);
     }
     track
+}
+
+/// A Renewal Date's civil date as Rune's calendar value.
+fn date_value(c: CivilDate) -> Option<rune_headless::DateValue> {
+    rune_headless::DateValue::new(c.year(), c.month(), c.day())
+}
+
+/// Rune's DatePicker (rune-headless) drawn with the Hairline tokens: 7 columns, today in `sel`,
+/// the picked day in `pri`. Picking a day writes it into the typed field.
+fn calendar(picker: &rune_headless::DatePickerState, ink: &Ink) -> El {
+    let ink = *ink;
+    rune_headless::DatePicker::new(picker)
+        .key("renewal-calendar")
+        .label("Renewal Date")
+        .first_day_of_week(rune_headless::Weekday::Monday)
+        .on_edit(|s: &mut State| match &mut s.editing {
+            Some(Editing::Renewal(_, _, _, p)) => p,
+            _ => unreachable!("the calendar shows only while editing a Renewal Date"),
+        })
+        .on_select(|s: &mut State, v| {
+            if let Some(Editing::Renewal(_, e, _, _)) = &mut s.editing {
+                *e = TextEdit::new(format!("{:04}-{:02}-{:02}", v.year(), v.month(), v.day()));
+            }
+        })
+        .root_container(col().w(7.0 * 30.0).gap(4.0))
+        .render_heading(move |m| {
+            const M: [&str; 12] = [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ];
+            hairline::label(format!("{} {}", M[usize::from(m.month - 1)], m.year), ty::NAME, ink.ink)
+        })
+        .render_nav(move |n| {
+            let glyph = match n.action {
+                rune_headless::CalendarNavAction::PrevYear => "«",
+                rune_headless::CalendarNavAction::PrevMonth => "‹",
+                rune_headless::CalendarNavAction::NextMonth => "›",
+                rune_headless::CalendarNavAction::NextYear => "»",
+            };
+            row()
+                .size(22.0, 22.0)
+                .radius(space::RADIUS_CONTROL)
+                .center()
+                .child(hairline::label(glyph, ty::BODY, ink.muted))
+        })
+        .render_weekday(move |w| {
+            row().w(30.0).center().child(hairline::label(
+                format!("{:?}", w.weekday).chars().take(2).collect::<String>(),
+                ty::MICRO,
+                ink.muted,
+            ))
+        })
+        .render_day(move |d| {
+            let (fill, color) = if d.selected {
+                (ink.pri, ink.pri_ink)
+            } else if d.today {
+                (ink.sel, ink.fill_t)
+            } else {
+                (
+                    rune::Color::TRANSPARENT,
+                    if d.day.in_month { ink.ink } else { ink.faint },
+                )
+            };
+            row()
+                .size(30.0, 26.0)
+                .radius(space::RADIUS_CONTROL)
+                .center()
+                .fill(fill)
+                .child(text(d.day.date.day().to_string()).font(ty::FIGURE).color(color))
+        })
+        .build()
+}
+
+/// The drag grip on an Account row: dragging it moves the row; the new order is saved on release.
+fn grip(i: usize, ink: &Ink) -> El {
+    const ROW: f32 = 49.0;
+    row()
+        .key(format!("acct-{i}-grip"))
+        .size(14.0, 28.0)
+        .center()
+        .role("button")
+        .label("Drag to reorder")
+        .child(hairline::label("⠿", ty::BODY, ink.muted))
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut Tx| {
+            let last = s.rows.len().saturating_sub(1) as f32;
+            let to = (i as f32 + (d.dy / ROW).round()).clamp(0.0, last) as usize;
+            match d.phase {
+                rune::Phase::Down | rune::Phase::Move => s.drag = Some((i, to)),
+                _ => {
+                    s.drag = None;
+                    if !d.cancelled() && to != i {
+                        let row = s.rows.remove(i);
+                        s.rows.insert(to, row);
+                        let ids: Vec<headroom_core::AccountId> = s.rows.iter().map(|r| r.record.id.clone()).collect();
+                        with_store(s, |st| {
+                            st.set_account_order(&ids).map(|()| None).map_err(|e| e.to_string())
+                        });
+                        crate::settings_changed();
+                    }
+                }
+            }
+        })
+}
+
+/// The running sign-in's line in the sheet: the device code to enter and where, or the browser
+/// wait, or the outcome.
+fn sign_in_box(line: &str, ink: &Ink) -> El {
+    match Some(line) {
+        None => row(),
+        Some(line) => row()
+            .key("sheet-sign-in")
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .radius(8.0)
+            .fill(ink.btn)
+            .child(hairline::label(line.to_owned(), ty::BODY, ink.ink)),
+    }
 }

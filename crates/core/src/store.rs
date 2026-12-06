@@ -78,6 +78,10 @@ const MIGRATIONS: &[&str] = &[
         credit_count INTEGER NOT NULL,
         ends_at INTEGER
     );",
+    // 6: appearance (system, light, dark) and the user's Account order (NULL: after the ordered
+    // ones, by id).
+    "ALTER TABLE settings ADD COLUMN appearance TEXT NOT NULL DEFAULT 'system';
+    ALTER TABLE accounts ADD COLUMN position INTEGER;",
 ];
 
 /// The schema version this build writes.
@@ -195,6 +199,49 @@ impl TrayMode {
     }
 }
 
+/// Light or dark windows (docs/design.md, General: Appearance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Appearance {
+    /// Follow the system setting (default).
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key() == key)
+    }
+
+    /// Whether windows draw dark, given the system's setting.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Appearance::System => system_dark,
+            Appearance::Light => false,
+            Appearance::Dark => true,
+        }
+    }
+}
+
+/// Why a pinned-provider tap was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinRefused {
+    /// A 4th Provider: "Unpin one first".
+    Full,
+    /// Unpinning the only pinned Provider would leave the tray with none.
+    LastOne,
+}
+
 /// The Providers pinned to the tray: 1 to 3, no repeats.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinnedProviders(Vec<ProviderId>);
@@ -210,6 +257,23 @@ impl PinnedProviders {
 
     pub fn providers(&self) -> &[ProviderId] {
         &self.0
+    }
+
+    /// A tap on a Provider chip: unpins a pinned one, pins another at the end. A 4th is refused
+    /// (Full), and so is unpinning the last one (LastOne).
+    pub fn toggle(&self, p: ProviderId) -> Result<Self, PinRefused> {
+        let mut next = self.0.clone();
+        if let Some(i) = next.iter().position(|q| *q == p) {
+            next.remove(i);
+            if next.is_empty() {
+                return Err(PinRefused::LastOne);
+            }
+        } else if next.len() >= Self::MAX {
+            return Err(PinRefused::Full);
+        } else {
+            next.push(p);
+        }
+        Ok(Self(next))
     }
 }
 
@@ -234,6 +298,7 @@ pub struct Settings {
     pub history_retention_days: u16,
     pub tray_mode: TrayMode,
     pub pinned: Pinned,
+    pub appearance: Appearance,
 }
 
 impl Default for Settings {
@@ -248,6 +313,7 @@ impl Default for Settings {
             history_retention_days: 90,
             tray_mode: TrayMode::PinnedProviders,
             pinned: Pinned::FirstAdded,
+            appearance: Appearance::System,
         }
     }
 }
@@ -414,11 +480,24 @@ impl Store {
             .collect()
     }
 
-    /// Every stored Account, ordered by id.
+    /// Stores the user's Account order: `ids[i]` gets position i; Accounts not listed keep theirs.
+    pub fn set_account_order(&self, ids: &[AccountId]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction().map_err(sql("begin account order"))?;
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE accounts SET position = ?2 WHERE id = ?1",
+                params![id.as_str(), i as i64],
+            )
+            .map_err(sql("set account order"))?;
+        }
+        tx.commit().map_err(sql("commit account order"))
+    }
+
+    /// Every stored Account in the user's order (Settings drag), then the unordered ones by id.
     pub fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, provider, source, label, hidden FROM accounts ORDER BY id")
+            .prepare("SELECT id, provider, source, label, hidden FROM accounts ORDER BY position IS NULL, position, id")
             .map_err(sql("list accounts"))?;
         let rows = stmt
             .query_map([], |r| {
@@ -582,7 +661,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                        linux_popup_corner, history_retention_days, tray_mode, pinned_providers
+                        linux_popup_corner, history_retention_days, tray_mode, pinned_providers, appearance
                  FROM settings WHERE id = 1",
                 [],
                 |r| {
@@ -595,12 +674,13 @@ impl Store {
                         r.get::<_, u16>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, Option<String>>(7)?,
+                        r.get::<_, String>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(sql("read settings"))?;
-        let Some((interval, thresholds, lead, login, corner, retention, mode, pinned)) = row else {
+        let Some((interval, thresholds, lead, login, corner, retention, mode, pinned, appearance)) = row else {
             return Ok(Settings::default());
         };
         Ok(Settings {
@@ -613,6 +693,7 @@ impl Store {
                 .ok_or_else(|| bad("settings.linux_popup_corner", &corner))?,
             history_retention_days: retention,
             tray_mode: TrayMode::from_key(&mode).ok_or_else(|| bad("settings.tray_mode", &mode))?,
+            appearance: Appearance::from_key(&appearance).ok_or_else(|| bad("settings.appearance", &appearance))?,
             pinned: match pinned {
                 None => Pinned::FirstAdded,
                 Some(keys) => {
@@ -641,11 +722,12 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
-                                       linux_popup_corner, history_retention_days, tray_mode, pinned_providers)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                       linux_popup_corner, history_retention_days, tray_mode, pinned_providers,
+                                       appearance)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
                    renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
-                   history_retention_days = ?6, tray_mode = ?7, pinned_providers = ?8",
+                   history_retention_days = ?6, tray_mode = ?7, pinned_providers = ?8, appearance = ?9",
                 params![
                     s.refresh_interval.secs(),
                     thresholds,
@@ -654,7 +736,8 @@ impl Store {
                     s.linux_popup_corner.key(),
                     s.history_retention_days,
                     s.tray_mode.key(),
-                    pinned
+                    pinned,
+                    s.appearance.key()
                 ],
             )
             .map_err(sql("save settings"))?;

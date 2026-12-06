@@ -34,11 +34,11 @@ pub use secret_store::{
     AccountKey, AccountKeyError, ChunkedStore, ChunkedStoreError, EntryStore, MAX_ENTRY_BYTES, MemoryEntries,
     SecretStore, SecretStoreError,
 };
-pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key};
+pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key, sign_in_with_api_key_then};
 pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
 pub use store::{
-    HistorySample, Pinned, PinnedProviders, PopupCorner, RefreshInterval, RenewalDate, Settings, Store, StoreError,
-    TrayMode,
+    Appearance, HistorySample, PinRefused, Pinned, PinnedProviders, PopupCorner, RefreshInterval, RenewalDate,
+    Settings, Store, StoreError, TrayMode,
 };
 pub use token_record::{RecordError, TokenRecord};
 pub use usage::{Allowance, Balance, Percent, PercentError, Reading, Span, UnixTime, UsageReport, UsageWindow};

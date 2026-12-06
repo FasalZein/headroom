@@ -67,6 +67,19 @@ pub fn sign_in_with_api_key(
     store: &Store,
     now: UnixTime,
 ) -> Result<SignedIn, SignInError> {
+    sign_in_with_api_key_then(provider, key, http, secrets, now, |a| store.add_account_if_new(a))
+}
+
+/// `sign_in_with_api_key` with the state store reached only through `add`, after the read and
+/// the keychain write: the app holds its store lock for that step alone.
+pub fn sign_in_with_api_key_then(
+    provider: &dyn ApiKeyProvider,
+    key: Secret,
+    http: &dyn HttpTransport,
+    secrets: &dyn SecretStore,
+    now: UnixTime,
+    add: impl FnOnce(&AccountRecord) -> Result<(), crate::StoreError>,
+) -> Result<SignedIn, SignInError> {
     let id = provider.id();
     let key = Secret::new(key.expose().trim());
     if key.expose().is_empty() {
@@ -98,7 +111,7 @@ pub fn sign_in_with_api_key(
         hidden: false,
     };
     // A second sign-in to the same Account replaces its key and keeps its label and hidden flag.
-    if let Err(e) = store.add_account_if_new(&account) {
+    if let Err(e) = add(&account) {
         // The Account was not added: leave no key behind for it.
         let _ = secrets.delete(&entry);
         return Err(SignInError::State(e));

@@ -47,7 +47,7 @@ pub(crate) fn sign_in(provider: ProviderId) {
             t.set_title(title);
         }
     };
-    app.update(move |s, _| s.sign_in = Some(format!("{name}: starting sign-in…")));
+    app.update(move |s, _| s.sign_in = crate::sign_in_line(format!("{name}: starting sign-in…")));
     app.open();
     std::thread::spawn(move || {
         let http = DirectTransport::new();
@@ -58,7 +58,7 @@ pub(crate) fn sign_in(provider: ProviderId) {
             eprintln!("headroom: {line}");
             set_tray_title(&code.user_code);
             shown.update(move |s, tx| {
-                s.sign_in = Some(line);
+                s.sign_in = crate::sign_in_line(line);
                 if let Err(e) = tx.open_url(&link) {
                     eprintln!("headroom: cannot open {link}: {e}");
                 }
@@ -82,7 +82,7 @@ pub(crate) fn sign_in(provider: ProviderId) {
             },
         };
         eprintln!("headroom: {line}");
-        app.update(move |s, _| s.sign_in = Some(line));
+        app.update(move |s, _| s.sign_in = crate::sign_in_line(line));
         app.open();
         start_round(Trigger::RefreshNow);
     });

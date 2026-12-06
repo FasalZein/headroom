@@ -16,6 +16,7 @@ headroom-providers.workspace = true
 headroom-feed.workspace = true
 rune.workspace = true
 rune-notify.workspace = true
+rune-headless.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
