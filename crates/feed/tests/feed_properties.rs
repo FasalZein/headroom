@@ -37,7 +37,7 @@ fn window(tc: &TestCase) -> UsageWindow {
 
 fn status(tc: &TestCase) -> AccountStatus {
     let provider = ProviderId::Codex;
-    match tc.draw(gs::integers::<u8>().max_value(5)) {
+    match tc.draw(gs::integers::<u8>().max_value(6)) {
         0 => AccountStatus::Ok(UsageReport {
             reset_credits: opt(tc, |tc| tc.draw(gs::integers::<u32>())),
             subscription: opt(tc, |tc| tc.draw(gs::text())),
@@ -64,6 +64,9 @@ fn status(tc: &TestCase) -> AccountStatus {
             url: tc.draw(gs::text()),
             reason: tc.draw(gs::text()),
         }),
+        5 => AccountStatus::Disabled {
+            reason: tc.draw(gs::text()),
+        },
         _ => AccountStatus::Unreadable(DetectionError {
             provider,
             source: PathBuf::from(tc.draw(gs::text())),
@@ -132,6 +135,7 @@ fn feed_round_trip_preserves_every_field(tc: TestCase) {
             AccountStatus::Failed(ProviderError::BackingOff { .. }) => FeedStatus::BackingOff,
             AccountStatus::Failed(ProviderError::Network { .. }) => FeedStatus::Stale,
             AccountStatus::Failed(ProviderError::UnexpectedResponse { .. }) => FeedStatus::UnexpectedResponse,
+            AccountStatus::Disabled { .. } => FeedStatus::Disabled,
         };
         assert_eq!(f.status, expected_status);
         match &a.status {

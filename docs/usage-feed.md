@@ -77,7 +77,7 @@ All times are RFC 3339 in UTC with second precision, such as `2026-12-05T23:06:2
 | `accounts[].source` | string | Account Source: `signed_in`, `detected` or `proxy_hub`. |
 | `accounts[].subscription` | string or null | Subscription name where the Provider reports it. |
 | `accounts[].renewal_date` | time or null | Renewal Date when the user set one. |
-| `accounts[].status` | string | `ok`, `stale` (last read failed, such as a network failure), `backing_off` (HTTP 429), `login_broken`, `unexpected_response` (the Provider's endpoint changed). |
+| `accounts[].status` | string | `ok`, `stale` (last read failed, such as a network failure), `backing_off` (HTTP 429), `login_broken`, `unexpected_response` (the Provider's endpoint changed), `disabled` (the login is switched off where it is kept, such as a disabled Proxy Hub auth file). |
 | `accounts[].last_read_at` | time or null | Last successful read; null when there is none. |
 | `accounts[].windows` | array | Usage Windows of the last successful read; empty when there is none. |
 | `windows[].id` | string | Stable window id within the Provider, such as `codex:primary`. |

@@ -3,6 +3,7 @@
 pub mod codex_signed_in;
 pub mod devin;
 pub mod hairline;
+pub mod hub;
 pub mod keychain;
 pub mod limits;
 pub mod signed_in;

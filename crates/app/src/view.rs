@@ -176,6 +176,9 @@ fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
                 ProviderError::LoginBroken { provider, .. } => Notice::LoginExpired {
                     fix: match a.source {
                         AccountSource::Detected => format!("Sign in again in {}.", provider.local_tool()),
+                        AccountSource::ProxyHub => {
+                            "Sign in again on the Proxy Hub, or connect it again if its management key changed.".into()
+                        }
                         _ => format!("Sign in again from the tray menu: Add account: {}.", provider.name()),
                     },
                 },
@@ -214,6 +217,13 @@ fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
             Some(Notice::Error {
                 text: format!("Couldn't read the login: {e}"),
                 try_again: true,
+            }),
+        ),
+        AccountStatus::Disabled { reason } => (
+            None,
+            Some(Notice::Error {
+                text: format!("Disabled: {reason}."),
+                try_again: false,
             }),
         ),
     };

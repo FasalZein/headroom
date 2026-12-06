@@ -566,6 +566,11 @@ fn start_round(trigger: Trigger) {
         for a in signed {
             built.snapshot.put_signed_in(a);
         }
+        let hub = lock(&c.store)
+            .as_ref()
+            .map_or(Ok(None), |s| headroom_core::proxy_hub::configured(s, &system_store()));
+        let relayed: [&dyn Provider; 3] = [&claude, &codex, &grok];
+        headroom::hub::read_into(&mut built.snapshot, hub, &c.engine, &relayed, &http, trigger, &now);
         publish(built);
     });
 }
@@ -733,6 +738,7 @@ fn status_word(status: &headroom_core::AccountStatus) -> String {
         ),
         headroom_core::AccountStatus::Failed(e) => format!("{e}"),
         headroom_core::AccountStatus::Unreadable(e) => format!("{e}"),
+        headroom_core::AccountStatus::Disabled { reason } => format!("disabled: {reason}"),
     }
 }
 
@@ -820,6 +826,10 @@ fn main() {
         return;
     }
     let store = open_store();
+    #[cfg(feature = "test-endpoints")]
+    if let Some(s) = &store {
+        headroom::hub::connect_from_env(s, &DirectTransport::new());
+    }
     let settings = match &store {
         Some(s) => s.settings().unwrap_or_else(|e| {
             eprintln!("headroom: {e}; using default settings");

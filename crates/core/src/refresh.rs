@@ -237,6 +237,11 @@ impl Engine {
         self.latest.insert(a.id.clone(), a);
     }
 
+    /// The latest reading of every Account from `source`.
+    pub fn latest_from(&self, source: AccountSource) -> Vec<AccountSnapshot> {
+        self.latest.values().filter(|a| a.source == source).cloned().collect()
+    }
+
     /// The Account's latest reading, if any.
     pub fn latest(&self, id: &str) -> Option<&AccountSnapshot> {
         self.latest.get(id)
@@ -278,29 +283,16 @@ pub fn round(
                 for account in found {
                     let id = account_id(provider.id(), &account);
                     order.push(id.clone());
-                    let due = Event::Due {
+                    read_account(
+                        engine,
+                        &id,
+                        AccountSource::Detected,
+                        *provider,
+                        &account,
+                        http,
                         trigger,
-                        now: now(),
-                        login: LoginFingerprint::of(&account),
-                    };
-                    if !lock().apply(&id, due) {
-                        continue;
-                    }
-                    let result = provider.read_usage(&account, http, now());
-                    let outcome = Outcome::of(&result);
-                    let status = match result {
-                        Ok(report) => AccountStatus::Ok(report),
-                        Err(e) => AccountStatus::Failed(e),
-                    };
-                    let mut e = lock();
-                    e.apply(&id, Event::Finished { outcome, now: now() });
-                    e.record(AccountSnapshot {
-                        id,
-                        provider: provider.id(),
-                        source: AccountSource::Detected,
-                        label: account.label,
-                        status,
-                    });
+                        now,
+                    );
                 }
             }
         }
@@ -315,6 +307,45 @@ pub fn round(
             accounts,
         },
     }
+}
+
+/// Reads one Account if its lifecycle allows it now, through `http` and outside the engine lock,
+/// and records the reading as the Account's latest. Detected and Proxy Hub Accounts read here.
+#[allow(clippy::too_many_arguments)]
+pub fn read_account(
+    engine: &Mutex<Engine>,
+    id: &str,
+    source: AccountSource,
+    provider: &dyn Provider,
+    account: &DetectedAccount,
+    http: &dyn HttpTransport,
+    trigger: Trigger,
+    now: &dyn Fn() -> UnixTime,
+) {
+    let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
+    let due = Event::Due {
+        trigger,
+        now: now(),
+        login: LoginFingerprint::of(account),
+    };
+    if !lock().apply(id, due) {
+        return;
+    }
+    let result = provider.read_usage(account, http, now());
+    let outcome = Outcome::of(&result);
+    let status = match result {
+        Ok(report) => AccountStatus::Ok(report),
+        Err(e) => AccountStatus::Failed(e),
+    };
+    let mut e = lock();
+    e.apply(id, Event::Finished { outcome, now: now() });
+    e.record(AccountSnapshot {
+        id: id.to_owned(),
+        provider: provider.id(),
+        source,
+        label: account.label.clone(),
+        status,
+    });
 }
 
 /// The stable Account id of a Detected Account (`AccountSnapshot.id`).

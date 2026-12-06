@@ -68,6 +68,8 @@ pub enum FeedStatus {
     BackingOff,
     LoginBroken,
     UnexpectedResponse,
+    /// The login is switched off where it is kept (a disabled Proxy Hub auth file).
+    Disabled,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,6 +141,7 @@ fn account(a: &AccountSnapshot, taken_at: UnixTime) -> Result<FeedAccount, TimeO
         ),
         // A local login that exists but cannot be read: the user has to sign in again.
         AccountStatus::Unreadable(_) => (FeedStatus::LoginBroken, None),
+        AccountStatus::Disabled { .. } => (FeedStatus::Disabled, None),
     };
     let windows = match report {
         Some(r) => r

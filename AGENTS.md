@@ -65,6 +65,22 @@ ubuntu-latest for every push and pull request.
   `rate_limit_reset_credits.available_count` (herdr `codexCountOf`).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
+- Proxy Hub (ticket #17, `crates/core/src/proxy_hub.rs`): `HubUrl` (loopback only: localhost, 127/8, [::1]; no path),
+  `list_accounts` (GET /v0/management/auth-files; one `HubAccount` per claude/codex/xai file, disabled ones
+  included, other providers skipped), `HubTransport` (wraps a Provider module's request into POST
+  /v0/management/api-call; relays only bearer `$TOKEN$`, refuses a real token or a cookie), `round` (reads each
+  enabled hub Account through `refresh::read_account`, the same lifecycle as Detected Accounts), `merge` (same id or
+  same Provider + e-mail label: signed in > hub > detected), `connect` (the settings API: lists once, then key →
+  keychain entry `proxy_hub`, URL → table `proxy_hub` (migration 4), Accounts → `accounts`). Hub Account id
+  `<provider>:<chatgpt_account_id | email | proxy-hub/<auth_index>>`. A refused management key turns every known hub
+  Account into login broken. `AccountStatus::Disabled` (feed status `disabled`) is a disabled auth file.
+  App: `crates/app/src/hub.rs` runs after the signed-in reads in `start_round`. Live read-only check:
+  `HEADROOM_HUB_KEY_FILE=<key file> cargo run -p headroom-providers --example proxy_hub_live` (2026-12-06 against the
+  owner's CLIProxyAPI 127.0.0.1:8317: Claude, Codex and xAI read OK). CLIProxyAPI auth-files carry `id_token.chatgpt_account_id`
+  for Codex (same as a Detected Codex id), only `email` for Claude and xAI.
+- `scripts/e2e-proxy-hub-macos.sh <out-dir>` + `scripts/fake-cliproxy-server.py <port> <dir>`: Proxy Hub flow against a
+  fake CLIProxyAPI on port 8327 (test-endpoints build connects it at launch from `HEADROOM_TEST_PROXY_HUB_URL`/`_KEY`
+  with `RUNE_CREDENTIALS=memory`); screenshots connected and key-refused states.
 - `crates/core/src/store.rs`: the local state store (rusqlite, bundled SQLite). Schema version is `PRAGMA user_version`;
   `MIGRATIONS[i]` takes version i to i+1. Never edit a released migration, append one. Path:
   `<AppDirs data dir>/state.sqlite3`. `Store::open_at(path, version)` exists only for migration tests.

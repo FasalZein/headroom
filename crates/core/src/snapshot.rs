@@ -15,6 +15,10 @@ pub enum AccountStatus {
     Failed(ProviderError),
     /// A local login exists but could not be read.
     Unreadable(DetectionError),
+    /// The login is switched off where it is kept (a disabled Proxy Hub auth file); not read.
+    Disabled {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

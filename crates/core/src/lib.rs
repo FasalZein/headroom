@@ -7,6 +7,7 @@ pub mod account;
 pub mod http;
 pub mod notify;
 pub mod provider;
+pub mod proxy_hub;
 pub mod refresh;
 pub mod renewal;
 pub mod secret;

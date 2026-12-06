@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::account::{AccountId, AccountRecord, AccountSource};
 use crate::provider::ProviderId;
+use crate::proxy_hub::HubUrl;
 use crate::renewal::{CivilDate, Recurrence, RenewalSchedule};
 use crate::snapshot::{AccountStatus, Snapshot};
 use crate::usage::{Percent, UnixTime};
@@ -61,6 +62,11 @@ const MIGRATIONS: &[&str] = &[
     // 3: tray mode and pinned Providers (NULL: the first 2 Providers added).
     "ALTER TABLE settings ADD COLUMN tray_mode TEXT NOT NULL DEFAULT 'pinned_providers';
     ALTER TABLE settings ADD COLUMN pinned_providers TEXT;",
+    // 4: the connected Proxy Hub's URL (its management key is in the keychain).
+    "CREATE TABLE proxy_hub (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        url TEXT NOT NULL
+    );",
 ];
 
 /// The schema version this build writes.
@@ -561,6 +567,30 @@ impl Store {
                 ],
             )
             .map_err(sql("save settings"))?;
+        Ok(())
+    }
+
+    /// The connected Proxy Hub's URL, if one is connected.
+    pub fn proxy_hub(&self) -> Result<Option<HubUrl>, StoreError> {
+        let url: Option<String> = self
+            .conn
+            .query_row("SELECT url FROM proxy_hub WHERE id = 1", [], |r| r.get(0))
+            .optional()
+            .map_err(sql("read proxy hub"))?;
+        url.map(|u| HubUrl::parse(&u).map_err(|_| bad("proxy_hub.url", &u)))
+            .transpose()
+    }
+
+    /// Connects (`Some`) or disconnects (`None`) the Proxy Hub.
+    pub fn set_proxy_hub(&self, hub: Option<&HubUrl>) -> Result<(), StoreError> {
+        match hub {
+            Some(h) => self.conn.execute(
+                "INSERT INTO proxy_hub (id, url) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET url = ?1",
+                params![h.as_str()],
+            ),
+            None => self.conn.execute("DELETE FROM proxy_hub", []),
+        }
+        .map_err(sql("save proxy hub"))?;
         Ok(())
     }
 
