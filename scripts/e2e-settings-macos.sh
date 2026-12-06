@@ -38,7 +38,7 @@ run() { # appearance page
 }
 # First launch creates the store.
 isolated "$tmp/home" RUNE_DIRS_ROOT="$root" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
-first=$!; sleep 3; kill $first; wait $first 2>/dev/null || true
+first=$!; sleep 3; kill $first || { echo "e2e: FAIL the first launch exited early"; tail -40 "$tmp/app.log"; exit 1; }; wait $first 2>/dev/null || true
 seed
 for page in "${pages[@]}"; do
   for mode in light dark; do run "$mode" "$page"; done

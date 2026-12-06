@@ -52,7 +52,11 @@ PY
 sleep 1
 data="$tmp/root/data/io.github.fasalzein.headroom"; db="$data/state.sqlite3"; feed="$data/usage-feed.json"
 q() { sqlite3 "$db" "$1"; }
-fail() { echo "e2e: FAIL $*"; tail -30 "$tmp/app.log"; exit 1; }
+fail() { echo "e2e: FAIL $*"; tail -30 "$tmp/app.log"
+  # The windows as they are at the failure (the end-of-script screen comes after they closed).
+  local id; for id in $("$TMPDIR/hr-window-list" "${HR_PID:-0}" 2>/dev/null | cut -d' ' -f1); do
+    screencapture -x -o -l "$id" "$out/fail-$id.png" || true; done
+  exit 1; }
 ok() { echo "e2e: ok $*"; }
 start() {  # start <codex home> [extra env ...]
   local codex=$1; shift
@@ -88,7 +92,9 @@ rename)
   # The Dashboard would cover the Settings window: each opens in its own run.
   start "$tmp/codex" HEADROOM_OPEN_DASHBOARD=1; shot $D 01-dashboard-before; stop
   start "$tmp/codex" HEADROOM_TEST_SETTINGS=accounts
-  click $S 663 133; read -r id x y w h < <(win $S); "$TMPDIR/hr-click" "$((x + 683))" "$((y + 157))"; sleep 2
+  shot $S 01a-accounts
+  click $S 663 133; shot $S 01b-more-menu; read -r id x y w h < <(win $S); "$TMPDIR/hr-click" "$((x + 683))" "$((y + 157))"; sleep 2
+  shot $S 01c-rename-sheet
   click $S 300 179; select_all; type_text "Work"; click $S 368 179; sleep 6
   [ "$(q "select label from accounts where id = 'codex:acct-e2e'")" = Work ] || fail "label not stored"
   grep -q '"label": *"Work"' "$feed" || fail "Usage Feed label: $(grep -o '"label":[^,]*' "$feed")"

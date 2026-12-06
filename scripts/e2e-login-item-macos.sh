@@ -33,6 +33,8 @@ mkdir -p "$tmp/home" "$tmp/root"
   RUNE_PERF_WARN=0 "$tmp/Headroom.app/Contents/MacOS/Headroom" >"$tmp/app.log" 2>&1 &)
 HR_PID=
 for _ in $(seq 1 50); do HR_PID=$(pgrep -f "$tmp/Headroom.app/Contents/MacOS/Headroom" || true); [ -n "$HR_PID" ] && break; sleep 0.2; done
+# Without a pid settings-driver.sh stopped the script with a status that passed in CI (run 47635752082).
+[ -n "$HR_PID" ] || { echo "e2e-login-item: FAIL the app did not start"; cat "$tmp/app.log"; exit 1; }
 for _ in $(seq 1 50); do [ -n "$("$TMPDIR/hr-window-id" "$HR_PID")" ] && break; sleep 0.2; done
 sleep 1.5
 HR_OUT=$out

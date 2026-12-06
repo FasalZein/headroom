@@ -52,7 +52,7 @@ EOF
   isolated "$d/home" CODEX_HOME="$d/none" RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$d/root" "$bin" >"$d/create.log" 2>&1 &
   local p=$!
   sleep 3
-  kill "$p"
+  kill "$p" || { echo "e2e: FAIL the store-creating launch exited early"; tail -40 "$d/create.log"; exit 1; }
   wait "$p" 2>/dev/null || true
   sqlite3 "$d/root/data/io.github.fasalzein.headroom/state.sqlite3" \
     "INSERT OR REPLACE INTO settings (id, refresh_interval_secs, thresholds, launch_at_login,

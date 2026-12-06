@@ -6,7 +6,7 @@ name: E2E
 # workflow and downloads its artifacts.
 #
 #   push to e2e/**          every macOS script and the Linux tray script
-#   workflow_dispatch       inputs.ref (branch, tag or sha) and inputs.scripts (a glob in scripts/)
+#   workflow_dispatch       inputs.ref (branch, tag or sha) and inputs.scripts (scripts/e2e-select.sh spec)
 #
 # macOS: the GitHub macOS image runs a logged-in GUI session, and its TCC database already grants
 # Accessibility and Screen Recording to the runner's shells (bash, osascript, screencapture). The
@@ -22,7 +22,7 @@ on:
         required: false
         default: ""
       scripts:
-        description: "Glob of scripts/ to run (macOS job), e.g. e2e-popup-macos.sh; the Linux job runs when it matches e2e-tray-linux.sh"
+        description: "Scripts to run (scripts/e2e-select.sh): globs with braces or short names, comma or space separated, e.g. 'popup, restart' or 'e2e-{popup,feed}-macos.sh'; tray-linux selects the Linux job"
         required: false
         default: "e2e-*"
 
@@ -58,10 +58,11 @@ jobs:
       - id: select
         name: Select scripts
         run: |
-          shopt -s nullglob
+          # Fails (and so fails the run) when the selection names no script: run 47637985662 ran 0 and passed.
+          all=$(scripts/e2e-select.sh "$E2E_GLOB")
           list=() i=0
-          for f in scripts/$E2E_GLOB; do
-            case $f in scripts/e2e-env.sh | *-linux.sh | *-windows.sh) continue ;; scripts/e2e-*macos.sh) ;; *) continue ;; esac
+          for f in $all; do
+            case $f in scripts/e2e-*macos.sh) ;; *) continue ;; esac
             [ $((i % 4)) -eq ${{ matrix.shard }} ] && list+=("$f")
             i=$((i + 1))
           done
@@ -160,9 +161,9 @@ jobs:
       - id: select
         name: Selected?
         run: |
-          shopt -s nullglob
           run=false
-          for f in scripts/$E2E_GLOB; do [ "$f" = scripts/e2e-tray-linux.sh ] && run=true; done
+          all=$(scripts/e2e-select.sh "$E2E_GLOB")  # fails the job when nothing is selected
+          for f in $all; do [ "$f" = scripts/e2e-tray-linux.sh ] && run=true; done
           echo "run=$run" | tee -a "$GITHUB_OUTPUT"
       - name: Install build, display, bus, host and software GPU
         if: steps.select.outputs.run == 'true'
