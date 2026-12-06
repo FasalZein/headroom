@@ -355,7 +355,11 @@ vendored in `assets/icons/` (ISC, NOTICE; stroke 2.25 on 24 = 1.5 px at 16 pt). 
 Provider marks: `kit::provider_badge(ProviderId, size, ink.ink)` draws Simple Icons logos (CC0, `assets/providers/NOTICE`,
 nominative use) as `rune::Icon` vectors in the given colour; each file carries `fill="currentColor"` (test
 `crates/app/tests/kit_marks.rs`), and a Provider without a Simple Icon gets a monogram (`kit::mark` is exhaustive, so a new
-Provider must choose). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
+Provider must choose). Settings offscreen: `scripts/snap-settings.sh <out> [accounts alerts general add]` (test-endpoints
+build, `HEADROOM_SNAP_SETTINGS=<page>` seeds a temp store and renders through Rune `--snap`; no title bar, headless ignores
+`fit_content_height` so the script trims the empty bottom). Tooltips: `El::help` + `kit::TOOLTIP_DELAY_SECS` (400 ms); the
+bubble look is `kit::tooltip_look`, installed by `hairline::focus_ring`; CI proof `scripts/e2e-tooltip-macos.sh`.
+Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
 <png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).
 
 ## Icon
