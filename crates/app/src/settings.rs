@@ -8,7 +8,7 @@ use headroom_core::{
     AccountId, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, PinRefused, RefreshInterval,
     Settings, Store, TimeFormat,
 };
-use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text};
+use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row};
 
 use crate::{PROVIDERS, ctx, lock};
 
@@ -144,10 +144,10 @@ pub fn snap(page: &str) {
     };
     App::new(AppSpec {
         fonts: &hairline::FONTS,
-        ..AppSpec::new(tab.name(), (WIDTH, 300.0), || init(Tab::Accounts), view)
+        // Headless runs do not fit the height to content: render tall, scripts/snap-settings.sh trims.
+        ..AppSpec::new(tab.name(), (WIDTH, 900.0), || init(Tab::Accounts), view)
     })
     .init(move || State { sheet, ..init(tab) })
-    .fit_content_height()
     .run();
 }
 

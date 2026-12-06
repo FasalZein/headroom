@@ -103,37 +103,39 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
     let (mid, signed, hidden) = (id.clone(), r.record.source == AccountSource::SignedIn, r.record.hidden);
     let more_key = format!("acct-{i}-more");
     let anchor = more_key.clone();
-    line = line.child(hairline::icon_button(&more_key, headroom::kit::UiIcon::More, "More", ink).on_press_tx(
-        move |_: &mut State, tx: &mut Tx| {
-            let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("rename", "Rename…"));
-            if signed {
-                menu = menu.separator().item(rune::PopupItem::new("remove", "Remove…"));
-            } else {
-                menu = menu.item(rune::PopupItem::new("hide", if hidden { "Show" } else { "Hide" }));
-            }
-            let id = mid.clone();
-            tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| match picked {
-                Some("rename") => {
-                    let label = s
-                        .rows
-                        .iter()
-                        .find(|r| r.record.id.as_str() == id)
-                        .map(|r| r.record.label.clone())
-                        .unwrap_or_default();
-                    s.editing = Some(Editing::Rename(id, Box::new(TextEdit::new(label))));
+    line = line.child(
+        hairline::icon_button(&more_key, headroom::kit::UiIcon::More, "More", ink).on_press_tx(
+            move |_: &mut State, tx: &mut Tx| {
+                let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("rename", "Rename…"));
+                if signed {
+                    menu = menu.separator().item(rune::PopupItem::new("remove", "Remove…"));
+                } else {
+                    menu = menu.item(rune::PopupItem::new("hide", if hidden { "Show" } else { "Hide" }));
                 }
-                Some("remove") => s.editing = Some(Editing::Remove(id)),
-                Some("hide") => {
-                    let aid = headroom_core::AccountId::new(id);
-                    with_store(s, |st| {
-                        st.set_hidden(&aid, !hidden).map(|()| None).map_err(|e| e.to_string())
-                    });
-                    crate::settings_changed();
-                }
-                _ => {}
-            });
-        },
-    ));
+                let id = mid.clone();
+                tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| match picked {
+                    Some("rename") => {
+                        let label = s
+                            .rows
+                            .iter()
+                            .find(|r| r.record.id.as_str() == id)
+                            .map(|r| r.record.label.clone())
+                            .unwrap_or_default();
+                        s.editing = Some(Editing::Rename(id, Box::new(TextEdit::new(label))));
+                    }
+                    Some("remove") => s.editing = Some(Editing::Remove(id)),
+                    Some("hide") => {
+                        let aid = headroom_core::AccountId::new(id);
+                        with_store(s, |st| {
+                            st.set_hidden(&aid, !hidden).map(|()| None).map_err(|e| e.to_string())
+                        });
+                        crate::settings_changed();
+                    }
+                    _ => {}
+                });
+            },
+        ),
+    );
     let line = if r.record.hidden {
         line.opacity(hairline::STALE)
     } else {
