@@ -328,6 +328,36 @@ ubuntu-latest for every push and pull request.
   `HEADROOM_TEST_RELEASES_URL` (fake release list; also counts as a macOS app install) and
   `HEADROOM_TEST_UPDATE_PUBKEY`. Tests never fetch from GitHub.
 
+## Kit
+
+`crates/app/src/kit/` (in the library, `headroom::kit`) is the Hairline control layer on Rune. Colours only from
+`hairline::Ink`, type from `hairline::ty`. Every control takes a `Look` (Rest, Hover, Pressed, Focus, Disabled): live
+views pass `Look::Rest` and get hover/press from Rune's state fills (`hover_fill`, `press_fill`) and focus from
+`hairline::focus_ring`; the gallery forces each `Look` to paint states side by side.
+
+| Kit | Design (docs/design.md) | rune-kit counterpart (not used directly: it reads rune-kit's own `Kit` palette) |
+|---|---|---|
+| `button` Primary/Default/Ghost × Regular/Small | Buttons | controls/actions `Button` |
+| `icon_button` (26 pt, `UiIcon`) | Icon buttons | `IconButton` |
+| `chip` (pinned: `sel` + `fill` edge) | chip | containers/badge |
+| `segmented` | segmented | controls/segmented |
+| `switch` 34 × 20 | switch | controls/switch |
+| `stepper` | stepper | controls/number_field |
+| `field_shell` / `text_field` | fields | controls/text_input |
+| `select` trigger + `menu` panel (also the More/context menu look) | Select, More menu | overlays/select, popup_menu |
+| `tooltip` bubble, `TOOLTIP_DELAY_MS` 400 | (OpenUsage tooltip) | overlays/hover_card |
+| `badge`, `section_header`, `tab_item` (84 × 48 icon over label) | badge, Settings toolbar | containers/badge, shell/tab_strip |
+| `hairline::limit_row` | Usage bar / limit row | chart |
+
+Icons: `UiIcon::vector` returns a `rune::Icon`: `rune_kit::glyphs` (workspace dep `rune-kit`, same rev,
+`default-features = false`) where one exists (close, plus, minus, check, chevron, warning, info, arrow), else Lucide SVGs
+vendored in `assets/icons/` (ISC, NOTICE; stroke 2.25 on 24 = 1.5 px at 16 pt). No text glyphs (◉ ↻ ⋯) as icons.
+Provider marks: `kit::provider_badge(ProviderId, size, ink.ink)` draws Simple Icons logos (CC0, `assets/providers/NOTICE`,
+nominative use) as `rune::Icon` vectors in the given colour; each file carries `fill="currentColor"` (test
+`crates/app/tests/kit_marks.rs`), and a Provider without a Simple Icon gets a monogram (`kit::mark` is exhaustive, so a new
+Provider must choose). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
+<png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).
+
 ## Icon
 
 - Masters in `assets/icon/` (concept "Tide", docs/design.md "App icon": the body is the tank, lit liquid to 65%,

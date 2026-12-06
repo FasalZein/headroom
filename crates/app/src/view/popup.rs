@@ -25,7 +25,7 @@ pub(super) fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink,
     let refresh = if matches!(m.header, Header::Offline { .. }) {
         hairline::button_sm("refresh", "Retry now", ink)
     } else {
-        hairline::icon_button("refresh", "↻", "Refresh now", ink)
+        hairline::icon_button("refresh", headroom::kit::UiIcon::Refresh, "Refresh now", ink)
     };
     let mut text_col = col()
         .key("summary")
@@ -261,7 +261,7 @@ pub fn popup<S: 'static>(
                 row()
                     .gap(6.0)
                     .items_center()
-                    .child(hairline::monogram(s.provider.name(), ink))
+                    .child(headroom::kit::provider_badge(s.provider, 14.0, ink.ink))
                     .child(
                         label(s.provider.name(), ty::PROVIDER, ink.ink).key(format!("prov-{}-name", s.provider.key())),
                     ),

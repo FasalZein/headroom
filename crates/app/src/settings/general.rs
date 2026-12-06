@@ -150,7 +150,7 @@ pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
             .role("checkbox")
             .checked(on)
             .label(format!("{} · {name}", r.record.provider.name()))
-            .child(hairline::monogram(r.record.provider.name(), ink))
+            .child(headroom::kit::provider_badge(r.record.provider, 14.0, ink.ink))
             .child(hairline::label(&name, ty::SMALL, ink.ink))
             .on_press(move |s: &mut State| toggle_pin(s, &id));
         chips = chips.child(if on { chip.border(1.0, ink.fill) } else { chip });

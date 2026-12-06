@@ -33,7 +33,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 .min_h(32.0)
                 .gap(space::ITEM)
                 .items_center()
-                .child(hairline::monogram(r.record.provider.name(), ink))
+                .child(headroom::kit::provider_badge(r.record.provider, 14.0, ink.ink))
                 .child(
                     col()
                         .grow(1.0)
@@ -86,7 +86,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 .items_center()
                 .role("button")
                 .label(format!("Sign in to {}", p.name()))
-                .child(hairline::monogram(p.name(), ink))
+                .child(headroom::kit::provider_badge(p, 14.0, ink.ink))
                 .child(hairline::label(p.name(), ty::BODY, ink.ink))
                 .on_press(move |s: &mut State| {
                     if API_KEY.contains(&p) {

@@ -327,38 +327,9 @@ pub fn focus_ring<S>(cx: &mut rune::Cx<S>, ink: &Ink) {
     cx.focus_ring(2.0, 2.0, ink.fill);
 }
 
-/// A 26 pt square icon button with an accessible label: `muted` glyph, `btn` fill on hover.
-pub fn icon_button(key: &str, glyph: &str, a11y: &str, ink: &Ink) -> El {
-    row()
-        .key(key.to_owned())
-        .size(26.0, 26.0)
-        .radius(space::RADIUS_CONTROL)
-        .center()
-        .role("button")
-        .label(a11y.to_owned())
-        // Hover: the glyph goes from `muted` to `ink` (docs/design.md, Buttons).
-        .hover_group_pointer()
-        .child(
-            text(glyph.to_owned())
-                .font(TextStyle::new(16.0, 400.0))
-                .color(ink.muted)
-                .group_color(ink.ink),
-        )
-}
-
-/// A Provider mark: a 14 pt outlined rounded square with the name's initials in `ink` (neutral
-/// monograms instead of brand logos, which need a licence).
-pub fn monogram(name: &str, ink: &Ink) -> El {
-    let initials: String = name
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect();
-    row().size(14.0, 14.0).radius(3.5).border(1.2, ink.ink).center().child(
-        text(initials)
-            .font(TextStyle::new(if name.contains(' ') { 6.5 } else { 8.5 }, 700.0))
-            .color(ink.ink),
-    )
+/// A 26 pt square icon button with an accessible label (the kit's, at rest).
+pub fn icon_button(key: &str, icon: crate::kit::UiIcon, a11y: &str, ink: &Ink) -> El {
+    crate::kit::icon_button(key, icon, a11y, crate::kit::Look::Rest, ink)
 }
 
 /// A skeleton block in the row shapes (first fetch).

@@ -1370,6 +1370,7 @@ dependencies = [
  "hegeltest",
  "rune",
  "rune-headless",
+ "rune-kit",
  "rune-notify",
  "rustix 1.1.6",
  "serde_json",
@@ -3187,6 +3188,18 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=a4221e7e3eada1a06d8eae755a554f3cb21d9329#a4221e7e3eada1a06d8eae755a554f3cb21d9329"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=a4221e7e3eada1a06d8eae755a554f3cb21d9329#a4221e7e3eada1a06d8eae755a554f3cb21d9329"
+dependencies = [
+ "icu_normalizer",
+ "rune",
+ "rune-headless",
+ "rune-motion",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rune-media"

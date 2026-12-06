@@ -1,0 +1,4 @@
+UI icons in this directory (refresh-cw, settings, users, bell, ellipsis, grip-vertical,
+layout-dashboard, sliders-horizontal) are from Lucide, lucide-static 0.468.0 (https://lucide.dev),
+under the ISC License (LUCIDE-LICENSE). Changes: the license comment line removed and
+stroke-width 2 set to 2.25 (1.5 px at 16 pt, as in docs/design/mockups.html).

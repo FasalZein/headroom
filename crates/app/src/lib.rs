@@ -8,6 +8,7 @@ pub mod hairline;
 pub mod history;
 pub mod hub;
 pub mod keychain;
+pub mod kit;
 pub mod limits;
 pub mod login_item;
 pub mod metrics;

@@ -17,6 +17,7 @@ headroom-feed.workspace = true
 rune.workspace = true
 rune-notify.workspace = true
 rune-headless.workspace = true
+rune-kit.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 

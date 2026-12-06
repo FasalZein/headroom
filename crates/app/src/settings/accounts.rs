@@ -77,7 +77,7 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         .gap(10.0)
         .items_center()
         .child(grip(i, ink))
-        .child(hairline::monogram(r.record.provider.name(), ink))
+        .child(headroom::kit::provider_badge(r.record.provider, 14.0, ink.ink))
         .child(text_col);
     if r.login_broken {
         let p = r.record.provider;
@@ -110,7 +110,7 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
     let (mid, signed, hidden) = (id.clone(), r.record.source == AccountSource::SignedIn, r.record.hidden);
     let more_key = format!("acct-{i}-more");
     let anchor = more_key.clone();
-    line = line.child(hairline::icon_button(&more_key, "⋯", "More", ink).on_press_tx(
+    line = line.child(hairline::icon_button(&more_key, headroom::kit::UiIcon::More, "More", ink).on_press_tx(
         move |_: &mut State, tx: &mut Tx| {
             let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("rename", "Rename…"));
             if signed {

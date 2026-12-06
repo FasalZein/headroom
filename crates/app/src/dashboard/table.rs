@@ -157,7 +157,7 @@ pub(super) fn account_el<S: 'static>(
         .h(34.0)
         .items_center()
         .gap(space::ITEM)
-        .child(hairline::monogram(provider.name(), ink))
+        .child(headroom::kit::provider_badge(provider, 14.0, ink.ink))
         .child(label(provider.name(), ty::PROVIDER, ink.ink).single_line())
         .child(
             label(a.label.clone(), ty::NAME, ink.ink)

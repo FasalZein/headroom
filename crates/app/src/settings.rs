@@ -8,7 +8,7 @@ use headroom_core::{
     AccountId, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, PinRefused, RefreshInterval,
     Settings, Store, TimeFormat,
 };
-use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text, text_input};
+use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text};
 
 use crate::{PROVIDERS, ctx, lock};
 
@@ -299,42 +299,26 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn tabs(s: &State, ink: &Ink) -> El {
-    let tab = |t: Tab, glyph: &str| {
+    use headroom::kit::{Look, UiIcon, tab_item};
+    let tab = |t: Tab, icon: UiIcon| {
         let on = s.tab == t && !s.sheet;
-        col()
-            .key(format!("tab-{}", t.name()))
-            .size(84.0, 48.0)
-            .center()
-            .radius(space::RADIUS_CONTROL)
-            .fill(if on { ink.btn } else { ink.bg })
-            .role("tab")
-            .label(t.name())
-            .gap(2.0)
-            .child(hairline::label(
-                glyph.to_owned(),
-                rune::tok::TextStyle::new(14.0, 400.0),
-                if on { ink.ink } else { ink.muted },
-            ))
-            .child(hairline::label(
-                t.name(),
-                ty::MICRO,
-                if on { ink.ink } else { ink.muted },
-            ))
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        tab_item(&format!("tab-{}", t.name()), icon, t.name(), on, Look::Rest, ink).on_press_tx(
+            move |s: &mut State, tx: &mut Tx| {
                 s.tab = t;
                 s.sheet = false;
                 s.message = None;
                 tx.set_title(t.name());
-            })
+            },
+        )
     };
     row()
         .w_full()
         .py(6.0)
         .gap(4.0)
         .justify_center()
-        .child(tab(Tab::Accounts, "◉"))
-        .child(tab(Tab::Alerts, "◔"))
-        .child(tab(Tab::General, "⚙"))
+        .child(tab(Tab::Accounts, UiIcon::Accounts))
+        .child(tab(Tab::Alerts, UiIcon::Alerts))
+        .child(tab(Tab::General, UiIcon::General))
 }
 
 /// A Settings row: label left, control right, min height 44, hairline under it.
@@ -360,7 +344,7 @@ fn setting_row(key: &str, label: &str, sub: Option<&str>, control: El, ink: &Ink
         .child(hairline::hairline(&format!("{key}-line"), ink))
 }
 
-/// A segmented control: 24 tall in a 2 pt `btn` track, active segment `raised`.
+/// A segmented control (the kit's): 24 tall in a 2 pt `btn` track, active segment `raised`.
 fn segmented<T: Copy + PartialEq + 'static>(
     key: &str,
     options: &[(T, &str)],
@@ -368,61 +352,22 @@ fn segmented<T: Copy + PartialEq + 'static>(
     ink: &Ink,
     pick: fn(&mut State, T),
 ) -> El {
-    let mut track = row()
-        .key(key.to_owned())
-        .h(24.0)
-        .padding(2.0)
-        .radius(space::RADIUS_CONTROL)
-        .fill(ink.btn)
-        .gap(2.0);
-    for (i, (value, label)) in options.iter().enumerate() {
-        let on = *value == current;
-        let value = *value;
-        track = track.child(
-            row()
-                .key(format!("{key}-{i}"))
-                .h(20.0)
-                .px(10.0)
-                .radius(4.0)
-                .center()
-                .fill(if on { ink.raised } else { rune::Color::TRANSPARENT })
-                .role("radio")
-                .label((*label).to_owned())
-                .child(hairline::label(
-                    (*label).to_owned(),
-                    ty::BUTTON,
-                    if on { ink.ink } else { ink.muted },
-                ))
-                .on_press(move |s: &mut State| pick(s, value)),
-        );
-    }
-    track
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let at = options.iter().position(|(v, _)| *v == current).unwrap_or(usize::MAX);
+    let values: Vec<T> = options.iter().map(|(v, _)| *v).collect();
+    headroom::kit::segmented(key, &labels, at, headroom::kit::Look::Rest, ink, move |i, e| {
+        let value = values[i];
+        e.on_press(move |s: &mut State| pick(s, value))
+    })
 }
 
 fn primary(key: &str, label: &str, ink: &Ink) -> El {
-    row()
-        .key(key.to_owned())
-        .h(28.0)
-        .px(12.0)
-        .radius(space::RADIUS_CONTROL)
-        .fill(ink.pri)
-        .items_center()
-        .role("button")
-        .label(label.to_owned())
-        .child(text(label.to_owned()).font(ty::BUTTON).color(ink.pri_ink).single_line())
+    use headroom::kit::{ButtonKind, ButtonSize, Look, button};
+    button(key, label, ButtonKind::Primary, ButtonSize::Regular, Look::Rest, ink)
 }
 
 fn field(edit: &TextEdit, key: &str, w: f32, ink: &Ink) -> El {
-    text_input(edit, ty::BODY)
-        .key(key.to_owned())
-        .single_line()
-        .w(w)
-        .h(28.0)
-        .px(8.0)
-        .radius(space::RADIUS_CONTROL)
-        .fill(ink.raised)
-        .border(1.0, ink.hair)
-        .color(ink.ink)
+    headroom::kit::text_field(edit, key, w, ink)
 }
 
 // ---------------------------------------------------------------- Accounts

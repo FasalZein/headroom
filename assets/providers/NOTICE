@@ -1,0 +1,8 @@
+Provider logos in this directory are from Simple Icons 15.22.0 (https://simpleicons.org),
+released under CC0 1.0 Universal (public domain dedication): claude, openai (Codex),
+githubcopilot (GitHub Copilot), cursor (Grok Build, formerly Cursor), x (Grok), ollama, openrouter.
+Changes: the <title> element removed and fill="currentColor" added so Headroom tints them.
+
+The marks are trademarks of their owners. Headroom shows them only to name the service whose
+usage it displays (nominative use); it implies no affiliation or endorsement. Providers that
+Simple Icons does not carry (Z.ai, Amp, Muse Code, OpenCode, Devin) show a monogram.

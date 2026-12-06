@@ -179,7 +179,7 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
                         .truncate(),
                 )
                 .child(
-                    hairline::icon_button("dash-drawer-close", "✕", "Close", ink).on_press_tx(
+                    hairline::icon_button("dash-drawer-close", headroom::kit::UiIcon::Close, "Close", ink).on_press_tx(
                         move |_: &mut S, tx: &mut Tx| {
                             f(None);
                             tx.focus(back.clone(), true);
