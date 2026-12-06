@@ -116,7 +116,10 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
                 crate::windows::PREFS.lock().is_ok_and(|p| p.privacy_mode),
                 ink,
             )
-            .on_press(|_: &mut State| crate::windows::flip_display(headroom::interact::Toggle::Privacy)),
+            .on_press(|s: &mut State| {
+                crate::windows::flip_display(headroom::interact::Toggle::Privacy);
+                super::hide_open_names(s, super::accounts::privacy_on());
+            }),
             ink,
         ))
         .child(updates_row(ink))

@@ -185,7 +185,11 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
         .child(heading("Found on this Mac"))
         .child(found)
         .child(heading("Sign in"))
-        .children(s.sign_in.as_ref().map(|line| sign_in_box(line, ink)))
+        .children(
+            s.sign_in
+                .as_ref()
+                .map(|line| sign_in_box(&super::painted(s, line, super::accounts::privacy_on()), ink)),
+        )
         .child(grid)
         .child(heading("Proxy Hub"))
         .child(hub)

@@ -81,6 +81,24 @@ pub struct State {
     drag: Option<(usize, usize)>,
     /// A pop-up menu drawn in the window where the platform has no native menus (Linux).
     menu: Option<rune::PopupMenuRequest>,
+    /// Every Account id and name this window has listed (kept after a removal), so Privacy Mode
+    /// masks them in status lines at paint time (review C add_sheet.rs:253).
+    known: Vec<String>,
+}
+
+/// Status text Settings paints (the message line, the sign-in line) that may name an Account:
+/// under Privacy Mode every name and id it has listed, any e-mail and a sign-in's added name are
+/// masked at paint, whenever the text was made.
+fn painted(s: &State, text: &str, privacy: bool) -> String {
+    let names: Vec<&str> = s.known.iter().map(String::as_str).collect();
+    headroom::privacy::top_line(text, &names, privacy)
+}
+
+/// Privacy Mode turned on: an open Rename field stops showing the name it was prefilled with.
+fn hide_open_names(s: &mut State, privacy: bool) {
+    if let (true, Some(Editing::Rename(_, e))) = (privacy, &mut s.editing) {
+        **e = TextEdit::new("");
+    }
 }
 
 /// Test builds: opens Settings at a named page (accounts, alerts, general, add).
@@ -234,7 +252,7 @@ pub fn refresh(message: Option<String>) {
 /// unsaved edits.
 pub fn redraw() {
     if let Some(h) = lock(&WINDOW).as_ref() {
-        h.update(|_, _| {});
+        h.update(|s, _| hide_open_names(s, accounts::privacy_on()));
     }
 }
 
@@ -293,6 +311,7 @@ fn init(tab: Tab) -> State {
         drag: None,
         menu: None,
         shortcut: rune_headless::ShortcutRecorderState::new(crate::hotkey::current()),
+        known: Vec::new(),
     };
     reload(&mut s);
     s
@@ -317,6 +336,13 @@ fn reload(s: &mut State) {
         s.message = Some(e);
         Vec::new()
     });
+    for r in &s.rows {
+        for n in [r.record.id.as_str(), r.record.label.as_str()] {
+            if !s.known.iter().any(|k| k == n) {
+                s.known.push(n.to_owned());
+            }
+        }
+    }
     s.pinned = store.pinned_accounts().unwrap_or_else(|e| {
         s.message = Some(e.to_string());
         Vec::new()
@@ -422,7 +448,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             row()
                 .px(32.0)
                 .py(8.0)
-                .child(hairline::label(m.clone(), ty::SMALL, ink.muted).key("message")),
+                .child(hairline::label(painted(s, m, accounts::privacy_on()), ty::SMALL, ink.muted).key("message")),
         );
     }
     page = page.child(col().px(32.0).py(16.0).gap(0.0).child(body));
@@ -594,7 +620,40 @@ mod tests {
             drag: None,
             menu: None,
             shortcut: rune_headless::ShortcutRecorderState::new(None),
+            known: Vec::new(),
         }
+    }
+
+    // Requirement (Privacy Mode hides names/e-mails everywhere Headroom shows; review C
+    // add_sheet.rs:253): a status line made before or after the switch went on (Removing/Removed
+    // an Account no longer listed, a sign-in's added name) shows no listed id, name or e-mail
+    // while Privacy Mode is on, keeps its status words, and is unchanged off. An open Rename field
+    // empties when the switch goes on.
+    #[hegel::test(test_cases = 200)]
+    fn settings_status_lines_hide_names_under_privacy(tc: TestCase) {
+        let user = tc.draw(gs::text().alphabet("abcdefgh").min_size(3).max_size(8));
+        let id = format!("codex:{user}@example.com");
+        let label = tc.draw(gs::text().alphabet("ABCDEFGH").min_size(3).max_size(8));
+        let mut s = state(Vec::new());
+        s.known = vec![id.clone(), label.clone()];
+        let line = tc.draw(gs::sampled_from(vec![
+            format!("Removing {id}…"),
+            format!("Removed {id}; its saved login was deleted from the keychain."),
+            format!("Codex: added {label}"),
+            format!("{label} not removed: the keychain entry could not be deleted"),
+        ]));
+        let on = painted(&s, &line, true);
+        assert!(
+            !on.contains(&user) && !on.contains(&label) && !on.contains('@'),
+            "{line} -> {on}"
+        );
+        assert!(on.contains(headroom::privacy::MASK), "{on}");
+        assert_eq!(painted(&s, &line, false), line);
+        s.editing = Some(Editing::Rename(id.clone(), Box::new(TextEdit::new(label.clone()))));
+        hide_open_names(&mut s, false);
+        assert!(matches!(&s.editing, Some(Editing::Rename(_, e)) if e.text == label));
+        hide_open_names(&mut s, true);
+        assert!(matches!(&s.editing, Some(Editing::Rename(_, e)) if e.text.is_empty()));
     }
 
     // Requirement (review P1 dashboard/table.rs:67; upstream "An account: ... Rename, Edit Account…"):
