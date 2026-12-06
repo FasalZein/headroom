@@ -135,8 +135,11 @@ pub(super) fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
                     .w(LANE_NAME_W)
                     .gap(6.0)
                     .items_center()
+                    // The full name (Grok Build (Cursor), a truncated Account label) after 400 ms.
+                    .help(format!("{} · {}", a.provider.name(), a.label))
+                    .help_delay(headroom::kit::TOOLTIP_DELAY_SECS)
                     .child(headroom::kit::provider_badge(a.provider, 14.0, ink.ink))
-                    .child(label(a.provider.name(), ty::BUTTON, ink.ink).single_line())
+                    .child(label(a.provider.short_name(), ty::BUTTON, ink.ink).single_line())
                     .child(
                         label(a.label.clone(), ty::SMALL, ink.muted)
                             .shrink()

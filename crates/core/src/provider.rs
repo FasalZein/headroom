@@ -49,6 +49,15 @@ impl ProviderId {
         }
     }
 
+    /// The name where space is tight (Add account tiles, Dashboard refill lanes): Cursor is
+    /// "Grok Build", and "Grok Build (formerly Cursor)" goes in the tooltip (docs/design.md).
+    pub fn short_name(self) -> &'static str {
+        match self {
+            ProviderId::Cursor => "Grok Build",
+            p => p.name(),
+        }
+    }
+
     /// Stable lowercase key used in Account ids and the Usage Feed, such as `codex`.
     pub fn key(self) -> &'static str {
         match self {

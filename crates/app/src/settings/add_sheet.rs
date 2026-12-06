@@ -94,7 +94,11 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 .role("button")
                 .label(format!("Sign in to {}", p.name()))
                 .child(headroom::kit::provider_badge(p, 14.0, ink.ink))
-                .child(hairline::label(p.name(), ty::BODY, ink.ink).single_line().truncate())
+                .child(
+                    hairline::label(p.short_name(), ty::BODY, ink.ink)
+                        .single_line()
+                        .truncate(),
+                )
                 .on_press(move |s: &mut State| {
                     if API_KEY.contains(&p) {
                         s.api_key = Some((p, TextEdit::new("")));
