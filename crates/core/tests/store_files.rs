@@ -220,9 +220,71 @@ fn schema_8_database_with_renewals_migrates_and_drops_them() {
         (300, 30)
     );
     assert_eq!(store.accounts().expect("accounts").len(), 1);
-    assert_eq!(store.history().expect("history").len(), 1);
-    store
-        .save_settings(&settings)
-        .expect("settings save at the current schema");
+    // Review chunk B P2 store_files.rs:198: the live tables' rows survive the upgrade with their
+    // values, on the first open and on a second one.
+    drop(conn);
+    drop(store);
+    for open in ["migrating open", "second open"] {
+        let store = Store::open(&path).expect(open);
+        assert_eq!(
+            store.pending_spends().expect("pending spends"),
+            vec![(
+                AccountId::new("codex:acct-1"),
+                headroom_core::spend::Pending {
+                    key: headroom_core::spend::SpendKey::new("hr-sentinel-key-1").expect("key"),
+                    offer: headroom_core::spend::Offer {
+                        kind: headroom_core::spend::CreditKind::Full,
+                        org: Some("org-sentinel".into()),
+                        credit: "credit-sentinel".into(),
+                        count: 2,
+                        ends_at: Some(1_900_000_000),
+                    },
+                },
+            )],
+            "{open}"
+        );
+        assert_eq!(
+            store.proxy_hub().expect("hub").map(|u| u.to_string()).as_deref(),
+            Some("http://127.0.0.1:8317"),
+            "{open}"
+        );
+        let snap = store.last_snapshot().expect("snapshot decodes").expect("a snapshot");
+        assert_eq!(snap.taken_at, UnixTime(1_700_000_100), "{open}");
+        let [a] = snap.accounts.as_slice() else {
+            panic!("{open}: {snap:?}")
+        };
+        assert_eq!((a.id.as_str(), a.label.as_str()), ("codex:acct-1", "me@example.com"));
+        let headroom_core::AccountStatus::Ok(report) = &a.status else {
+            panic!("{open}: {:?}", a.status)
+        };
+        assert_eq!(report.subscription.as_deref(), Some("Plus"));
+        assert_eq!(report.reset_credits, Some(2));
+        let w = &report.windows[..];
+        assert_eq!(w.len(), 1);
+        assert_eq!(
+            (
+                w[0].id.as_str(),
+                w[0].percent_used.value(),
+                w[0].resets_at,
+                w[0].duration_secs
+            ),
+            ("5h", 63.0, Some(UnixTime(1_700_010_000)), Some(18_000)),
+            "{open}"
+        );
+        let history: Vec<(UnixTime, f64)> = store
+            .history()
+            .expect("history")
+            .iter()
+            .map(|s| (s.at, s.percent_used.value()))
+            .collect();
+        assert_eq!(
+            history,
+            [(UnixTime(1_700_000_000), 42.0), (UnixTime(1_700_000_100), 63.0)],
+            "{open}"
+        );
+        store
+            .save_settings(&settings)
+            .expect("settings save at the current schema");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
