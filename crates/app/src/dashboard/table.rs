@@ -15,13 +15,6 @@ pub(super) fn window_of<'a>(input: &'a Input, account: &str, window: &str) -> Op
     }
 }
 
-/// A table or drawer row's amount and reset under the display preferences (the popup's
-/// `display::row_text`), with the other format for the tooltips.
-pub(super) fn row_text(input: &Input, account: &str, window: &str) -> Option<headroom::display::RowText> {
-    window_of(input, account, window)
-        .map(|w| headroom::display::row_text(w, input.now, input.prefs.reset, input.prefs.amount, &Local, input.h24))
-}
-
 /// A clickable figure: a click flips `t` for every row (popup and Dashboard), the tooltip shows
 /// the other format after 400 ms.
 pub(super) fn flips<S: 'static>(e: El, tip: Option<String>, t: Toggle, flip: fn(Toggle)) -> El {
@@ -157,16 +150,10 @@ pub(super) fn limit_el<S: 'static>(
     };
     let selected = input.selected == Some((account, i));
     let level = l.level();
-    let text = row_text(input, account, &l.window_id);
-    let pct = match (l.percent, &text) {
-        (Some(_), Some(t)) => t.amount.clone(),
-        (Some(p), None) => format!("{}%", p.round()),
-        (None, _) => "–".into(),
-    };
-    let (amount_tip, reset, reset_tip) = match text {
-        Some(t) => (t.amount_tooltip, t.reset, t.reset_tooltip),
-        None => (None, l.reset.clone(), None),
-    };
+    // The model's texts (view::limit_of, display::row_text): also there for a failed read's last
+    // values, which have no current window in `input.shown`.
+    let pct = l.amount.clone().unwrap_or_else(|| "–".into());
+    let (amount_tip, reset, reset_tip) = (l.amount_tip.clone(), l.reset.clone(), l.reset_tip.clone());
     let flip = actions.flip;
     let r = row()
         .key(key.to_owned())
@@ -463,4 +450,145 @@ pub(super) fn table<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> 
         }
     }
     c
+}
+
+/// A Failed read keeps its last values (docs/design.md: "Rows below show the last values at 45%"):
+/// the table row and the open drawer show them in the user's Amount Display (Left by default),
+/// with the other format as the tooltip (review chunk C, dashboard/table.rs:162).
+#[cfg(test)]
+mod stale_tests {
+    use headroom_core::{
+        AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderError, Snapshot, UnixTime, UsageReport,
+        UsageWindow,
+    };
+
+    use super::*;
+
+    struct S {
+        model: crate::view::Model,
+        snapshot: Snapshot,
+        history: history::Index,
+        selected: bool,
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn view(s: &S, _: &mut rune::Cx<S>) -> El {
+        let input = Input {
+            model: &s.model,
+            shown: Some(&s.snapshot),
+            now: UnixTime(NOW),
+            today: chrono::NaiveDate::from_ymd_opt(2027, 1, 15).expect("date"),
+            h24: true,
+            history: &s.history,
+            selected: s.selected.then_some(("codex:a", 0)),
+            range: Range::default(),
+            prefs: DisplayPrefs::default(),
+            pinned: &[],
+            sign_in: &[],
+            credit_owners: &[],
+        };
+        let actions = Actions {
+            refresh: || {},
+            sign_in: |_| {},
+            select: |_| {},
+            set_range: |_| {},
+            add_account: || {},
+            credit: crate::windows::CREDIT,
+            escape: |_| false,
+            flip: |_| {},
+            account: |_, _| {},
+            provider: |_, _| {},
+            limit: |_, _, _| {},
+        };
+        window::<S>(&input, &Ink::of(false), &actions)
+    }
+
+    fn stale_state(selected: bool) -> S {
+        let report = UsageReport {
+            reset_credits: None,
+            subscription: None,
+            balances: Vec::new(),
+            windows: vec![UsageWindow {
+                id: "weekly".into(),
+                label: "Weekly".into(),
+                percent_used: Percent::clamped(88.0).expect("finite"),
+                resets_at: Some(UnixTime(NOW + 3 * 86_400)),
+                duration_secs: Some(7 * 86_400),
+            }],
+        };
+        let snapshot = Snapshot {
+            taken_at: UnixTime(NOW),
+            accounts: vec![AccountSnapshot {
+                id: "codex:a".into(),
+                provider: ProviderId::Codex,
+                source: AccountSource::Detected,
+                label: "a".into(),
+                status: AccountStatus::Failed(ProviderError::LoginBroken {
+                    provider: ProviderId::Codex,
+                    reason: "expired".into(),
+                }),
+            }],
+        };
+        let last_ok = [crate::view::LastOk {
+            id: "codex:a".into(),
+            report,
+            taken_at: UnixTime(NOW - 600),
+        }];
+        let model = crate::view::model(&crate::view::Input {
+            snapshot: Some(&snapshot),
+            last_ok: &last_ok,
+            retry_at: &|_| None,
+            reading: false,
+            interval_secs: 300,
+            order: &[ProviderId::Codex],
+            now: UnixTime(NOW),
+            broken_since: &|_| None,
+            h24: true,
+            sign_in: &[],
+            thresholds: headroom_core::AlertThresholds::DEFAULT,
+            prefs: DisplayPrefs::default(),
+            pinned: &[],
+            limit_prefs: &[],
+            use_it_or_lose_it: false,
+        });
+        S {
+            model,
+            snapshot,
+            history: history::Index::default(),
+            selected,
+        }
+    }
+
+    fn shown(rt: &rune::Runtime<S>, key: &str) -> (Option<String>, Option<String>) {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} not mounted"));
+        let text = rt
+            .elements()
+            .into_iter()
+            .filter(|c| c.path.starts_with(&e.path) && c.text.is_some())
+            .find_map(|c| c.text);
+        (text, e.help.clone())
+    }
+
+    #[test]
+    fn a_failed_read_shows_its_last_values_in_the_amount_display() {
+        for selected in [false, true] {
+            let mut rt = rune::Runtime::new(stale_state(selected), view, (1180.0, 760.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            let (row, tip) = shown(&rt, "dash-acct-codex:a-w0-pct");
+            assert_eq!(
+                row.as_deref(),
+                Some("12%"),
+                "88% used shows 12% left (drawer open: {selected})"
+            );
+            assert!(tip.is_some_and(|t| t.contains("88%")), "the used figure is the tooltip");
+            if selected {
+                assert_eq!(shown(&rt, "dash-drawer-pct").0.as_deref(), Some("12%"));
+            }
+        }
+    }
 }

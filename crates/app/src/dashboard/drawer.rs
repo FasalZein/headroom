@@ -210,7 +210,6 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     }
     let f = actions.select;
     let back = row_key(account, i);
-    let text = row_text(input, account, &l.window_id);
     let mut c = col()
         .key("dash-drawer")
         .w(DRAWER_W)
@@ -249,16 +248,12 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
                 .items_end()
                 .child(flips::<S>(
                     label(
-                        match (l.percent, &text) {
-                            (Some(_), Some(t)) => t.amount.clone(),
-                            (Some(p), None) => format!("{}%", p.round()),
-                            (None, _) => "–".into(),
-                        },
+                        l.amount.clone().unwrap_or_else(|| "–".into()),
                         rune::TextStyle::new(32.0, 500.0).lh(36.0).family(ty::FIGURES_FACE),
                         ink.figure(level),
                     )
                     .key("dash-drawer-pct"),
-                    text.as_ref().and_then(|t| t.amount_tooltip.clone()),
+                    l.amount_tip.clone(),
                     Toggle::Amount,
                     actions.flip,
                 ))
@@ -323,15 +318,8 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     let mut facts = col().w_full().child(hairline::hairline("dash-drawer-hair", ink));
     facts = facts.child(fact("Pace", l.pace.clone().unwrap_or_else(|| "–".into())));
     facts = facts.child(flips::<S>(
-        fact(
-            "Refills",
-            text.as_ref()
-                .and_then(|t| t.reset.clone())
-                .or_else(|| l.reset.clone())
-                .unwrap_or_else(|| "–".into()),
-        )
-        .key("dash-drawer-refills"),
-        text.as_ref().and_then(|t| t.reset_tooltip.clone()),
+        fact("Refills", l.reset.clone().unwrap_or_else(|| "–".into())).key("dash-drawer-refills"),
+        l.reset_tip.clone(),
         Toggle::Reset,
         actions.flip,
     ));
