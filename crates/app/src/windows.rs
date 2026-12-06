@@ -612,7 +612,10 @@ pub(crate) fn share_account(id: &str) {
             },
             dark: false,
         };
-        copy_card(card, s.shares.begin());
+        copy_card(
+            card,
+            s.shares.begin(crate::share::Moment::now(lock(&PREFS).privacy_mode)),
+        );
     });
 }
 
@@ -624,7 +627,7 @@ pub(crate) fn share_priority() {
             .as_ref()
             .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
         let model = popup_model(s, shown.as_ref());
-        let generation = s.shares.begin();
+        let generation = s.shares.begin(crate::share::Moment::now(lock(&PREFS).privacy_mode));
         copy_card(
             crate::share::Card {
                 body: crate::share::Body::Priority(crate::share::card_priority(&model.priority)),
@@ -640,9 +643,16 @@ pub(crate) fn share_priority() {
 fn copy_card(card: crate::share::Card, generation: u64) {
     std::thread::spawn(move || {
         let rendered = crate::share::render(card);
-        ctx()
-            .app
-            .update(move |s, tx| crate::share::deliver(s, tx, |s: &mut Popup| &mut s.shares, generation, rendered));
+        ctx().app.update(move |s, tx| {
+            crate::share::deliver(
+                s,
+                tx,
+                |s: &mut Popup| &mut s.shares,
+                generation,
+                rendered,
+                crate::share::Moment::now(lock(&PREFS).privacy_mode),
+            )
+        });
     });
 }
 

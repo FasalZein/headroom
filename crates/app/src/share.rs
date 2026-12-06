@@ -162,13 +162,34 @@ fn trimmed_height(w: u32, h: u32, rgba: &[u8]) -> u32 {
 #[derive(Debug, Default)]
 pub(crate) struct Shares {
     generation: u64,
+    /// What held when the newest request began: the OS clipboard's change counter
+    /// (`rune::clipboard::revision`, None where the platform has none) and Privacy Mode.
+    started: Moment,
     pub line: Option<String>,
 }
 
+/// The conditions a share card was made under; delivery compares them with the present.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Moment {
+    pub clipboard: Option<u64>,
+    pub privacy: bool,
+}
+
+impl Moment {
+    /// Now: the clipboard's change counter and the Privacy Mode switch.
+    pub fn now(privacy: bool) -> Self {
+        Moment {
+            clipboard: rune::clipboard::revision(),
+            privacy,
+        }
+    }
+}
+
 impl Shares {
-    /// A new share request (a click): its generation.
-    pub fn begin(&mut self) -> u64 {
+    /// A new share request (a click) made at `at`: its generation.
+    pub fn begin(&mut self, at: Moment) -> u64 {
         self.generation += 1;
+        self.started = at;
         self.generation
     }
 
@@ -185,9 +206,25 @@ pub(crate) fn deliver<S: 'static>(
     shares: fn(&mut S) -> &mut Shares,
     generation: u64,
     rendered: Result<(u32, u32, Vec<u8>), String>,
+    now: Moment,
 ) {
     if !shares(s).current(generation) {
         eprintln!("headroom: share card {generation} superseded, not copied");
+        return;
+    }
+    // Another app wrote the clipboard, or Privacy Mode changed, while the card was made: the
+    // user's newer clipboard stays, and a card made under the other privacy setting is dropped
+    // (review C share.rs:188). Where the platform has no change counter (Linux) only the privacy
+    // check applies.
+    let started = shares(s).started;
+    if started.privacy != now.privacy {
+        shares(s).line = Some("Not copied: Privacy Mode changed while the card was made.".into());
+        return;
+    }
+    if let (Some(a), Some(b)) = (started.clipboard, now.clipboard)
+        && a != b
+    {
+        shares(s).line = Some("Not copied: the clipboard changed while the card was made.".into());
         return;
     }
     let (w, h, rgba) = match rendered {
@@ -255,17 +292,49 @@ mod deliver_tests {
         clip.content().and_then(|c| c.image().map(|i| i.png().to_vec()))
     }
 
+    const AT: Moment = Moment {
+        clipboard: Some(7),
+        privacy: false,
+    };
+
+    // Requirement (review C share.rs:188): a render that finishes after another app wrote the
+    // clipboard, or after Privacy Mode changed, leaves the clipboard as it is and says why.
+    #[test]
+    fn a_share_finishing_after_an_outside_change_is_not_copied() {
+        for later in [
+            Moment {
+                clipboard: Some(8),
+                ..AT
+            },
+            Moment { privacy: true, ..AT },
+        ] {
+            let (mut rt, clip) = runtime();
+            let a = rt.state.shares.begin(AT);
+            rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10), later));
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert_eq!(png(&clip), None, "copied despite {later:?}");
+            assert!(
+                rt.state
+                    .shares
+                    .line
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Not copied"))
+            );
+        }
+    }
+
     #[test]
     fn a_slow_older_share_does_not_replace_a_newer_copy() {
         let (mut rt, clip) = runtime();
-        let a = rt.state.shares.begin();
-        let b = rt.state.shares.begin();
-        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, b, image(200)));
+        let a = rt.state.shares.begin(AT);
+        let b = rt.state.shares.begin(AT);
+        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, b, image(200), AT));
         rt.frame(0.0);
         rt.frame(0.0);
         let after_b = png(&clip).expect("B on the clipboard");
         assert_eq!(rt.state.shares.line.as_deref(), Some("Card copied to the clipboard."));
-        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10)));
+        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10), AT));
         rt.frame(0.0);
         rt.frame(0.0);
         assert_eq!(png(&clip), Some(after_b), "A's late render replaced B");
@@ -274,8 +343,8 @@ mod deliver_tests {
     #[test]
     fn the_newest_share_reaches_the_clipboard() {
         let (mut rt, clip) = runtime();
-        let a = rt.state.shares.begin();
-        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10)));
+        let a = rt.state.shares.begin(AT);
+        rt.update(move |s: &mut S, tx| deliver(s, tx, shares, a, image(10), AT));
         rt.frame(0.0);
         rt.frame(0.0);
         assert_eq!(clip.content().and_then(|c| c.image().map(|i| i.size())), Some((2, 1)));
