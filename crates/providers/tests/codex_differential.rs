@@ -62,6 +62,12 @@ fn codex_mapper_agrees_with_herdr_on_every_recorded_response() {
             herdr["plan"].as_str(),
             "{name}: subscription"
         );
+        // Reset Credit count (ticket #12): herdr's codexCountOf, rate_limit_reset_credits.available_count.
+        assert_eq!(
+            report.reset_credits.map(i64::from),
+            herdr["resetCredits"].as_i64(),
+            "{name}: reset credits"
+        );
         let want = herdr["windows"].as_array().unwrap();
         assert_eq!(report.windows.len(), want.len(), "{name}: window count");
         for (got, want) in report.windows.iter().zip(want) {

@@ -21,6 +21,24 @@ pub struct OAuthClient {
     pub scopes: &'static [&'static str],
     /// Path of the loopback redirect, such as `/callback`.
     pub redirect_path: &'static str,
+    /// Loopback port; 0 takes any free port. A client registered with one fixed redirect URI
+    /// (Codex: 1455) must use that port, and `PendingSignIn::start` fails when it is taken.
+    pub port: u16,
+    /// Extra query parameters on the authorize URL.
+    pub extra_params: &'static [(&'static str, &'static str)],
+    /// How the token endpoint takes its fields.
+    pub body: TokenBody,
+    /// Whether the code exchange also sends the `state` (Claude's token endpoint asks for it).
+    pub exchange_sends_state: bool,
+}
+
+/// The encoding of token endpoint requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenBody {
+    /// A JSON object of strings.
+    Json,
+    /// `application/x-www-form-urlencoded`.
+    Form,
 }
 
 /// Claude Code's public client (claude.ai subscription login).
@@ -31,6 +49,10 @@ pub fn claude_client() -> OAuthClient {
         client_id: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
         scopes: &["user:profile", "user:inference"],
         redirect_path: "/callback",
+        port: 0,
+        extra_params: &[("code", "true")],
+        body: TokenBody::Json,
+        exchange_sends_state: true,
     }
 }
 
@@ -99,7 +121,8 @@ pub struct PendingSignIn {
 impl PendingSignIn {
     /// Binds a loopback port on 127.0.0.1 and makes a fresh verifier and state.
     pub fn start(client: OAuthClient) -> Result<Self, String> {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot bind 127.0.0.1: {e}"))?;
+        let listener = TcpListener::bind(("127.0.0.1", client.port))
+            .map_err(|e| format!("cannot bind 127.0.0.1:{}: {e}", client.port))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let redirect_uri = format!("http://localhost:{port}{}", client.redirect_path);
         Ok(Self {
@@ -117,15 +140,19 @@ impl PendingSignIn {
 
     /// The URL to open in the browser.
     pub fn authorize_url(&self) -> String {
-        format!(
-            "{}?code=true&client_id={}&response_type=code&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
+        let mut url = format!(
+            "{}?client_id={}&response_type=code&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
             self.client.authorize_url,
             url_encode(self.client.client_id),
             url_encode(&self.redirect_uri),
             url_encode(&self.client.scopes.join(" ")),
             pkce_challenge(self.verifier.expose()),
             url_encode(&self.state),
-        )
+        );
+        for (k, v) in self.client.extra_params {
+            url.push_str(&format!("&{}={}", url_encode(k), url_encode(v)));
+        }
+        url
     }
 
     /// Waits for the browser's redirect and returns the authorization code. A redirect with a
@@ -190,16 +217,33 @@ impl PendingSignIn {
 
     /// Exchanges the code for a token record at the client's token endpoint.
     pub fn exchange(&self, code: &Secret, http: &dyn HttpTransport, now: UnixTime) -> Result<TokenRecord, String> {
-        let body = json!({
-            "grant_type": "authorization_code",
-            "code": code.expose(),
-            "redirect_uri": self.redirect_uri,
-            "client_id": self.client.client_id,
-            "code_verifier": self.verifier.expose(),
-            "state": self.state,
-        });
-        token_request(&self.client, body, http, now, None)
+        let state = self.client.exchange_sends_state.then_some(self.state.as_str());
+        exchange_code(&self.client, code, &self.verifier, &self.redirect_uri, state, http, now)
     }
+}
+
+/// Exchanges an authorization code (from the loopback redirect or a device flow) for a token
+/// record at the client's token endpoint.
+pub fn exchange_code(
+    client: &OAuthClient,
+    code: &Secret,
+    verifier: &Secret,
+    redirect_uri: &str,
+    state: Option<&str>,
+    http: &dyn HttpTransport,
+    now: UnixTime,
+) -> Result<TokenRecord, String> {
+    let mut fields = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code.expose()),
+        ("redirect_uri", redirect_uri),
+        ("client_id", client.client_id),
+        ("code_verifier", verifier.expose()),
+    ];
+    if let Some(state) = state {
+        fields.push(("state", state));
+    }
+    token_request(client, &fields, http, now, None)
 }
 
 /// Refreshes a signed-in Account's token record. Never call it for a Detected Account.
@@ -213,25 +257,31 @@ pub fn refresh(
         .refresh_token
         .as_ref()
         .ok_or("the stored token record has no refresh token")?;
-    let body = json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh.expose(),
-        "client_id": client.client_id,
-    });
-    token_request(client, body, http, now, Some(record))
+    let fields = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh.expose()),
+        ("client_id", client.client_id),
+    ];
+    token_request(client, &fields, http, now, Some(record))
 }
 
 fn token_request(
     client: &OAuthClient,
-    body: Value,
+    fields: &[(&str, &str)],
     http: &dyn HttpTransport,
     now: UnixTime,
     previous: Option<&TokenRecord>,
 ) -> Result<TokenRecord, String> {
     let url = &client.token_url;
-    let request = HttpRequest::post(url, body.to_string())
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json");
+    let request = match client.body {
+        TokenBody::Json => {
+            let body: serde_json::Map<String, Value> =
+                fields.iter().map(|(k, v)| ((*k).to_owned(), json!(v))).collect();
+            HttpRequest::post(url, Value::Object(body).to_string()).header("Content-Type", "application/json")
+        }
+        TokenBody::Form => HttpRequest::post_form(url, fields),
+    }
+    .header("Accept", "application/json");
     let response = http.send(&request).map_err(|e| e.to_string())?;
     if !(200..=299).contains(&response.status) {
         return Err(format!("POST {url} answered HTTP {}", response.status));

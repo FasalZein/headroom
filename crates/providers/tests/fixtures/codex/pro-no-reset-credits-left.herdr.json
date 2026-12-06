@@ -1,0 +1,13 @@
+{
+  "plan": "pro",
+  "windows": [
+    {
+      "id": "codex:primary",
+      "long": "5-hour",
+      "percent": 100,
+      "resetsAt": 1796509000,
+      "durationSec": 18000
+    }
+  ],
+  "resetCredits": 0
+}

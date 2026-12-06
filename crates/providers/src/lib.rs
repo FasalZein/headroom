@@ -4,6 +4,7 @@
 pub mod api_key;
 pub mod claude;
 pub mod codex;
+pub mod codex_sign_in;
 pub mod copilot;
 pub mod cursor;
 pub mod device_code;

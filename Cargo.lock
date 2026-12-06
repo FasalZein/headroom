@@ -1362,12 +1362,14 @@ dependencies = [
 name = "headroom"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "headroom-core",
  "headroom-feed",
  "headroom-providers",
  "hegeltest",
  "rune",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,20 @@
+{
+  "plan": "plus",
+  "windows": [
+    {
+      "id": "codex:primary",
+      "long": "5-hour",
+      "percent": 37,
+      "resetsAt": 1796509000,
+      "durationSec": 18000
+    },
+    {
+      "id": "codex:secondary",
+      "long": "Weekly",
+      "percent": 12,
+      "resetsAt": 1796900000,
+      "durationSec": 604800
+    }
+  ],
+  "resetCredits": 2
+}

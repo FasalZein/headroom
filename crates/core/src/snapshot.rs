@@ -74,4 +74,13 @@ impl Snapshot {
     pub fn is_empty(&self) -> bool {
         self.accounts.is_empty()
     }
+
+    /// Puts an Account signed in inside Headroom into the Snapshot. Every Account with the same
+    /// id (the same Provider account id reached through another Account Source, such as the
+    /// Detected Account of the same login) is dropped, so it shows once, as the in-app one (spec:
+    /// Account identity). Accounts with other ids stay as they are.
+    pub fn put_signed_in(&mut self, account: AccountSnapshot) {
+        self.accounts.retain(|a| a.id != account.id);
+        self.accounts.push(account);
+    }
 }

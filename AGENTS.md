@@ -45,6 +45,16 @@ ubuntu-latest for every push and pull request.
   (`crates/providers/tests/fixtures/claude/*.herdr.json`; last run against herdr 52f3fef).
 - `crates/app/src/signed_in.rs`: Claude Accounts signed in inside Headroom (tray menu "Add account: Claude"):
   token record in the keychain under `AccountKey::for_account("claude:<account uuid>")`, refreshed 60 s before expiry.
+- Codex in-app sign-in (ticket #12, tray menu "Add account: Codex"): `providers/src/codex_sign_in.rs` + `app/src/codex_signed_in.rs`.
+  Client `app_EMoamEEZ73f0CkXaXp7hrann`, redirect `http://localhost:1455/auth/callback` (fixed port: OpenAI accepts no
+  other), token endpoint form-encoded. Port 1455 taken (a running Codex CLI login) → OpenAI's device flow, which is not
+  RFC 8628: JSON `deviceauth/usercode` and `deviceauth/token`, 403/404 = pending, approval returns
+  `authorization_code` + `code_verifier` exchanged with redirect `https://auth.openai.com/deviceauth/callback`
+  (from OpenUsage 98d8243 BrowserProviderLogins.swift; not yet run live). Account id `codex:<chatgpt_account_id>` from
+  the access token claim `https://api.openai.com/auth`, the same value as auth.json `tokens.account_id`, so the
+  Detected Account of the same login merges (`Snapshot::put_signed_in`). OpenAI rotates refresh tokens: refreshes run
+  under one lock and re-read the keychain record inside it. Reset Credit count = wham/usage
+  `rate_limit_reset_credits.available_count` (herdr `codexCountOf`).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
 - `crates/core/src/store.rs`: the local state store (rusqlite, bundled SQLite). Schema version is `PRAGMA user_version`;
@@ -139,8 +149,9 @@ ubuntu-latest for every push and pull request.
 - Tokens of Detected Accounts are read and never refreshed; no request may go to a token endpoint for them.
 - Accounts signed in inside Headroom: token record in the keychain SecretStore under
   `AccountKey::for_account(<account id>)`, `AccountRecord` with source `SignedIn` in the state store; the app reads
-  them after `Snapshot::read_all` and drops a Detected Account with the same id (in-app sign-in wins). Only Copilot
-  has a signed-in reader so far (`main.rs` `read_signed_in`); no refresh of signed-in tokens yet.
+  them after `Snapshot::read_all` and drops a Detected Account with the same id (in-app sign-in wins,
+  `Snapshot::put_signed_in`). Signed-in readers: `main.rs` `read_signed_in` (Codex with token refresh, Copilot, API-key
+  Providers) and `signed_in::read_claude_accounts` (Claude, token refresh).
 - Never print or commit a token. `Secret` redacts itself in Debug/Display; keep tokens in it.
 - App data paths come from `rune::dirs::AppDirs::new(BUNDLE_ID)`. Set `RUNE_DIRS_ROOT=<tmp>` in any e2e run, or it
   writes the owner's real app data directory (the feed lands at `<root>/data/<bundle id>/usage-feed.json`).

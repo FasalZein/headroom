@@ -329,6 +329,62 @@ fn add_claude_account() {
     });
 }
 
+/// Tray menu Add account → Codex: browser sign-in at auth.openai.com, or the device code in the
+/// popup when port 1455 is taken; then the Account is saved and a refresh runs.
+fn add_codex_account() {
+    struct Ui(AppHandle<Popup>);
+    impl headroom::codex_signed_in::SignInUi for Ui {
+        fn open(&mut self, url: &str) {
+            let url = url.to_owned();
+            self.0.update(move |_, tx| {
+                if let Err(e) = tx.open_url(&url) {
+                    eprintln!("headroom: cannot open the browser for sign-in: {e}");
+                }
+            });
+        }
+        fn device_code(&mut self, why: &str, code: &headroom_providers::device_code::DeviceCode) {
+            let line = format!("Codex: enter {} at {}", code.user_code, code.verification_uri);
+            eprintln!("headroom: Codex browser sign-in not available ({why}); {line}");
+            let link = code.link().to_owned();
+            self.0.update(move |s, tx| {
+                s.sign_in = Some(line);
+                if let Err(e) = tx.open_url(&link) {
+                    eprintln!("headroom: cannot open {link}: {e}");
+                }
+            });
+            self.0.open();
+        }
+    }
+    let app = ctx().app.clone();
+    std::thread::spawn(move || {
+        let endpoints = headroom::codex_signed_in::Endpoints::default();
+        let mut ui = Ui(app.clone());
+        let result = headroom::codex_signed_in::sign_in_codex(
+            &endpoints,
+            &DirectTransport::new(),
+            &SystemClock,
+            &system_store(),
+            &mut ui,
+        )
+        .and_then(|account| {
+            let guard = lock(&ctx().store);
+            let store = guard.as_ref().ok_or("no state store")?;
+            store.save_account(&account).map_err(|e| e.to_string())?;
+            Ok(account)
+        });
+        let line = match result {
+            Ok(account) => {
+                eprintln!("headroom: Codex account signed in: {}", account.id);
+                format!("Codex: added {}", account.label)
+            }
+            Err(e) => format!("Codex sign-in failed: {e}. No Account was added."),
+        };
+        eprintln!("headroom: {line}");
+        app.update(move |s, _| s.sign_in = Some(line));
+        start_round(Trigger::RefreshNow);
+    });
+}
+
 /// The Usage Feed file in the OS app data directory (docs/usage-feed.md). `RUNE_DIRS_ROOT` moves
 /// it, for isolated runs.
 fn feed_path() -> Option<std::path::PathBuf> {
@@ -465,11 +521,26 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
     for account in accounts {
         let id = account.id.as_str();
         let status = match account.provider {
-            ProviderId::Copilot | ProviderId::Ollama | ProviderId::OpenRouter | ProviderId::Zai | ProviderId::Grok => {
-                let record = keychain_record(&account.id);
+            ProviderId::Codex
+            | ProviderId::Copilot
+            | ProviderId::Ollama
+            | ProviderId::OpenRouter
+            | ProviderId::Zai
+            | ProviderId::Grok => {
                 let record = match account.provider {
-                    ProviderId::Grok => record.and_then(|r| grok_sign_in::fresh_record(&account.id, r, http)),
-                    _ => record,
+                    // Codex in-app sign-ins refresh their token (ticket #12).
+                    ProviderId::Codex => headroom::codex_signed_in::current_record(
+                        &account.id,
+                        &headroom_providers::codex_sign_in::codex_client(),
+                        http,
+                        &system_store(),
+                        now(),
+                    )
+                    .map_err(|e| format!("{e}; {}", headroom::codex_signed_in::RELOGIN)),
+                    ProviderId::Grok => {
+                        keychain_record(&account.id).and_then(|r| grok_sign_in::fresh_record(&account.id, r, http))
+                    }
+                    _ => keychain_record(&account.id),
                 };
                 match record {
                     Ok(record) => {
@@ -493,6 +564,9 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
                             }
                         } else {
                             let result = match account.provider {
+                                ProviderId::Codex => {
+                                    codex().read_with(&login, http, now(), headroom::codex_signed_in::RELOGIN)
+                                }
                                 ProviderId::Copilot => copilot::read_usage(&login, http, now()),
                                 ProviderId::Grok => grok().read_usage(&login, http, now()),
                                 other => {
@@ -539,8 +613,7 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
             status,
         };
         lock(engine).record(a.clone());
-        snapshot.accounts.retain(|x| x.id != id);
-        snapshot.accounts.push(a);
+        snapshot.put_signed_in(a);
     }
 }
 
@@ -816,6 +889,7 @@ fn main() {
                 TrayItem::action("refresh", "Refresh now"),
                 TrayItem::Separator,
                 TrayItem::action("add-claude", "Add account: Claude"),
+                TrayItem::action("add:codex", "Add account: Codex"),
                 TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
                 TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
                 TrayItem::action("add:grok", "Add account: Grok"),
@@ -831,6 +905,7 @@ fn main() {
                 TrayEvent::Menu(id) if id == "add:copilot" => sign_in_copilot(),
                 TrayEvent::Menu(id) if id == "add:grok" => grok_sign_in::sign_in_grok(),
                 TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(),
+                TrayEvent::Menu(id) if id == "add:codex" => add_codex_account(),
                 TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
                     let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
                     open_popup(&c.app, rect, scale);

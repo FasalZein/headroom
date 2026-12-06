@@ -172,11 +172,25 @@ pub fn map_usage(body: &[u8], url: &str) -> Result<UsageReport, ProviderError> {
             });
         }
     }
+    // Reset Credits: rate_limit_reset_credits.available_count (herdr codexCountOf). A body without
+    // it reports no count; a count that is not a whole number is a changed shape.
+    let reset_credits = match doc
+        .get("rate_limit_reset_credits")
+        .filter(|v| !v.is_null())
+        .map(|c| c.get("available_count").filter(|v| !v.is_null()))
+    {
+        None | Some(None) => None,
+        Some(Some(v)) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| bad(format!("rate_limit_reset_credits.available_count is not a count: {v}")))?,
+        ),
+    };
     Ok(UsageReport {
         subscription,
         windows,
         balances: Vec::new(),
-        reset_credits: None,
+        reset_credits,
     })
 }
 
@@ -206,16 +220,29 @@ impl Provider for CodexProvider {
         http: &dyn HttpTransport,
         now: UnixTime,
     ) -> Result<UsageReport, ProviderError> {
+        self.read_with(account, http, now, &format!("sign in again in {}", P.local_tool()))
+    }
+}
+
+impl CodexProvider {
+    /// Reads usage with `account`'s token; `relogin` tells the user how to sign in again after a
+    /// broken login (the Codex CLI for a Detected Account, Add account → Codex for an in-app one).
+    pub fn read_with(
+        &self,
+        account: &DetectedAccount,
+        http: &dyn HttpTransport,
+        now: UnixTime,
+        relogin: &str,
+    ) -> Result<UsageReport, ProviderError> {
         if let Some(exp) = account.expires_at
             && exp <= now
         {
             return Err(ProviderError::LoginBroken {
                 provider: P,
                 reason: format!(
-                    "the access token in {} expired at {}; sign in again in {}",
+                    "the access token in {} expired at {}; {relogin}",
                     account.source.display(),
                     exp.0,
-                    P.local_tool()
                 ),
             });
         }
@@ -236,11 +263,7 @@ impl Provider for CodexProvider {
             200..=299 => map_usage(&response.body, &url),
             401 | 403 => Err(ProviderError::LoginBroken {
                 provider: P,
-                reason: format!(
-                    "GET {url} answered HTTP {}; sign in again in {}",
-                    response.status,
-                    P.local_tool()
-                ),
+                reason: format!("GET {url} answered HTTP {}; {relogin}", response.status),
             }),
             429 => Err(ProviderError::BackingOff {
                 provider: P,
