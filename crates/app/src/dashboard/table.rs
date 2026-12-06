@@ -77,13 +77,13 @@ pub(super) fn with_menu<S: 'static, A: Copy + Send + Sync + 'static>(
 }
 
 /// The right-click menu of an Account's header and its limit rows (`limit`: the limit menu).
-/// A merged Account gets the popup's Provider menu (Refresh, Manage accounts…, Show accounts
-/// separately); any other Account the popup's Account menu, or its limit menu on a limit row.
+/// Every Account, merged or not, gets the popup's Account menu from the view model (a merged one:
+/// Refresh and Share screenshot, docs/spec.md), or its limit menu on a limit row.
 pub(super) fn attach_menu<S: 'static>(
     e: El,
     input: &Input,
     id: &str,
-    provider: ProviderId,
+    _provider: ProviderId,
     limit: Option<&hairline::Limit>,
     actions: &Actions,
 ) -> El {
@@ -96,16 +96,6 @@ pub(super) fn attach_menu<S: 'static>(
         return with_menu::<S, _>(e, input, actions, interact::limit_menu(l.pinned), move |a| {
             g(&id_s, &window, a)
         });
-    }
-    if id == unified_id(provider) {
-        let f = actions.provider;
-        return with_menu::<S, _>(
-            e,
-            input,
-            actions,
-            interact::provider_menu(provider, &input.prefs),
-            move |a| f(provider, a),
-        );
     }
     // The popup's Account menu, from the same view model (one capability rule for both windows).
     let Some(menu) = input
@@ -303,7 +293,10 @@ pub(super) fn account_el<S: 'static>(
                     .gap(space::ITEM)
                     .items_center()
                     .child(headroom::kit::provider_badge(provider, 14.0, ink.ink))
-                    .child(label(provider.name(), ty::PROVIDER, ink.ink).single_line()),
+                    .child(label(provider.name(), ty::PROVIDER, ink.ink).single_line())
+                    // Tab reaches it; Shift+F10 / the Menu key opens its menu (review C table.rs:35).
+                    .focusable(true)
+                    .label(format!("{} provider", provider.name())),
                 input,
                 actions,
                 interact::provider_menu(provider, &input.prefs),
@@ -374,6 +367,10 @@ pub(super) fn account_el<S: 'static>(
         }
         None => {}
     }
+    // A named keyboard target of its own (the shown, Privacy-masked name).
+    let head = head
+        .focusable(true)
+        .label(format!("{} account {}", provider.name(), a.label));
     let head = attach_menu::<S>(head, input, k, provider, None, actions);
     let mut c = col().key(format!("dash-acct-{k}-block")).w_full().child(head);
     for (i, l) in a.limits.iter().enumerate() {
@@ -541,6 +538,8 @@ mod stale_tests {
     const NOW: i64 = 1_800_000_000;
     static SELECTED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
     static PICKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    /// The menu tests share PICKS and OPENED: one at a time.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static OPENED: std::sync::Mutex<Option<Option<super::super::Menu>>> = std::sync::Mutex::new(None);
 
     /// Applies what the window asked of its menu state (the app's queued update).
@@ -553,12 +552,51 @@ mod stale_tests {
         rt.frame(0.0);
     }
 
+    // Requirement (review C dashboard/table.rs:35; design.md "Focus … on every control"; spec "its
+    // header menu offers Refresh and Share screenshot"): Tab reaches the Provider header and the
+    // Account header, and the menu key on each opens a different menu: the Provider menu and the
+    // Account menu.
+    #[test]
+    fn tab_reaches_both_headers_and_each_opens_its_own_menu() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        OPENED.lock().expect("menu").take();
+        let mut rt = rune::Runtime::new(stale_state(false), view, (1180.0, 760.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let tab = rune::KeyEvent {
+            key: rune::Key::Tab,
+            mods: Default::default(),
+        };
+        let mut menus = std::collections::BTreeMap::new();
+        for _ in 0..40 {
+            rt.key(tab.clone());
+            rt.frame(0.0);
+            let Some(k) = rt.presented_focus_key().map(str::to_owned) else {
+                continue;
+            };
+            if (k == "dash-acct-codex:a-provider" || k == "dash-acct-codex:a") && !menus.contains_key(&k) {
+                let (x, y) = rt.find(&k).expect("focused");
+                rt.secondary_down(x, y);
+                rt.secondary_up(x, y);
+                rt.frame(0.0);
+                let m = OPENED.lock().expect("menu").take().flatten().expect("a menu");
+                menus.insert(k, m.items);
+            }
+        }
+        let provider = menus
+            .get("dash-acct-codex:a-provider")
+            .expect("Tab reaches the Provider header");
+        let account = menus.get("dash-acct-codex:a").expect("Tab reaches the Account header");
+        assert_ne!(provider, account);
+        assert!(account.iter().any(|t| t == "Rename…"), "{account:?}");
+    }
+
     // Requirement (review C windows.rs:318; docs/spec.md "its header menu offers…"): without native
     // menus the Dashboard draws a limit row's menu in its own window; Tab + Return or a click picks
     // an item and the limit action gets that row's Account and window; Escape closes it with no
     // pick. (One test: the statics are shared.)
     #[test]
     fn the_dashboard_draws_and_resolves_its_own_menu() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         PICKS.lock().expect("picks").clear();
         let mut rt = rune::Runtime::new(stale_state(false), view, (1180.0, 760.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
