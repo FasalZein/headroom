@@ -167,6 +167,15 @@ ubuntu-latest for every push and pull request.
   clicks: move ours first (System Events `set position of window 1` of the pid's process). A click on a
   non-key window can be eaten as the focus click: click the title bar (600, 8) first. A real keychain write from an
   unsigned debug build can raise a SecurityAgent prompt that blocks the sign-in thread: use `RUNE_CREDENTIALS=memory`.
+- `scripts/e2e-uifix-macos.sh <out-dir> [rename thresholds remove empty]`: UI review fixes end to end: Rename a
+  Detected Account → Usage Feed + Dashboard label; Warn at 50 → Dashboard count and warn colour; Remove an API-key
+  Account while its read is held back 15 s (inline delayed fake OpenRouter) → stays removed; no accounts → Add account
+  opens the Settings sheet. Settings and Dashboard run in separate launches (the Dashboard covers Settings); with
+  `RUNE_CREDENTIALS=memory` a restart loses API keys, so the remove step never restarts. `scripts/window-list.swift`
+  lists a pid's windows with sizes (Settings 720 wide, Dashboard 1180). Levels, header counts and burn-chart lines
+  follow Settings → Alerts (`Level::of(p, AlertThresholds)`); `view::as_stored` applies stored labels and drops
+  signed-in Accounts no longer stored at every publish; `Store::record_read` never creates a signed-in row;
+  Remove deletes the keychain entry through `Refresher::forget` (under the refresh gate) off the UI thread.
 - `scripts/fake-codex-server.py <port> <dir>`: fake Codex usage endpoint driven by `<dir>/control.json` (status, used,
   retry_after, shape, reset_at) that logs every request to `<dir>/requests.log`.
 - `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute

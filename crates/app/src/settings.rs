@@ -795,7 +795,8 @@ fn remove(s: &mut State, id: &str) {
             Err(e) => format!("{id} not removed: the keychain entry could not be deleted: {e}"),
         };
         refresh(Some(message));
-        crate::settings_changed();
+        // Tray items are rebuilt there, and macOS creates trays on the main thread only.
+        ctx().app.update(|_, _| crate::settings_changed());
     });
 }
 
