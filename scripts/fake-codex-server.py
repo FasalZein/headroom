@@ -6,7 +6,8 @@
 Each GET /backend-api/wham/usage reads <dir>/control.json, such as
 {"status": 200, "used": 42} or {"status": 429, "retry_after": 600}, answers with it, and appends
 "<unix time> <path> <status>" to <dir>/requests.log. "shape": "changed" answers 200 with a body
-that lacks rate_limit's windows' fields (a changed response shape)."""
+that lacks rate_limit's windows' fields (a changed response shape). "delay" (seconds) holds the
+answer back; "primary_reset_in" (seconds, default 3 h) sets the first window's Window Reset."""
 import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -18,6 +19,7 @@ class H(BaseHTTPRequestHandler):
         with open(f"{root}/control.json") as f:
             c = json.load(f)
         status = int(c.get("status", 200))
+        time.sleep(float(c.get("delay", 0)))
         now = int(time.time())
         with open(f"{root}/requests.log", "a") as log:
             log.write(f"{now} {self.path} {status}\n")
@@ -30,7 +32,7 @@ class H(BaseHTTPRequestHandler):
                     "allowed": True,
                     "limit_reached": False,
                     "primary_window": {"used_percent": c.get("used", 0), "limit_window_seconds": 18000,
-                                       "reset_at": now + 3 * 3600},
+                                       "reset_at": now + int(c.get("primary_reset_in", 3 * 3600))},
                     "secondary_window": {"used_percent": c.get("weekly", 5), "limit_window_seconds": 604800,
                                          "reset_at": now + 4 * 86400},
                 },

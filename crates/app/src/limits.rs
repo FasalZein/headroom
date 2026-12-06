@@ -1,0 +1,264 @@
+//! Pure rules behind the Hairline limit row (docs/design.md): state level, pace and the Window
+//! Reset label. Shared by the tray popup and the Dashboard.
+
+use chrono::{DateTime, TimeZone};
+use headroom_core::UnixTime;
+
+/// Default thresholds (docs/design.md: 80% warn, 95% critical).
+pub const WARN_AT: f64 = 80.0;
+pub const CRITICAL_AT: f64 = 95.0;
+
+/// The state a percent used puts a limit in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Normal,
+    Warn,
+    Critical,
+}
+
+impl Level {
+    pub fn of(percent_used: f64) -> Self {
+        if percent_used >= CRITICAL_AT {
+            Level::Critical
+        } else if percent_used >= WARN_AT {
+            Level::Warn
+        } else {
+            Level::Normal
+        }
+    }
+}
+
+/// Points of slack either side of even use that still read "On pace".
+pub const ON_PACE_POINTS: f64 = 5.0;
+
+/// Percent used against the elapsed share of the window (docs/design.md, Pace).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    OnPace,
+    /// Used this many points more than the elapsed share.
+    Ahead(u32),
+    /// Used this many points less than the elapsed share.
+    Under(u32),
+}
+
+impl Pace {
+    /// `elapsed` is the elapsed share of the window, 0..=1.
+    pub fn of(percent_used: f64, elapsed: f64) -> Self {
+        let delta = percent_used - elapsed * 100.0;
+        // |delta| <= 100 + 100, so the rounded value fits in u32.
+        let n = delta.abs().round() as u32;
+        if delta > ON_PACE_POINTS {
+            Pace::Ahead(n)
+        } else if delta < -ON_PACE_POINTS {
+            Pace::Under(n)
+        } else {
+            Pace::OnPace
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Pace::OnPace => "On pace".into(),
+            Pace::Ahead(n) => format!("{n}% ahead"),
+            Pace::Under(n) => format!("{n}% under"),
+        }
+    }
+}
+
+/// The elapsed share of a window, 1 − time to reset ÷ window length, clamped to 0..=1. None when
+/// the Provider gives no reset time or no window length (the pace tick is then hidden).
+pub fn elapsed_share(resets_at: Option<UnixTime>, duration_secs: Option<u64>, now: UnixTime) -> Option<f64> {
+    let reset = resets_at?;
+    let length = duration_secs.filter(|d| *d > 0)? as f64;
+    let left = (reset.0 as f64) - (now.0 as f64);
+    Some((1.0 - left / length).clamp(0.0, 1.0))
+}
+
+/// A countdown: "<1m", "22m", "1h 05m", "3d 22h". Negative input counts as 0.
+pub fn countdown(secs: i64) -> String {
+    let s = secs.max(0);
+    let (d, h, m) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60);
+    if d > 0 {
+        format!("{d}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        "<1m".into()
+    }
+}
+
+/// The Window Reset label: a countdown under 24 h, weekday + 24 h time under 7 days, the date
+/// beyond. None once the reset has passed (the window then shows no percent).
+pub fn reset_label<Tz: TimeZone>(reset: UnixTime, now: UnixTime, tz: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let left = reset.0.checked_sub(now.0)?;
+    if left <= 0 {
+        return None;
+    }
+    if left < 86_400 {
+        return Some(countdown(left));
+    }
+    let at = DateTime::from_timestamp(reset.0, 0)?.with_timezone(tz);
+    Some(if left < 7 * 86_400 {
+        at.format("%a %H:%M").to_string()
+    } else {
+        at.format("%b %-d").to_string()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Datelike, FixedOffset, Timelike};
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    /// Parses a countdown back to (days, hours, minutes); None for "<1m".
+    fn parse_countdown(s: &str) -> Option<(i64, i64, i64)> {
+        if s == "<1m" {
+            return None;
+        }
+        let (mut d, mut h, mut m) = (0, 0, 0);
+        for part in s.split(' ') {
+            let (n, unit) = part.split_at(part.len() - 1);
+            let n: i64 = n.parse().unwrap_or_else(|e| panic!("{s}: {part}: {e}"));
+            match unit {
+                "d" => d = n,
+                "h" => h = n,
+                "m" => m = n,
+                _ => panic!("{s}: unit {unit}"),
+            }
+        }
+        Some((d, h, m))
+    }
+
+    // Requirement (design Pace): the elapsed share is 1 − time to reset ÷ window length within
+    // 0..=1, and the pace word follows percent used − elapsed share: within ±5 points "On pace",
+    // above "N% ahead", below "N% under", N the rounded difference.
+    #[hegel::test(test_cases = 1000)]
+    fn pace_follows_percent_used_against_elapsed_share(tc: TestCase) {
+        let now = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+        let length = tc.draw(gs::integers::<u64>().min_value(1).max_value(400 * 86_400));
+        let left = tc.draw(gs::integers::<i64>().min_value(-(1 << 30)).max_value(1 << 30));
+        let used = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+        let elapsed = elapsed_share(Some(UnixTime(now + left)), Some(length), UnixTime(now)).expect("both given");
+        assert!((0.0..=1.0).contains(&elapsed), "{elapsed}");
+        let want = (1.0 - left as f64 / length as f64).clamp(0.0, 1.0);
+        assert!((elapsed - want).abs() < 1e-9, "{elapsed} vs {want}");
+        let delta = used - elapsed * 100.0;
+        match Pace::of(used, elapsed) {
+            Pace::OnPace => assert!(delta.abs() <= ON_PACE_POINTS, "{delta}"),
+            Pace::Ahead(n) => {
+                assert!(delta > ON_PACE_POINTS, "{delta}");
+                assert_eq!(n as f64, delta.round(), "{delta}");
+            }
+            Pace::Under(n) => {
+                assert!(delta < -ON_PACE_POINTS, "{delta}");
+                assert_eq!(n as f64, (-delta).round(), "{delta}");
+            }
+        }
+    }
+
+    // Requirement (design Pace): using more of a window never reads as less ahead.
+    #[hegel::test(test_cases = 1000)]
+    fn pace_never_drops_as_use_grows(tc: TestCase) {
+        let elapsed = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(1.0));
+        let a = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+        let b = tc.draw(gs::floats::<f64>().min_value(a).max_value(100.0));
+        let rank = |p: Pace| match p {
+            Pace::Under(n) => -(n as i64),
+            Pace::OnPace => 0,
+            Pace::Ahead(n) => n as i64,
+        };
+        let (pa, pb) = (Pace::of(a, elapsed), Pace::of(b, elapsed));
+        assert!(rank(pa) <= rank(pb), "{a} -> {pa:?}, {b} -> {pb:?} at {elapsed}");
+    }
+
+    // Requirement (design Pace): no window length or no reset time hides the pace (no tick).
+    #[hegel::test(test_cases = 200)]
+    fn no_pace_without_window_length_or_reset(tc: TestCase) {
+        let now = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+        let reset = tc.draw(gs::optional(gs::integers::<i64>().min_value(0).max_value(1 << 40)));
+        assert_eq!(elapsed_share(reset.map(UnixTime), None, UnixTime(now)), None);
+        assert_eq!(elapsed_share(reset.map(UnixTime), Some(0), UnixTime(now)), None);
+        assert_eq!(elapsed_share(None, Some(3600), UnixTime(now)), None);
+    }
+
+    // Requirement (design Layout, Reset time): under 24 h a countdown that reads back to the
+    // whole minutes left ("<1m" under a minute); under 7 days weekday + 24 h time of the reset in
+    // the local zone; beyond, the month and day; nothing once the reset has passed.
+    #[hegel::test(test_cases = 1000)]
+    fn reset_label_by_time_left(tc: TestCase) {
+        let now = tc.draw(gs::integers::<i64>().min_value(0).max_value(4_000_000_000));
+        let left = tc.draw(gs::integers::<i64>().min_value(-86_400).max_value(400 * 86_400));
+        let offset_min = tc.draw(gs::integers::<i32>().min_value(-14 * 60).max_value(14 * 60));
+        let tz = FixedOffset::east_opt(offset_min * 60).expect("within ±14h");
+        let label = reset_label(UnixTime(now + left), UnixTime(now), &tz);
+        if left <= 0 {
+            assert_eq!(label, None);
+            return;
+        }
+        let label = label.expect("reset ahead");
+        let at = DateTime::from_timestamp(now + left, 0)
+            .expect("in range")
+            .with_timezone(&tz);
+        if left < 86_400 {
+            match parse_countdown(&label) {
+                None => assert!(left < 60, "{label} for {left}s"),
+                Some((d, h, m)) => {
+                    assert_eq!(d, 0, "{label}");
+                    assert_eq!(h * 60 + m, left / 60, "{label} for {left}s");
+                    if h > 0 {
+                        assert!(label.ends_with(&format!("{m:02}m")), "{label}");
+                    }
+                }
+            }
+        } else if left < 7 * 86_400 {
+            let weekday =
+                ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][at.weekday().num_days_from_monday() as usize];
+            assert_eq!(label, format!("{weekday} {:02}:{:02}", at.hour(), at.minute()));
+        } else {
+            let month = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ][at.month0() as usize];
+            assert_eq!(label, format!("{month} {}", at.day()));
+        }
+    }
+
+    // Requirement (design Copy, countdowns): any duration reads back to its whole days and hours
+    // ("3d 22h") from a day up, its hours and minutes below.
+    #[hegel::test(test_cases = 1000)]
+    fn countdown_reads_back(tc: TestCase) {
+        let secs = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
+        let s = countdown(secs);
+        match parse_countdown(&s) {
+            None => assert!(secs < 60, "{s} for {secs}"),
+            Some((d, h, m)) if secs >= 86_400 => {
+                assert_eq!((d, m), (secs / 86_400, 0), "{s}");
+                assert_eq!(d * 24 + h, secs / 3600, "{s}");
+            }
+            Some((d, h, m)) => {
+                assert_eq!(d, 0, "{s}");
+                assert_eq!(h * 60 + m, secs / 60, "{s}");
+            }
+        }
+    }
+
+    // Requirement (design Tokens, state thresholds): warn at >= 80, critical at >= 95.
+    #[hegel::test(test_cases = 500)]
+    fn level_by_threshold(tc: TestCase) {
+        let p = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
+        let want = if p >= 95.0 {
+            Level::Critical
+        } else if p >= 80.0 {
+            Level::Warn
+        } else {
+            Level::Normal
+        };
+        assert_eq!(Level::of(p), want);
+    }
+}

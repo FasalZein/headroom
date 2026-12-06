@@ -1,0 +1,311 @@
+//! Hairline design tokens and the shared limit row (docs/design.md). The tray popup uses them now;
+//! the Dashboard table and drawer reuse the same row, bar and colour roles.
+
+use rune::color::hex;
+use rune::tok::TextStyle;
+use rune::{Align, Color, El, col, row, text};
+
+use crate::limits::Level;
+
+/// Colour roles (docs/design.md, Tokens). Components use roles, never raw values.
+#[derive(Clone, Copy, Debug)]
+pub struct Ink {
+    pub ink: Color,
+    pub muted: Color,
+    pub faint: Color,
+    pub bg: Color,
+    pub sunken: Color,
+    pub raised: Color,
+    pub pop: Color,
+    pub hair: Color,
+    pub track: Color,
+    pub fill: Color,
+    pub fill_t: Color,
+    pub warn: Color,
+    pub warn_t: Color,
+    pub crit: Color,
+    pub crit_t: Color,
+    pub btn: Color,
+    pub btn_h: Color,
+    pub sel: Color,
+    pub pri: Color,
+    pub pri_ink: Color,
+}
+
+fn c(s: &str) -> Color {
+    match hex(s) {
+        Some(c) => c,
+        None => unreachable!("token {s} is a valid hex colour"),
+    }
+}
+
+impl Ink {
+    pub fn of(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
+    }
+
+    pub fn light() -> Self {
+        Ink {
+            ink: c("#191d23"),
+            muted: c("#5f646a"),
+            faint: c("#82878c"),
+            bg: c("#fbfaf8"),
+            sunken: c("#f4f2ef"),
+            raised: c("#ffffff"),
+            pop: c("#f8f6f4db"),
+            hair: c("#191d231a"),
+            track: c("#191d2317"),
+            fill: c("#1b77c8"),
+            fill_t: c("#0064b4"),
+            warn: c("#d27908"),
+            warn_t: c("#9d5300"),
+            crit: c("#d72828"),
+            crit_t: c("#c2181d"),
+            btn: c("#191d2312"),
+            btn_h: c("#191d231c"),
+            sel: c("#1b77c81a"),
+            pri: c("#1b77c8"),
+            pri_ink: c("#ffffff"),
+        }
+    }
+
+    pub fn dark() -> Self {
+        Ink {
+            ink: c("#eef0f3"),
+            muted: c("#a0a5ab"),
+            faint: c("#7c8186"),
+            bg: c("#181a1c"),
+            sunken: c("#111315"),
+            raised: c("#212326"),
+            pop: c("#1c1e22d6"),
+            hair: c("#ffffff17"),
+            track: c("#ffffff1a"),
+            fill: c("#5ca3ec"),
+            fill_t: c("#7bb6f5"),
+            warn: c("#f0a646"),
+            warn_t: c("#f1af57"),
+            crit: c("#f75d59"),
+            crit_t: c("#ff7a73"),
+            btn: c("#ffffff17"),
+            btn_h: c("#ffffff21"),
+            sel: c("#5ca3ec29"),
+            pri: c("#5ca3ec"),
+            pri_ink: c("#0b1723"),
+        }
+    }
+
+    /// Bar colour for a state.
+    pub fn bar(&self, level: Level) -> Color {
+        match level {
+            Level::Normal => self.fill,
+            Level::Warn => self.warn,
+            Level::Critical => self.crit,
+        }
+    }
+
+    /// Text colour for a percent in a state.
+    pub fn figure(&self, level: Level) -> Color {
+        match level {
+            Level::Normal => self.ink,
+            Level::Warn => self.warn_t,
+            Level::Critical => self.crit_t,
+        }
+    }
+}
+
+/// Type roles (docs/design.md, Type). Figures use the mono face.
+pub mod ty {
+    use rune::tok::TextStyle;
+    pub const SUMMARY: TextStyle = TextStyle::new(14.0, 600.0).lh(18.0);
+    pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
+    pub const NAME: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
+    pub const PROVIDER: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);
+    pub const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
+    pub const BUTTON: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+    pub const MICRO: TextStyle = TextStyle::new(11.0, 400.0).lh(14.0);
+    pub const FIGURE: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).mono().tracking(-0.12);
+    pub const FIGURE_CRIT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).mono().tracking(-0.12);
+}
+
+/// Spacing and size steps (docs/design.md, Spacing, Radii).
+pub mod space {
+    pub const TIGHT: f32 = 4.0;
+    pub const ITEM: f32 = 8.0;
+    pub const ROW_GAP: f32 = 10.0;
+    pub const INSET: f32 = 16.0;
+    pub const LIMIT_ROW_H: f32 = 22.0;
+    pub const RADIUS_BAR: f32 = 2.0;
+    pub const RADIUS_CONTROL: f32 = 6.0;
+    pub const RADIUS_POPUP: f32 = 12.0;
+    /// Limit row grid: label 88 · bar 1fr · % 34 · reset 70.
+    pub const COL_LABEL: f32 = 88.0;
+    pub const COL_PERCENT: f32 = 34.0;
+    pub const COL_RESET: f32 = 70.0;
+}
+
+/// Opacity of a stale row (login expired, offline, read failed).
+pub const STALE: f32 = 0.45;
+
+/// One Usage Window as the shared row shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub label: String,
+    /// Percent used; None when the Window Reset passed and no newer reading exists.
+    pub percent: Option<f64>,
+    /// Elapsed share of the window, 0..=1, for the pace tick; None hides the tick.
+    pub elapsed: Option<f64>,
+    /// "22m", "Thu 09:00", "Jan 1"; None when unknown or passed.
+    pub reset: Option<String>,
+    /// Pace words for the accessible label ("29% ahead"); None without a pace.
+    pub pace: Option<String>,
+    /// Shown at 45% opacity (last values of a failed read).
+    pub stale: bool,
+}
+
+impl Limit {
+    pub fn level(&self) -> Level {
+        self.percent.map_or(Level::Normal, Level::of)
+    }
+
+    /// "Weekly 41% used, 29% ahead, refills Thu 09:00".
+    pub fn a11y_label(&self) -> String {
+        let mut s = match self.percent {
+            Some(p) => format!("{} {}% used", self.label, p.round()),
+            None => format!("{} refilled, waiting for the next reading", self.label),
+        };
+        if let Some(p) = &self.pace {
+            s.push_str(&format!(", {p}"));
+        }
+        if let Some(r) = &self.reset {
+            s.push_str(&format!(", refills {r}"));
+        }
+        s
+    }
+}
+
+/// The usage bar: 4 pt track, fill to the % used in the state colour, 2 × 12 pace tick.
+pub fn usage_bar(key: &str, limit: &Limit, ink: &Ink) -> El {
+    let fill = limit.percent.map_or(0.0, |p| (p / 100.0).clamp(0.0, 1.0)) as f32;
+    let track = row()
+        .key(format!("{key}-track"))
+        .w_full()
+        .h(4.0)
+        .radius(space::RADIUS_BAR)
+        .fill(ink.track)
+        .child(
+            row()
+                .key(format!("{key}-fill"))
+                .w_frac(fill)
+                .h_full()
+                .radius(space::RADIUS_BAR)
+                .fill(ink.bar(limit.level())),
+        );
+    let mut bar = col()
+        .key(format!("{key}-bar"))
+        .grow(1.0)
+        .h(12.0)
+        .justify_center()
+        .child(track);
+    if let Some(e) = limit.elapsed {
+        bar = bar.child(
+            row()
+                .key(format!("{key}-pace"))
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h(12.0)
+                .child(row().w_frac(e as f32).h(12.0))
+                .child(
+                    row()
+                        .key(format!("{key}-tick"))
+                        .w(2.0)
+                        .h(12.0)
+                        .ml(-1.0)
+                        .fill(ink.ink.alpha(0.55)),
+                ),
+        );
+    }
+    bar.role("meter")
+        .range_value(limit.percent.unwrap_or(0.0), 0.0, 100.0)
+        .label(limit.a11y_label())
+}
+
+/// The shared limit row: label 88 · bar · % 34 · reset 70, gap 10, height 22.
+pub fn limit_row(key: &str, limit: &Limit, ink: &Ink) -> El {
+    let level = limit.level();
+    let percent = match limit.percent {
+        Some(p) => text(format!("{}%", p.round())).font(if level == Level::Critical {
+            ty::FIGURE_CRIT
+        } else {
+            ty::FIGURE
+        }),
+        None => text("–").font(ty::FIGURE),
+    };
+    let r = row()
+        .key(key.to_owned())
+        .w_full()
+        .h(space::LIMIT_ROW_H)
+        .items_center()
+        .gap(space::ROW_GAP)
+        .child(
+            text(limit.label.clone())
+                .key(format!("{key}-label"))
+                .font(ty::BODY)
+                .color(ink.muted)
+                .w(space::COL_LABEL)
+                .single_line()
+                .truncate(),
+        )
+        .child(usage_bar(key, limit, ink))
+        .child(
+            percent
+                .key(format!("{key}-pct"))
+                .color(ink.figure(level))
+                .w(space::COL_PERCENT)
+                .align(Align::End)
+                .single_line(),
+        )
+        .child(
+            text(limit.reset.clone().unwrap_or_default())
+                .key(format!("{key}-reset"))
+                .font(ty::FIGURE)
+                .color(ink.muted)
+                .w(space::COL_RESET)
+                .align(Align::End)
+                .single_line(),
+        );
+    if limit.stale { r.opacity(STALE) } else { r }
+}
+
+/// A 1 pt hairline separator.
+pub fn hairline(key: &str, ink: &Ink) -> El {
+    row().key(key.to_owned()).w_full().h(1.0).fill(ink.hair)
+}
+
+/// A small default button (height 24, padding 10, radius 6, label 500).
+pub fn button_sm(key: &str, label: &str, ink: &Ink) -> El {
+    row()
+        .key(key.to_owned())
+        .h(24.0)
+        .px(10.0)
+        .radius(space::RADIUS_CONTROL)
+        .fill(ink.btn)
+        .items_center()
+        .role("button")
+        .label(label.to_owned())
+        .child(text(label.to_owned()).font(ty::BUTTON).color(ink.ink).single_line())
+}
+
+/// A skeleton block in the row shapes (first fetch).
+pub fn skeleton(key: &str, w: f32, h: f32, ink: &Ink) -> El {
+    row()
+        .key(key.to_owned())
+        .w(w)
+        .h(h)
+        .radius(space::RADIUS_BAR)
+        .fill(ink.track)
+}
+
+/// Text in a role style.
+pub fn label(s: impl Into<String>, style: TextStyle, color: Color) -> El {
+    text(s).font(style).color(color)
+}

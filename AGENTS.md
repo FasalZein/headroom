@@ -87,6 +87,14 @@ ubuntu-latest for every push and pull request.
 - `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute
   interval, Tightest limit / Pinned providers titles, 429 + Retry-After 600, 401 + Refresh now, popup opened 5 times,
   500 then a changed shape). Sets settings by writing the `settings` row with `sqlite3` after a first run.
+- Hairline UI (docs/design.md), in the app library for the Dashboard (#24) to reuse: `headroom::hairline` (`Ink`
+  colour roles light/dark, `ty` type roles, `space` steps, `Limit` + `limit_row`/`usage_bar` (the one limit row:
+  label 88 · bar · % 34 · reset 70), `button_sm`, `hairline`, `skeleton`) and `headroom::limits` (pure: `Level`
+  80/95 thresholds, `Pace`, `elapsed_share`, `countdown`, `reset_label`; Hegel properties in the module). The popup
+  is `crates/app/src/view.rs`: `model()` (pure) then `popup()`. JetBrains Mono is not bundled yet (figures use
+  Rune's mono face). Test-endpoints builds take `HEADROOM_APPEARANCE=light|dark` (opaque popup) for screenshots.
+- `scripts/e2e-popup-macos.sh <out-dir>`: designed popup states in light and dark against the fake Codex server
+  (control.json `delay` and `primary_reset_in` added), then Escape / outside-click close checks.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 

@@ -16,6 +16,7 @@ mod view;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use headroom::hairline;
 use headroom::keychain::{BUNDLE_ID, system_store};
 use headroom_core::refresh::{self, Built, Engine, Trigger};
 use headroom_core::{
@@ -29,10 +30,9 @@ use headroom_providers::{
     ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DirectTransport, GrokProvider, OllamaProvider,
     OpenRouterProvider, ZaiProvider,
 };
-use rune::tok::{self, space, type_};
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
-    TrayIcon, TrayItem, TraySpec, Tx, WindowOptions, col, text,
+    TrayIcon, TrayItem, TraySpec, Tx, WindowOptions,
 };
 
 const POPUP_WIDTH: f32 = 360.0;
@@ -65,6 +65,8 @@ struct Popup {
     next_due: Option<Instant>,
     /// The refresh interval from settings.
     interval: Duration,
+    /// Each Account's last successful reading, shown dimmed while its reads fail.
+    last_ok: Vec<view::LastOk>,
 }
 
 /// What the tray item shows.
@@ -105,7 +107,12 @@ fn init() -> Popup {
         .get()
         .cloned()
         .unwrap_or_else(|| (None, Vec::new(), Duration::from_secs(300)));
+    let mut last_ok = Vec::new();
+    if let Some(s) = &snapshot {
+        view::remember_ok(&mut last_ok, s);
+    }
     Popup {
+        last_ok,
         snapshot,
         reading: 0,
         hidden,
@@ -173,27 +180,44 @@ fn now() -> UnixTime {
 }
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
-    let t = tok::theme(cx.system_dark());
-    let mut list = col()
-        .key("popup")
-        .w_full()
-        .fill(t.bg)
-        .px(space::S3)
-        .py(space::S3)
-        .gap(space::S2)
-        .child(text("Headroom").key("title").font(type_::TITLE).color(t.text));
-    if let Some(line) = &s.sign_in {
-        list = list.child(text(line.clone()).key("sign-in").font(type_::BODY).color(t.text));
-    }
-    if let Some(line) = view::last_read_line(s.snapshot.as_ref(), s.reading > 0) {
-        list = list.child(text(line).key("last-read").font(type_::BODY).color(t.text));
-    }
+    let (dark, vibrancy) = appearance(cx.system_dark());
     let shown = s.snapshot.as_ref().map(|snap| view::without_hidden(snap, &s.hidden));
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
-    for (i, line) in view::lines(shown.as_ref(), now(), &retry_at).into_iter().enumerate() {
-        list = list.child(text(line).key(format!("line-{i}")).font(type_::BODY).color(t.text));
+    let model = view::model(&view::Input {
+        snapshot: shown.as_ref(),
+        last_ok: &s.last_ok,
+        retry_at: &retry_at,
+        reading: s.reading > 0,
+        interval_secs: s.interval.as_secs(),
+        order: &PROVIDERS,
+        now: now(),
+    });
+    let actions = view::Actions {
+        refresh: || start_round(Trigger::RefreshNow),
+        // The Dashboard (#24) and Settings windows are separate tickets; until they land the
+        // buttons close the popup and say so in the log.
+        dashboard: || eprintln!("headroom: Dashboard requested; the Dashboard window is not built yet"),
+        settings: || eprintln!("headroom: Settings requested; the Settings window is not built yet"),
+    };
+    view::popup::<Popup>(
+        &model,
+        s.sign_in.as_deref(),
+        &hairline::Ink::of(dark),
+        vibrancy,
+        &actions,
+    )
+}
+
+/// Light or dark, and whether the popup sits over macOS vibrancy. Test-endpoint builds take
+/// HEADROOM_APPEARANCE=light|dark (opaque, for screenshots of both modes on one machine).
+fn appearance(system_dark: bool) -> (bool, bool) {
+    #[cfg(feature = "test-endpoints")]
+    match std::env::var("HEADROOM_APPEARANCE").as_deref() {
+        Ok("dark") => return (true, false),
+        Ok("light") => return (false, false),
+        _ => {}
     }
-    list
+    (system_dark, cfg!(target_os = "macos"))
 }
 
 fn codex() -> CodexProvider {
@@ -481,6 +505,7 @@ fn publish(built: Built) {
         tray.set_title(title);
     }
     c.app.update(move |s, _| {
+        view::remember_ok(&mut s.last_ok, &snapshot);
         s.snapshot = Some(snapshot);
         s.reading = s.reading.saturating_sub(1);
         s.hidden = hidden;
