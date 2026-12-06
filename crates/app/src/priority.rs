@@ -146,7 +146,7 @@ pub fn runway(w: &UsageWindow, now: UnixTime) -> Option<i64> {
     if used <= 0.0 || (projected >= 1.0 && used < 0.05) {
         return None;
     }
-    Some(((1.0 - used).max(0.0) * length / projected) as i64)
+    Some(((1.0 - used).max(0.0) * length / projected).round() as i64)
 }
 
 /// Why Priority would list this limit, if at all (OpenUsage `PriorityItem.Reason.init`).
