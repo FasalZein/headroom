@@ -35,7 +35,13 @@ env -u OPENROUTER_API_KEY -u XDG_CONFIG_HOME -u GH_CONFIG_DIR -u CLAUDE_CODE_OAU
   RUNE_CREDENTIALS=memory RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root" ./target/debug/headroom >"$tmp/app.log" 2>&1 &
 app=$!
 pids+=("$app")
-sleep 6
+# Wait for the launch read to publish the hub's Accounts (the popup shows that Snapshot).
+for _ in $(seq 60); do
+  f=$(find "$tmp/root" -name usage-feed.json 2>/dev/null | head -1 || true)
+  [ -n "$f" ] && grep -q '"proxy_hub"' "$f" && break
+  sleep 0.5
+done
+sleep 2
 proc="(first process whose unix id is $app)"
 shoot() { # <png>
   local pos x
@@ -43,7 +49,7 @@ shoot() { # <png>
   osascript -e "tell application \"System Events\" to tell $proc to click menu bar item 1 of menu bar 1" >/dev/null
   sleep 4
   x=${pos%%,*}
-  screencapture -x -R "$((x + 20 - 190)),0,380,560" "$1"
+  screencapture -x -R "$((x + 20 - 190)),0,380,900" "$1"
   osascript -e "tell application \"System Events\" to key code 53" >/dev/null || true
   sleep 1
 }
