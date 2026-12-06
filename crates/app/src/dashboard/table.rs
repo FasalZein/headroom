@@ -590,6 +590,7 @@ mod stale_tests {
             pinned: &[],
             limit_prefs: &[],
             use_it_or_lose_it: false,
+            merged: &[],
         });
         S {
             model,

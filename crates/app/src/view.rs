@@ -58,6 +58,8 @@ pub struct Input<'a> {
     pub limit_prefs: &'a [headroom_core::LimitPref],
     /// Priority's Use it or lose it section (off unless the Alerts setting of that name is on).
     pub use_it_or_lose_it: bool,
+    /// The ids of the merged cards (Unify Accounts) in `snapshot`: `dashboard::merged_ids`.
+    pub merged: &'a [String],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,6 +296,7 @@ mod tests {
         let mut prefs = DisplayPrefs::default();
         prefs.unify.codex = on;
         let shown = crate::dashboard::displayed(&listed, &prefs, &[], UnixTime(now));
+        let merged = crate::dashboard::merged_ids(&listed, &shown);
         let mut m = model(&Input {
             snapshot: Some(&shown),
             last_ok: &[],
@@ -310,6 +313,7 @@ mod tests {
             pinned: &[],
             limit_prefs: &[],
             use_it_or_lose_it: false,
+            merged: &merged,
         });
         super::attach_owners(&mut m, &listed, &prefs, UnixTime(now));
         let cards = &m.sections[0].accounts;
@@ -399,6 +403,7 @@ mod tests {
             pinned: &[],
             limit_prefs: &limit_prefs,
             use_it_or_lose_it: false,
+            merged: &[],
         });
         let a = &m.sections[0].accounts[0];
         if lp_hidden {
@@ -511,6 +516,7 @@ mod tests {
             pinned: &[],
             limit_prefs: &[],
             use_it_or_lose_it: false,
+            merged: &[],
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());
@@ -608,6 +614,7 @@ mod tests {
             pinned: &[],
             limit_prefs: &[],
             use_it_or_lose_it: false,
+            merged: &[],
         });
         // A window is current until its reset time has come (a reset at now has passed).
         let current = |reset: &Option<i64>| reset.is_none_or(|r| r > now);

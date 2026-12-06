@@ -235,13 +235,13 @@ pub(super) fn presented_model(s: &Popup, listed: Option<&Snapshot>) -> (view::Mo
     let presented = listed.map(|snap| presented(s, snap, &prefs));
     let mut model = match &presented {
         Some(p) => {
-            let mut model = model_of(s, Some(&p.shown), &p.pinned, &p.limit_prefs);
+            let mut model = model_of(s, Some(&p.shown), &p.pinned, &p.limit_prefs, &p.merged);
             view::attach_owners(&mut model, &p.visible, &prefs, now());
             model
         }
         None => {
             let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
-            model_of(s, None, &pinned, &lock(&LIMIT_PREFS).clone())
+            model_of(s, None, &pinned, &lock(&LIMIT_PREFS).clone(), &[])
         }
     };
     reset_spend::decorate(&mut model);
@@ -259,6 +259,8 @@ pub(super) fn presented_model(s: &Popup, listed: Option<&Snapshot>) -> (view::Mo
 /// already left out): `visible` drops hidden limits, `shown` merges it under Unify Accounts, and
 /// `pinned` / `limit_prefs` carry the members' pins onto their merged cards.
 pub(super) struct Presented {
+    /// The merged cards' ids in `shown` (`dashboard::merged_ids`).
+    pub merged: Vec<String>,
     pub visible: Snapshot,
     pub shown: Snapshot,
     pub pinned: Vec<String>,
@@ -271,7 +273,9 @@ pub(super) fn presented(s: &Popup, listed: &Snapshot, prefs: &headroom_core::dis
     let visible = view::without_hidden_limits(listed, &stored);
     let shown = dashboard::displayed(&visible, prefs, &pinned, now());
     let (pinned, limit_prefs) = view::unified_prefs(&visible, &shown, &pinned, &stored);
+    let merged = dashboard::merged_ids(&visible, &shown);
     Presented {
+        merged,
         visible,
         shown,
         pinned,
@@ -342,6 +346,7 @@ pub(super) fn model_of(
     shown: Option<&Snapshot>,
     pinned: &[String],
     limit_prefs: &[headroom_core::LimitPref],
+    merged: &[String],
 ) -> view::Model {
     let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
     let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
@@ -372,6 +377,7 @@ pub(super) fn model_of(
         pinned,
         limit_prefs,
         use_it_or_lose_it: USE_IT_OR_LOSE_IT.load(std::sync::atomic::Ordering::Relaxed),
+        merged,
     });
     if let Some(tab) = s.tab {
         model.tab = tab;
@@ -479,16 +485,19 @@ pub(crate) static LIMIT_PREFS: Mutex<Vec<headroom_core::LimitPref>> = Mutex::new
 /// unified row act on every account's copy"): the merged card is no stored Account.
 pub(crate) fn limit_action(account: &str, window: &str, action: headroom::interact::LimitAction) {
     eprintln!("headroom: limit menu {window} {action:?}");
-    if !account.ends_with(":unified") {
-        save_limit_action(&[account.to_owned()], window, action);
-        ctx().app.update(|_, _| {});
-        return;
-    }
     let (account, window) = (account.to_owned(), window.to_owned());
     ctx().app.update(move |s, _| {
-        let Some(snap) = s.snapshot.as_ref() else { return };
-        let listed = in_user_order(view::without_hidden(snap, &s.hidden));
-        let p = presented(s, &listed, &lock(&PREFS));
+        // A merged card is told by the presentation, never by its id's text (review chunk B
+        // closure P1 view/model.rs:439): a stored Account may have an id like `<provider>:unified`.
+        let presented_now = s.snapshot.as_ref().map(|snap| {
+            let listed = in_user_order(view::without_hidden(snap, &s.hidden));
+            let p = presented(s, &listed, &lock(&PREFS));
+            (listed, p)
+        });
+        let Some((listed, p)) = presented_now.filter(|(_, p)| p.merged.contains(&account)) else {
+            save_limit_action(std::slice::from_ref(&account), &window, action);
+            return;
+        };
         let Some(card) = p.shown.accounts.iter().find(|a| a.id == account) else {
             eprintln!("headroom: limit menu: the merged card is no longer shown");
             return;
@@ -629,6 +638,7 @@ pub(crate) fn snap_share(path: &std::path::Path) {
         pinned: &[],
         limit_prefs: &[],
         use_it_or_lose_it: false,
+        merged: &[],
     });
     let account = model.sections[0].accounts[0].clone();
     let body = if std::env::var("HEADROOM_SNAP_SHARE_PRIORITY").is_ok() {
@@ -915,6 +925,7 @@ pub(crate) fn snap_popup(state: &str) {
         };
         let prefs = *lock(&PREFS);
         let shown = dashboard::displayed(&snap, &prefs, &[], UnixTime(t));
+        let merged = dashboard::merged_ids(&snap, &shown);
         let mut model = view::model(&view::Input {
             snapshot: Some(&shown),
             last_ok: &[],
@@ -932,6 +943,7 @@ pub(crate) fn snap_popup(state: &str) {
             pinned: &["claude:work".to_owned()],
             limit_prefs: &[],
             use_it_or_lose_it: false,
+            merged: &merged,
         });
         view::attach_owners(&mut model, &snap, &prefs, UnixTime(t));
         let actions = view::Actions {

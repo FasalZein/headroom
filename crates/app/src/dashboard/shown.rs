@@ -13,6 +13,29 @@ pub fn unified_id(provider: headroom_core::ProviderId) -> String {
     format!("{}:unified", provider.key())
 }
 
+/// The merged cards of `shown` (`displayed` of `listed`): the only Accounts it lists that `listed`
+/// does not, since every other Account keeps its own id and a merged card's id is never a listed
+/// one (`card_id`). The one test of "is this a merged card": never the text of an id (review chunk B
+/// closure P1 view/model.rs:439).
+pub fn merged_ids(listed: &Snapshot, shown: &Snapshot) -> Vec<String> {
+    shown
+        .accounts
+        .iter()
+        .filter(|a| !listed.accounts.iter().any(|l| l.id == a.id))
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+/// A merged card's id: `unified_id`, lengthened until no Account of `s` has it (a real id may be
+/// `<provider>:unified`).
+fn card_id(provider: headroom_core::ProviderId, s: &Snapshot) -> String {
+    let mut id = unified_id(provider);
+    while s.accounts.iter().any(|a| a.id == id) {
+        id.push('+');
+    }
+    id
+}
+
 /// The Snapshot the Dashboard draws: merged where Unify is on (Accounts whose read failed stay
 /// on their own, so a login problem still shows), names masked while Privacy Mode is on.
 pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: UnixTime) -> Snapshot {
@@ -33,7 +56,7 @@ pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: Uni
         merged.push((
             first.id.clone(),
             AccountSnapshot {
-                id: unified_id(c.provider),
+                id: card_id(c.provider, s),
                 provider: c.provider,
                 source,
                 label: c.label,

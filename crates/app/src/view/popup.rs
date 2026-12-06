@@ -576,6 +576,7 @@ mod refresh_tests {
                 pinned: &[],
                 limit_prefs: &[],
                 use_it_or_lose_it: false,
+                merged: &[],
             });
             m.refreshing = refreshing;
             popup::<S>(&m, None, &Ink::of(false), false, 600.0, &crate::share::NOOP, None)

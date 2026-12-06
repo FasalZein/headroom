@@ -66,7 +66,8 @@ pub fn unified_prefs(
 ) -> (Vec<String>, Vec<headroom_core::LimitPref>) {
     let mut pins = pinned.to_vec();
     let mut limit = prefs.to_vec();
-    for card in shown.accounts.iter().filter(|a| a.id.ends_with(":unified")) {
+    let merged = crate::dashboard::merged_ids(listed, shown);
+    for card in shown.accounts.iter().filter(|a| merged.contains(&a.id)) {
         let members = unified_members(listed, shown, card.provider);
         if members.iter().any(|m| pinned.contains(m)) && !pins.contains(&card.id) {
             pins.push(card.id.clone());
@@ -245,7 +246,7 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
                 id: a.id.clone(),
                 limits,
                 pinned,
-                unified: a.id.ends_with(":unified"),
+                unified: input.merged.contains(&a.id),
                 members: Vec::new(),
                 status,
             };
@@ -345,6 +346,7 @@ fn private_text(text: &str, a: Option<&AccountSnapshot>, input: &Input) -> Strin
 pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
     let now = input.now;
     let private = |t: String| private_text(&t, Some(a), input);
+    let merged = input.merged.contains(&a.id);
     let (report, notice) = match &a.status {
         AccountStatus::Ok(r) => (Some(r), None),
         AccountStatus::Failed(e) => {
@@ -429,14 +431,14 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         menu: headroom::interact::AccountMenu {
             pinned: false,
             relogin: match a.source {
-                _ if a.id.ends_with(":unified") => headroom::interact::Relogin::None,
+                _ if merged => headroom::interact::Relogin::None,
                 AccountSource::SignedIn if input.sign_in.contains(&a.provider) => headroom::interact::Relogin::SignIn,
                 AccountSource::SignedIn => headroom::interact::Relogin::ReplaceKey,
                 _ => headroom::interact::Relogin::None,
             },
-            removable: a.source == AccountSource::SignedIn && !a.id.ends_with(":unified"),
+            removable: a.source == AccountSource::SignedIn && !merged,
             can_share: true,
-            merged: a.id.ends_with(":unified"),
+            merged,
         },
         owners: Vec::new(),
     }

@@ -58,6 +58,7 @@ fn input<'a>(
         pinned,
         limit_prefs,
         use_it_or_lose_it,
+        merged: &[],
     }
 }
 
@@ -351,4 +352,79 @@ fn merged_cards_keep_member_pins_and_hides(tc: TestCase) {
         .map_or(0, |s| s.rows.len());
     let any_pin = account_pin.iter().any(|p| *p) || limit_pin.iter().any(|p| *p);
     assert_eq!(pinned_rows > 0, any_pin, "{:?}", m.priority.sections);
+}
+
+// Requirement (docs/spec.md:268 "A merged card is no stored Account"; review chunk B closure P1
+// view/model.rs:439): only a card Unify Accounts made is a merged card. A stored Account whose id
+// reads like one (`openrouter:unified`, `codex:unified`) keeps its own Account menu (Rename, Pin,
+// Remove for a signed-in one), with Unify on or off, read or failed, next to a real merged card.
+#[hegel::test(test_cases = 300)]
+fn only_unify_makes_a_merged_card(tc: TestCase) {
+    let mut accounts = Vec::new();
+    for (i, p) in [ProviderId::Claude, ProviderId::Codex, ProviderId::OpenRouter]
+        .into_iter()
+        .enumerate()
+    {
+        let n = tc.draw(gs::integers::<usize>().max_value(3));
+        for j in 0..n {
+            let id = if j == 0 && tc.draw(gs::booleans()) {
+                format!("{}:unified", p.key())
+            } else {
+                format!("{}:acct{i}{j}", p.key())
+            };
+            let mut a = account(&id, p, vec![window("week", 10.0, 3_600, 604_800)]);
+            a.source = AccountSource::SignedIn;
+            if tc.draw(gs::booleans()) {
+                a.status = AccountStatus::Failed(headroom_core::ProviderError::Network {
+                    provider: p,
+                    url: "https://example.invalid".into(),
+                    reason: "offline".into(),
+                });
+            }
+            accounts.push(a);
+        }
+    }
+    let listed = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts,
+    };
+    let mut display = DisplayPrefs::default();
+    display.unify.claude = tc.draw(gs::booleans());
+    display.unify.codex = tc.draw(gs::booleans());
+    let shown = crate::dashboard::displayed(&listed, &display, &[], UnixTime(NOW));
+    let merged = crate::dashboard::merged_ids(&listed, &shown);
+    let m = model(&Input {
+        prefs: display,
+        merged: &merged,
+        order: &[ProviderId::Claude, ProviderId::Codex, ProviderId::OpenRouter],
+        ..input(&shown, &[], &[], false)
+    });
+    for (stored, a) in m
+        .sections
+        .iter()
+        .flat_map(|s| s.accounts.iter())
+        .map(|a| (listed.accounts.iter().any(|l| l.id == a.id), a))
+    {
+        // The oracle: a card is merged exactly when Unify made it, which the test counts itself.
+        assert_eq!(a.menu.merged, !stored, "{}: {:?}", a.id, a.menu);
+        assert_eq!(
+            a.menu.removable, stored,
+            "{}: a stored signed-in Account can be removed",
+            a.id
+        );
+    }
+    // Each Provider with Unify on and two or more read Accounts has exactly one merged card.
+    for p in [ProviderId::Claude, ProviderId::Codex] {
+        let read = listed
+            .accounts
+            .iter()
+            .filter(|a| a.provider == p && matches!(a.status, AccountStatus::Ok(_)))
+            .count();
+        let cards = shown
+            .accounts
+            .iter()
+            .filter(|a| a.provider == p && merged.contains(&a.id))
+            .count();
+        assert_eq!(cards, usize::from(display.unify.unifies(p) && read >= 2), "{p:?}");
+    }
 }
