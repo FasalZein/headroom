@@ -194,11 +194,11 @@ state() { # <name> <mode>
     for w in $(sqlite3 "$db" "SELECT DISTINCT window_id FROM usage_history"); do
       for d in 25 21 17 13 10 6 5 4 3 2 1; do
         for h in 2 9 15; do
-          sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - d * 86400 + h * 3600)), $(( (84 - d * 13 + h + 400) % 100 )), $((t0 - (d / 7) * 604800)))"
+          sqlite3 "$db" "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at) VALUES ('codex:acct-e2e', '$w', $((t0 - d * 86400 + h * 3600)), $(( (84 - d * 13 + h + 400) % 100 )), $((t0 - (d / 7) * 604800)))"
         done
       done
       for m in 20 15 10 5 2; do
-        sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - m * 3600)), $(( 80 - m * 3 )), $((t0 + 3 * 86400)))"
+        sqlite3 "$db" "INSERT OR REPLACE INTO usage_history (account_id, window_id, at, percent_used, resets_at) VALUES ('codex:acct-e2e', '$w', $((t0 - m * 3600)), $(( 80 - m * 3 )), $((t0 + 3 * 86400)))"
       done
     done
     start "$2" "$tmp/codex"; unset ROOT; sleep 2
