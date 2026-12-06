@@ -471,6 +471,65 @@ impl Provider for CursorProvider {
     }
 }
 
+/// Cursor's public OAuth client id (the Cursor CLI's, as OpenUsage uses it for api2.cursor.sh/oauth/token).
+pub const CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
+const TOKEN_PATH: &str = "/oauth/token";
+
+impl CursorProvider {
+    pub fn token_url(&self) -> String {
+        format!("{}{TOKEN_PATH}", self.api_base)
+    }
+
+    /// Refreshes the token record of an Account signed in inside Headroom. Never call it for a
+    /// Detected Account (headroom_core::token_refresh only takes signed-in Accounts).
+    pub fn refresh(&self, record: &TokenRecord, http: &dyn HttpTransport) -> Result<TokenRecord, String> {
+        let refresh = record
+            .refresh_token
+            .as_ref()
+            .ok_or("the stored Cursor token record has no refresh token")?;
+        let url = self.token_url();
+        let body = serde_json::json!({
+            "grant_type": "refresh_token",
+            "client_id": CLIENT_ID,
+            "refresh_token": refresh.expose(),
+        });
+        let request = HttpRequest::post(&url, body.to_string())
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "headroom");
+        let response = http.send(&request).map_err(|e| e.to_string())?;
+        if !(200..=299).contains(&response.status) {
+            return Err(format!("POST {url} answered HTTP {}", response.status));
+        }
+        refreshed_record(&response.body, record).map_err(|e| format!("POST {url}: {e}"))
+    }
+}
+
+/// The record after a refresh answer `{"access_token": …, "shouldLogout": …}`: a new access token
+/// (expiry and user id from its claims); a refresh token the answer leaves out stays the previous one.
+pub fn refreshed_record(body: &[u8], previous: &TokenRecord) -> Result<TokenRecord, String> {
+    let doc: Value = serde_json::from_slice(body).map_err(|e| format!("body is not JSON: {e}"))?;
+    if doc.get("shouldLogout").and_then(Value::as_bool) == Some(true) {
+        return Err("Cursor ended the session (shouldLogout)".into());
+    }
+    let access = doc
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("access_token is missing or empty")?;
+    let claims = jwt::claims(access).map_err(|e| format!("access_token: {e}"))?;
+    Ok(TokenRecord {
+        access_token: Secret::new(access),
+        refresh_token: doc
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(Secret::new)
+            .or_else(|| previous.refresh_token.clone()),
+        expires_at: claims.get("exp").and_then(Value::as_i64).map(UnixTime),
+        provider_account_id: user_id(&claims).or_else(|| previous.provider_account_id.clone()),
+    })
+}
+
 /// Sends a request and returns a 2xx body; other answers become typed errors.
 fn send(http: &dyn HttpTransport, request: &HttpRequest) -> Result<Vec<u8>, ProviderError> {
     let url = request.url.clone();

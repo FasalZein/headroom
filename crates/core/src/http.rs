@@ -15,8 +15,9 @@ pub enum Method {
     Post,
 }
 
-/// A request a Provider module wants sent. The bearer token stays a [`Secret`].
-#[derive(Clone, Debug)]
+/// A request a Provider module wants sent. The bearer token stays a [`Secret`]; Debug shows the
+/// body's length only (a token request body carries a refresh token or a code).
+#[derive(Clone)]
 pub struct HttpRequest {
     pub method: Method,
     pub url: String,
@@ -73,6 +74,38 @@ impl HttpRequest {
     }
 }
 
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &self.headers)
+            .field("bearer", &self.bearer)
+            .field("cookie", &self.cookie)
+            .field("body", &self.body.as_ref().map(|b| Redacted(b.len())))
+            .finish()
+    }
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("body", &Redacted(self.body.len()))
+            .finish()
+    }
+}
+
+/// A body in Debug output: its length, never its bytes.
+struct Redacted(usize);
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes, redacted>", self.0)
+    }
+}
+
 /// Percent-encodes a form field: unreserved bytes stay, every other byte becomes `%XX`.
 fn form_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -86,7 +119,8 @@ fn form_encode(s: &str) -> String {
     out
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An HTTP answer. Debug shows the body's length only (a token response carries tokens).
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
     /// Header names in lower case.
@@ -167,5 +201,27 @@ impl HttpTransport for RecordedTransport {
                 url: request.url.clone(),
                 reason: "no recorded response".into(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement (ticket: secrets never print): a token request body or a token response body
+    // does not show in Debug output, as a log line or a failed assertion would print it.
+    #[test]
+    fn debug_never_prints_bodies() {
+        let req = HttpRequest::post_form("https://example.test/token", &[("refresh_token", "rt-SECRET-1")]);
+        let res = HttpResponse::json(200, r#"{"access_token":"at-SECRET-2"}"#);
+        let out = format!("{req:?} {res:?}");
+        // Neither as text nor as the byte list a derived Debug of Vec<u8> prints.
+        let bytes = |s: &str| format!("{:?}", s.as_bytes()).trim_matches(['[', ']']).to_owned();
+        assert!(!out.contains("SECRET"), "{out}");
+        assert!(
+            !out.contains(&bytes("SECRET-1")) && !out.contains(&bytes("SECRET-2")),
+            "{out}"
+        );
+        assert!(out.contains("https://example.test/token"));
     }
 }

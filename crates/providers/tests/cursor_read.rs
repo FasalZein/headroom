@@ -7,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use headroom_core::secret_store::{ChunkedStore, MemoryEntries};
 use headroom_core::{
-    AccountId, AccountKey, HttpResponse, Provider, ProviderError, ProviderId, RecordedTransport, SecretStore,
+    AccountId, AccountKey, HttpResponse, Provider, ProviderError, ProviderId, RecordedTransport, Secret, SecretStore,
     TokenRecord, UnixTime,
 };
 use headroom_providers::CursorProvider;
@@ -172,4 +172,35 @@ fn browser_sign_in_poll_completes_and_the_record_is_stored() {
     store.write(&key, &record.encode()).unwrap();
     let back = TokenRecord::decode(&store.read(&key).unwrap().unwrap()).unwrap();
     assert_eq!(back, record);
+}
+
+// Requirement (ticket: Cursor token refresh): a refresh posts the stored refresh token with
+// Cursor's client id to api2.cursor.sh/oauth/token and keeps the refresh token the answer omits;
+// shouldLogout is a refused refresh.
+#[test]
+fn signed_in_refresh_posts_to_the_token_endpoint() {
+    let provider = CursorProvider::with_state_db("/nonexistent/state.vscdb");
+    let url = provider.token_url();
+    assert_eq!(url, "https://api2.cursor.sh/oauth/token");
+    let access = jwt(r#"{"sub":"auth0|user_1","exp":2000000000}"#);
+    let old = TokenRecord {
+        access_token: Secret::new("old"),
+        refresh_token: Some(Secret::new("rt-1")),
+        expires_at: Some(UnixTime(1)),
+        provider_account_id: Some("user_1".into()),
+    };
+    let http = RecordedTransport::new().respond(
+        &url,
+        HttpResponse::json(200, format!(r#"{{"access_token":"{access}","shouldLogout":false}}"#)),
+    );
+    let fresh = provider.refresh(&old, &http).unwrap();
+    assert_eq!(fresh.access_token.expose(), access);
+    assert_eq!(fresh.refresh_token, Some(Secret::new("rt-1")));
+    assert_eq!(fresh.expires_at, Some(UnixTime(2_000_000_000)));
+    assert_eq!(http.requests(), vec![url.clone()]);
+    let out = RecordedTransport::new().respond(
+        &url,
+        HttpResponse::json(200, r#"{"access_token":"","shouldLogout":true}"#),
+    );
+    assert!(provider.refresh(&old, &out).unwrap_err().contains("shouldLogout"));
 }

@@ -21,15 +21,15 @@ use headroom::hairline;
 use headroom::keychain::{BUNDLE_ID, system_store};
 use headroom_core::refresh::{self, Built, Engine, Trigger};
 use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, ApiKeyProvider,
-    DetectedAccount, Pinned, Provider, ProviderId, SecretStore, Snapshot, Store, TokenRecord, TrayMode, UnixTime,
+    AccountId, AccountKey, AccountRecord, AccountSource, Pinned, Provider, ProviderId, SecretStore, Snapshot, Store,
+    TrayMode, UnixTime,
 };
 use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
 use headroom_providers::device_code::SystemClock;
 use headroom_providers::{
     ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DevinProvider, DirectTransport, GrokProvider,
-    OllamaProvider, OpenCodeProvider, OpenRouterProvider, ZaiProvider,
+    OpenCodeProvider, OpenRouterProvider,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
@@ -384,8 +384,23 @@ fn sign_in_cursor() {
                                 .write(&key, &record.encode())
                                 .map_err(|e| e.to_string())
                         });
+                    let result = result.and_then(|()| match lock(&ctx().store).as_ref() {
+                        Some(store) => store
+                            .save_account(&AccountRecord {
+                                id: id.clone(),
+                                provider: ProviderId::Cursor,
+                                source: AccountSource::SignedIn,
+                                label: format!("{} {user}", ProviderId::Cursor.name()),
+                                hidden: false,
+                            })
+                            .map_err(|e| e.to_string()),
+                        None => Err("no state store".into()),
+                    });
                     return match result {
-                        Ok(()) => eprintln!("headroom: Cursor sign-in: Account {id} stored in the keychain"),
+                        Ok(()) => {
+                            eprintln!("headroom: Cursor sign-in: Account {id} stored");
+                            start_round(Trigger::RefreshNow);
+                        }
                         Err(e) => eprintln!("headroom: Cursor sign-in: cannot store Account {id}: {e}"),
                     };
                 }
@@ -528,17 +543,29 @@ fn start_round(trigger: Trigger) {
         let http = DirectTransport::new();
         let mut built = refresh::round(&c.engine, &providers, &http, trigger, &now);
         let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
-        read_signed_in(&mut built.snapshot, &signed_in, &http, trigger);
-        // Claude in-app sign-ins (token refresh included) are read on every round, outside the
-        // refresh lifecycle: follow-up for the scheduler.
-        let claude_signed =
-            headroom::signed_in::read_claude_accounts(&signed_in, &claude, &http, &system_store(), now());
+        let signed_openrouter = OpenRouterProvider::with_env_key(None);
+        let readers = headroom::signed_in::Readers {
+            claude: &claude,
+            cursor: &cursor,
+            openrouter: &signed_openrouter,
+            codex: &codex,
+            grok: &grok,
+            devin: &devin,
+        };
+        let signed = headroom::signed_in::read_signed_in(
+            &c.engine,
+            &signed_in,
+            &readers,
+            &http,
+            &system_store(),
+            headroom::signed_in::refresher(),
+            trigger,
+            &now,
+        );
         // The same Account through two Account Sources shows once, the in-app sign-in first.
-        built
-            .snapshot
-            .accounts
-            .retain(|a| !claude_signed.iter().any(|s| s.id == a.id));
-        built.snapshot.accounts.extend(claude_signed);
+        for a in signed {
+            built.snapshot.put_signed_in(a);
+        }
         publish(built);
     });
 }
@@ -617,122 +644,6 @@ fn signed_in_accounts(store: &Store) -> Vec<AccountRecord> {
             Vec::new()
         }
     }
-}
-
-/// Reads each Account signed in inside Headroom with its keychain token, and puts it in the
-/// Snapshot in place of a Detected Account with the same id (the in-app sign-in wins, spec).
-/// Each read goes through the same refresh lifecycle as Detected Accounts (one read in flight,
-/// backoff, login broken); a skipped Account keeps its latest reading.
-fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &DirectTransport, trigger: Trigger) {
-    let engine = &ctx().engine;
-    for account in accounts {
-        let id = account.id.as_str();
-        let status = match account.provider {
-            ProviderId::Codex
-            | ProviderId::Copilot
-            | ProviderId::Ollama
-            | ProviderId::OpenRouter
-            | ProviderId::Zai
-            | ProviderId::Grok
-            | ProviderId::Devin => {
-                let record = match account.provider {
-                    // Codex in-app sign-ins refresh their token (ticket #12).
-                    ProviderId::Codex => headroom::codex_signed_in::current_record(
-                        &account.id,
-                        &headroom_providers::codex_sign_in::codex_client(),
-                        http,
-                        &system_store(),
-                        now(),
-                    )
-                    .map_err(|e| format!("{e}; {}", headroom::codex_signed_in::RELOGIN)),
-                    ProviderId::Grok => {
-                        keychain_record(&account.id).and_then(|r| grok_sign_in::fresh_record(&account.id, r, http))
-                    }
-                    _ => keychain_record(&account.id),
-                };
-                match record {
-                    Ok(record) => {
-                        let login = DetectedAccount {
-                            provider: account.provider,
-                            label: account.label.clone(),
-                            provider_account_id: record.provider_account_id.clone(),
-                            source: format!("keychain:{BUNDLE_ID}/{}", account.id).into(),
-                            access_token: record.access_token,
-                            expires_at: record.expires_at,
-                        };
-                        let due = refresh::Event::Due {
-                            trigger,
-                            now: now(),
-                            login: refresh::LoginFingerprint::of(&login),
-                        };
-                        if !lock(engine).apply(id, due) {
-                            match lock(engine).latest(id) {
-                                Some(a) => a.status.clone(),
-                                None => continue,
-                            }
-                        } else {
-                            let result = match account.provider {
-                                ProviderId::Codex => {
-                                    codex().read_with(&login, http, now(), headroom::codex_signed_in::RELOGIN)
-                                }
-                                ProviderId::Copilot => copilot::read_usage(&login, http, now()),
-                                ProviderId::Grok => grok().read_usage(&login, http, now()),
-                                ProviderId::Devin => devin().read_usage(&login, http, now()),
-                                other => {
-                                    let provider: Box<dyn ApiKeyProvider> = match other {
-                                        ProviderId::Ollama => Box::new(OllamaProvider::new()),
-                                        ProviderId::OpenRouter => Box::new(OpenRouterProvider::with_env_key(None)),
-                                        _ => Box::new(ZaiProvider::new()),
-                                    };
-                                    provider
-                                        .read_with_key(&login.access_token, http, now())
-                                        .map(|r| r.report)
-                                }
-                            };
-                            let outcome = refresh::Outcome::of(&result);
-                            lock(engine).apply(id, refresh::Event::Finished { outcome, now: now() });
-                            match result {
-                                Ok(report) => AccountStatus::Ok(report),
-                                Err(e) => AccountStatus::Failed(e),
-                            }
-                        }
-                    }
-                    Err(reason) => AccountStatus::Failed(headroom_core::ProviderError::LoginBroken {
-                        provider: account.provider,
-                        reason,
-                    }),
-                }
-            }
-            // Read by headroom::signed_in::read_claude_accounts (token refresh included).
-            ProviderId::Claude => continue,
-            other => {
-                eprintln!(
-                    "headroom: {}: no in-app sign-in reader yet; {} skipped",
-                    other.name(),
-                    account.id
-                );
-                continue;
-            }
-        };
-        let a = AccountSnapshot {
-            id: id.to_owned(),
-            provider: account.provider,
-            source: AccountSource::SignedIn,
-            label: account.label.clone(),
-            status,
-        };
-        lock(engine).record(a.clone());
-        snapshot.put_signed_in(a);
-    }
-}
-
-fn keychain_record(id: &AccountId) -> Result<TokenRecord, String> {
-    let key = AccountKey::for_account(id).map_err(|e| e.to_string())?;
-    let stored = system_store()
-        .read(&key)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no keychain entry for {id}; sign in again"))?;
-    TokenRecord::decode(&stored).map_err(|e| e.to_string())
 }
 
 /// Tray menu → Add account → GitHub Copilot: a device-code sign-in on github.com. The code shows

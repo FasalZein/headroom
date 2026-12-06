@@ -1,14 +1,75 @@
-//! Signed-in Claude Accounts (ticket #7): a stored token record whose access token expired is
+//! Signed-in Accounts (tickets #7, #9): a stored token record whose access token expired is
 //! refreshed at the token endpoint, written back to the secret store, and the Account reads
-//! usage with the new token; a missing keychain entry is a broken login. Example-based: it checks
-//! the wiring of the secret store, the token endpoint and the usage read, with fixed recorded answers.
+//! usage with the new token; a missing keychain entry is a broken login; the reads go through the
+//! refresh lifecycle. Example-based: it checks the wiring of the secret store, the token endpoint,
+//! the lifecycle and the usage read, with fixed recorded answers (the lifecycle and the refresh
+//! gate have their own property tests in headroom-core).
 
-use headroom::signed_in::read_claude_accounts;
+use std::sync::Mutex;
+
+use headroom::signed_in::{Readers, read_signed_in};
+use headroom_core::refresh::{Engine, Trigger};
+use headroom_core::token_refresh::Refresher;
 use headroom_core::{
     AccountId, AccountKey, AccountRecord, AccountSource, AccountStatus, ChunkedStore, HttpResponse, MAX_ENTRY_BYTES,
     MemoryEntries, ProviderError, ProviderId, RecordedTransport, Secret, SecretStore, TokenRecord, UnixTime,
 };
-use headroom_providers::ClaudeProvider;
+use headroom_providers::{
+    ClaudeProvider, CodexProvider, CursorProvider, DevinProvider, GrokProvider, OpenRouterProvider,
+};
+
+/// One round over the signed-in `accounts` with a fresh engine per call unless one is passed.
+fn read_claude_accounts(
+    accounts: &[AccountRecord],
+    claude: &ClaudeProvider,
+    http: &RecordedTransport,
+    secrets: &dyn SecretStore,
+    now: UnixTime,
+) -> Vec<headroom_core::AccountSnapshot> {
+    read_with(
+        &Mutex::new(Engine::new(None)),
+        Trigger::Scheduled,
+        accounts,
+        claude,
+        http,
+        secrets,
+        now,
+    )
+}
+
+fn read_with(
+    engine: &Mutex<Engine>,
+    trigger: Trigger,
+    accounts: &[AccountRecord],
+    claude: &ClaudeProvider,
+    http: &RecordedTransport,
+    secrets: &dyn SecretStore,
+    now: UnixTime,
+) -> Vec<headroom_core::AccountSnapshot> {
+    let cursor = CursorProvider::with_state_db("/nonexistent/state.vscdb");
+    let openrouter = OpenRouterProvider::with_env_key(None);
+    let codex = CodexProvider::with_home("/nonexistent");
+    let grok = GrokProvider::from_env();
+    let devin = DevinProvider::from_env();
+    let readers = Readers {
+        claude,
+        cursor: &cursor,
+        openrouter: &openrouter,
+        codex: &codex,
+        grok: &grok,
+        devin: &devin,
+    };
+    read_signed_in(
+        engine,
+        accounts,
+        &readers,
+        http,
+        secrets,
+        &Refresher::new(),
+        trigger,
+        &|| now,
+    )
+}
 use headroom_providers::oauth::claude_client;
 
 const NOW: UnixTime = UnixTime(1_796_500_000);
@@ -90,4 +151,97 @@ fn signed_in_account_without_keychain_entry_is_login_broken() {
         AccountStatus::Failed(ProviderError::LoginBroken { .. })
     ));
     assert!(http.requests().is_empty());
+}
+
+// Requirement (ticket: one path): a signed-in Account whose token refresh is refused is a broken
+// login in the refresh lifecycle, so the next scheduled round sends nothing (no token request)
+// until Refresh now; Refresh now tries again.
+#[test]
+fn refused_refresh_is_login_broken_until_refresh_now() {
+    let secrets = ChunkedStore::new(MemoryEntries::with_limit(MAX_ENTRY_BYTES), "test", MAX_ENTRY_BYTES).unwrap();
+    let key = AccountKey::for_account(&account().id).unwrap();
+    let old = TokenRecord {
+        access_token: Secret::new("old-access"),
+        refresh_token: Some(Secret::new("r1")),
+        expires_at: Some(UnixTime(NOW.0 - 5)),
+        provider_account_id: Some("u1".into()),
+    };
+    secrets.write(&key, &old.encode()).unwrap();
+    let http = RecordedTransport::new().respond(claude_client().token_url, HttpResponse::json(400, "{}"));
+    let engine = Mutex::new(Engine::new(None));
+    let first = read_with(
+        &engine,
+        Trigger::Scheduled,
+        &[account()],
+        &provider(),
+        &http,
+        &secrets,
+        NOW,
+    );
+    assert!(matches!(
+        first[0].status,
+        AccountStatus::Failed(ProviderError::LoginBroken { .. })
+    ));
+    assert_eq!(http.requests().len(), 1);
+    let second = read_with(
+        &engine,
+        Trigger::Scheduled,
+        &[account()],
+        &provider(),
+        &http,
+        &secrets,
+        NOW,
+    );
+    assert_eq!(
+        http.requests().len(),
+        1,
+        "a broken login is not retried by a scheduled round"
+    );
+    assert_eq!(second[0].status, first[0].status);
+    read_with(
+        &engine,
+        Trigger::RefreshNow,
+        &[account()],
+        &provider(),
+        &http,
+        &secrets,
+        NOW,
+    );
+    assert_eq!(http.requests().len(), 2);
+}
+
+// Requirement (ticket: Cursor signed-in Accounts are read): a stored Cursor record is read with
+// its access token at GetCurrentPeriodUsage.
+#[test]
+fn signed_in_cursor_account_is_read() {
+    let secrets = ChunkedStore::new(MemoryEntries::with_limit(MAX_ENTRY_BYTES), "test", MAX_ENTRY_BYTES).unwrap();
+    let cursor_account = AccountRecord {
+        id: AccountId::new("cursor:user_1"),
+        provider: ProviderId::Cursor,
+        source: AccountSource::SignedIn,
+        label: "Grok Build (Cursor) user_1".into(),
+        hidden: false,
+    };
+    let record = TokenRecord {
+        access_token: Secret::new("cursor-access"),
+        refresh_token: Some(Secret::new("cursor-refresh")),
+        expires_at: Some(UnixTime(NOW.0 + 3600)),
+        provider_account_id: Some("user_1".into()),
+    };
+    secrets
+        .write(&AccountKey::for_account(&cursor_account.id).unwrap(), &record.encode())
+        .unwrap();
+    let usage = CursorProvider::with_state_db("/nonexistent/state.vscdb").usage_url();
+    let http = RecordedTransport::new().respond(&usage, HttpResponse::json(500, "{}"));
+    let snaps = read_with(
+        &Mutex::new(Engine::new(None)),
+        Trigger::Scheduled,
+        &[cursor_account],
+        &provider(),
+        &http,
+        &secrets,
+        NOW,
+    );
+    assert_eq!(http.requests(), [usage]);
+    assert_eq!(snaps[0].id, "cursor:user_1");
 }

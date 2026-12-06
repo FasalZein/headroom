@@ -4,13 +4,11 @@
 //! Detected Accounts (~/.grok/auth.json) never come here.
 
 use headroom::keychain::system_store;
-use headroom_core::{AccountId, AccountKey, AccountRecord, AccountSource, ProviderId, SecretStore, TokenRecord};
+use headroom_core::{AccountId, AccountKey, AccountRecord, AccountSource, ProviderId, SecretStore};
 use headroom_providers::device_code::SystemClock;
 use headroom_providers::{DirectTransport, GrokProvider, grok};
 
-use super::{Trigger, ctx, lock, now, start_round};
-
-const REFRESH_MARGIN_SECS: i64 = 60;
+use super::{Trigger, ctx, lock, start_round};
 
 pub(crate) fn sign_in_grok() {
     let app = ctx().app.clone();
@@ -78,18 +76,4 @@ fn save(signed: &grok::SignedIn) -> Result<AccountId, String> {
         })
         .map_err(|e| e.to_string())?;
     Ok(id)
-}
-
-/// A signed-in Grok Account's token record, refreshed at auth.x.ai (and stored again) when it
-/// expires within a minute.
-pub(crate) fn fresh_record(id: &AccountId, record: TokenRecord, http: &DirectTransport) -> Result<TokenRecord, String> {
-    match record.expires_at {
-        Some(exp) if exp.0 <= now().0 + REFRESH_MARGIN_SECS => {
-            let fresh = grok::refresh(&record, http, now())?;
-            let key = AccountKey::for_account(id).map_err(|e| e.to_string())?;
-            system_store().write(&key, &fresh.encode()).map_err(|e| e.to_string())?;
-            Ok(fresh)
-        }
-        _ => Ok(record),
-    }
 }

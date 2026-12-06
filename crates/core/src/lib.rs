@@ -15,6 +15,7 @@ pub mod sign_in;
 pub mod snapshot;
 pub mod store;
 pub mod token_record;
+pub mod token_refresh;
 pub mod usage;
 
 pub use account::{AccountId, AccountRecord};

@@ -43,8 +43,16 @@ ubuntu-latest for every push and pull request.
   differential test from herdr's usage-limits parser (needs a herdr checkout; last run against herdr 52f3fef).
 - `scripts/herdr-claude-reference.mjs`: herdr reference outputs for the Claude differential test
   (`crates/providers/tests/fixtures/claude/*.herdr.json`; last run against herdr 52f3fef).
-- `crates/app/src/signed_in.rs`: Claude Accounts signed in inside Headroom (tray menu "Add account: Claude"):
-  token record in the keychain under `AccountKey::for_account("claude:<account uuid>")`, refreshed 60 s before expiry.
+- `crates/app/src/signed_in.rs`: the Claude browser sign-in (tray menu "Add account: Claude") and
+  `read_signed_in`, the one read path for every Account signed in inside Headroom: each read goes through the
+  `refresh::Engine` lifecycle (backoff, login broken, popup-open skip, joins), then
+  `headroom_core::token_refresh::Refresher::current` (refresh 60 s before expiry, one gate per Account: a second
+  caller waits and reads the record the first stored; the new record is written before it is used). Only a
+  `SignedInAccount` (built from an AccountRecord with source SignedIn) reaches a token endpoint.
+  Token endpoints: Claude `oauth::refresh`, Codex `codex_sign_in::refresh`, Grok `grok::refresh`, Cursor
+  `CursorProvider::refresh` (POST api2.cursor.sh/oauth/token, JSON grant_type/client_id
+  `KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB`/refresh_token, from OpenUsage; `shouldLogout: true` is a refused refresh; a
+  missing refresh_token keeps the old one). A refused or failed refresh is a broken login.
 - Codex in-app sign-in (ticket #12, tray menu "Add account: Codex"): `providers/src/codex_sign_in.rs` + `app/src/codex_signed_in.rs`.
   Client `app_EMoamEEZ73f0CkXaXp7hrann`, redirect `http://localhost:1455/auth/callback` (fixed port: OpenAI accepts no
   other), token endpoint form-encoded. Port 1455 taken (a running Codex CLI login) → OpenAI's device flow, which is not
@@ -53,7 +61,7 @@ ubuntu-latest for every push and pull request.
   (from OpenUsage 98d8243 BrowserProviderLogins.swift; not yet run live). Account id `codex:<chatgpt_account_id>` from
   the access token claim `https://api.openai.com/auth`, the same value as auth.json `tokens.account_id`, so the
   Detected Account of the same login merges (`Snapshot::put_signed_in`). OpenAI rotates refresh tokens: refreshes run
-  under one lock and re-read the keychain record inside it. Reset Credit count = wham/usage
+  through `signed_in::read_signed_in`'s Refresher (one gate per Account, record re-read inside it). Reset Credit count = wham/usage
   `rate_limit_reset_credits.available_count` (herdr `codexCountOf`).
 - `scripts/e2e-feed-macos.sh <out-dir>`: macOS end-to-end flow for the Usage Feed: polls the feed file in a tight
   loop while the popup is opened repeatedly, checks mode 0600, screenshots the popup, copies the feed.
@@ -168,10 +176,13 @@ ubuntu-latest for every push and pull request.
 - Tokens of Detected Accounts are read and never refreshed; no request may go to a token endpoint for them.
 - Accounts signed in inside Headroom: token record in the keychain SecretStore under
   `AccountKey::for_account(<account id>)`, `AccountRecord` with source `SignedIn` in the state store; the app reads
-  them after `Snapshot::read_all` and drops a Detected Account with the same id (in-app sign-in wins,
-  `Snapshot::put_signed_in`). Signed-in readers: `main.rs` `read_signed_in` (Codex with token refresh, Copilot, API-key
-  Providers) and `signed_in::read_claude_accounts` (Claude, token refresh).
-- Never print or commit a token. `Secret` redacts itself in Debug/Display; keep tokens in it.
+  them after the Detected round and drops a Detected Account with the same id (in-app sign-in wins,
+  `Snapshot::put_signed_in`). Signed-in readers: Claude, Codex, Cursor, Copilot, Grok, Devin, Ollama, OpenRouter,
+  Z.ai (`signed_in::read_signed_in`); Amp, Muse Code and OpenCode have none yet. The Cursor sign-in saves its
+  AccountRecord (`cursor:<user id>`) since 2026-12-06; a Cursor sign-in before that left a keychain entry only and
+  needs a new sign-in to show.
+- Never print or commit a token. `Secret` redacts itself in Debug/Display; keep tokens in it. `HttpRequest` and
+  `HttpResponse` Debug show a body's length only (token requests and answers carry tokens).
 - App data paths come from `rune::dirs::AppDirs::new(BUNDLE_ID)`. Set `RUNE_DIRS_ROOT=<tmp>` in any e2e run, or it
   writes the owner's real app data directory (the feed lands at `<root>/data/<bundle id>/usage-feed.json`).
 - Account ids are `<ProviderId::key()>:<Provider account id or label>` (`AccountSnapshot.id`); the feed exposes them.

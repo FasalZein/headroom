@@ -1,19 +1,26 @@
-//! Claude Accounts signed in inside Headroom: browser OAuth sign-in (tray menu Add account →
-//! Claude, until the Settings window exists), the token record in the OS keychain, refresh when
-//! the access token expires, and usage reads. Detected Accounts never come here.
+//! Accounts signed in inside Headroom: the Claude browser OAuth sign-in (tray menu Add account →
+//! Claude, until the Settings window exists) and the one read path for every signed-in Account
+//! (lifecycle, single-flight token refresh, usage read). Detected Accounts never come here.
 
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use headroom_core::refresh::{Engine, Event, LoginFingerprint, Outcome, Trigger};
+use headroom_core::token_refresh::{self, Refresher, SignedInAccount};
 use headroom_core::{
-    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, HttpTransport, ProviderError,
-    ProviderId, SecretStore, TokenRecord, UnixTime,
+    AccountId, AccountKey, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, ApiKeyProvider,
+    DetectedAccount, HttpTransport, Provider, ProviderError, ProviderId, SecretStore, TokenRecord, UnixTime,
+    UsageReport,
 };
-use headroom_providers::ClaudeProvider;
 use headroom_providers::oauth::{self, PendingSignIn};
+use headroom_providers::{
+    ClaudeProvider, CodexProvider, CursorProvider, OllamaProvider, OpenRouterProvider, ZaiProvider,
+};
+use headroom_providers::{codex_sign_in, copilot, grok};
+
+use crate::keychain::BUNDLE_ID;
 
 const RELOGIN: &str = "sign in again with Add account → Claude";
-/// Refresh this long before the recorded expiry, so a read never races it.
-const REFRESH_MARGIN_SECS: i64 = 60;
 
 /// Runs one browser sign-in: `open` gets the authorize URL; waits up to 5 minutes for the
 /// redirect and stores the token record in `secrets`. The caller saves the returned Account in
@@ -49,58 +56,157 @@ pub fn sign_in_claude(
     Ok(account)
 }
 
-/// The token record of a signed-in Account, refreshed (and stored again) when it expires.
-pub fn current_record(
-    id: &AccountId,
+/// What reads the Accounts signed in inside Headroom, one reader per Provider that has one.
+pub struct Readers<'a> {
+    pub claude: &'a ClaudeProvider,
+    pub cursor: &'a CursorProvider,
+    pub openrouter: &'a OpenRouterProvider,
+    pub codex: &'a CodexProvider,
+    pub grok: &'a dyn Provider,
+    pub devin: &'a dyn Provider,
+}
+
+/// The single-flight token refresh shared by every round (one gate per Account).
+pub fn refresher() -> &'static Refresher {
+    static R: OnceLock<Refresher> = OnceLock::new();
+    R.get_or_init(Refresher::new)
+}
+
+/// Reads each Account signed in inside Headroom through the refresh lifecycle in `engine`, the
+/// same one Detected Accounts go through (one read in flight, backoff, login broken, popup-open
+/// skip): only a read the lifecycle allows loads the token record, refreshes it when it expires
+/// (single flight, stored before use) and reads usage. A skipped Account keeps its latest reading.
+#[allow(clippy::too_many_arguments)]
+pub fn read_signed_in(
+    engine: &Mutex<Engine>,
+    accounts: &[AccountRecord],
+    readers: &Readers<'_>,
     http: &dyn HttpTransport,
     secrets: &dyn SecretStore,
-    now: UnixTime,
-) -> Result<TokenRecord, String> {
-    let entry = AccountKey::for_account(id).map_err(|e| e.to_string())?;
-    let stored = secrets
-        .read(&entry)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no keychain entry for {id}"))?;
-    let record = TokenRecord::decode(&stored).map_err(|e| e.to_string())?;
-    match record.expires_at {
-        Some(exp) if exp.0 <= now.0 + REFRESH_MARGIN_SECS => {
-            let fresh = oauth::refresh(&oauth::claude_client(), &record, http, now)?;
-            secrets.write(&entry, &fresh.encode()).map_err(|e| e.to_string())?;
-            Ok(fresh)
+    refresher: &Refresher,
+    trigger: Trigger,
+    now: &dyn Fn() -> UnixTime,
+) -> Vec<AccountSnapshot> {
+    let lock = || engine.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for record in accounts {
+        let Some(account) = SignedInAccount::new(record) else {
+            continue;
+        };
+        let provider = account.provider();
+        if matches!(provider, ProviderId::Amp | ProviderId::Muse | ProviderId::OpenCode) {
+            eprintln!(
+                "headroom: {}: no in-app sign-in reader yet; {} skipped",
+                provider.name(),
+                record.id
+            );
+            continue;
         }
-        _ => Ok(record),
+        let id = record.id.as_str();
+        let status = match token_refresh::load(&account, secrets) {
+            Err(reason) => AccountStatus::Failed(ProviderError::LoginBroken {
+                provider,
+                reason: format!("{reason}; {}", relogin(provider)),
+            }),
+            Ok(stored) => {
+                let due = Event::Due {
+                    trigger,
+                    now: now(),
+                    login: LoginFingerprint::of(&login(record, stored)),
+                };
+                if !lock().apply(id, due) {
+                    match lock().latest(id) {
+                        Some(a) => a.status.clone(),
+                        None => continue,
+                    }
+                } else {
+                    let result = read_one(&account, record, readers, http, secrets, refresher, now);
+                    let outcome = Outcome::of(&result);
+                    lock().apply(id, Event::Finished { outcome, now: now() });
+                    match result {
+                        Ok(report) => AccountStatus::Ok(report),
+                        Err(e) => AccountStatus::Failed(e),
+                    }
+                }
+            }
+        };
+        let a = AccountSnapshot {
+            id: id.to_owned(),
+            provider,
+            source: AccountSource::SignedIn,
+            label: record.label.clone(),
+            status,
+        };
+        lock().record(a.clone());
+        out.push(a);
+    }
+    out
+}
+
+fn relogin(provider: ProviderId) -> String {
+    format!("sign in again with Add account → {}", provider.name())
+}
+
+/// The stored record as the login the Provider modules read.
+fn login(record: &AccountRecord, token: TokenRecord) -> DetectedAccount {
+    DetectedAccount {
+        provider: record.provider,
+        label: record.label.clone(),
+        provider_account_id: token.provider_account_id,
+        source: format!("keychain:{BUNDLE_ID}/{}", record.id).into(),
+        access_token: token.access_token,
+        expires_at: token.expires_at,
     }
 }
 
-/// Reads every signed-in Claude Account in `accounts`.
-pub fn read_claude_accounts(
-    accounts: &[AccountRecord],
-    provider: &ClaudeProvider,
+/// One read: the current token record (refreshed first when it expires), then the usage read.
+fn read_one(
+    account: &SignedInAccount,
+    record: &AccountRecord,
+    readers: &Readers<'_>,
     http: &dyn HttpTransport,
     secrets: &dyn SecretStore,
-    now: UnixTime,
-) -> Vec<AccountSnapshot> {
-    accounts
-        .iter()
-        .filter(|a| a.provider == ProviderId::Claude && a.source == AccountSource::SignedIn)
-        .map(|a| {
-            let status = match current_record(&a.id, http, secrets, now) {
-                Err(reason) => AccountStatus::Failed(ProviderError::LoginBroken {
-                    provider: ProviderId::Claude,
-                    reason: format!("{reason}; {RELOGIN}"),
-                }),
-                Ok(record) => match provider.read_with_token(&record.access_token, http, now, RELOGIN) {
-                    Ok(report) => AccountStatus::Ok(report),
-                    Err(e) => AccountStatus::Failed(e),
-                },
-            };
-            AccountSnapshot {
-                id: a.id.to_string(),
-                provider: ProviderId::Claude,
-                source: AccountSource::SignedIn,
-                label: a.label.clone(),
-                status,
-            }
-        })
-        .collect()
+    refresher: &Refresher,
+    now: &dyn Fn() -> UnixTime,
+) -> Result<UsageReport, ProviderError> {
+    let provider = account.provider();
+    let refresh = |r: &TokenRecord| match provider {
+        ProviderId::Claude => oauth::refresh(&oauth::claude_client(), r, http, now()),
+        ProviderId::Cursor => readers.cursor.refresh(r, http),
+        ProviderId::Codex => codex_sign_in::refresh(&codex_sign_in::codex_client(), r, http, now()),
+        ProviderId::Grok => grok::refresh(r, http, now()),
+        other => Err(format!("{}: no token refresh", other.name())),
+    };
+    let token = refresher
+        .current(account, secrets, now(), &refresh)
+        .map_err(|reason| ProviderError::LoginBroken {
+            provider,
+            reason: format!("{reason}; {}", relogin(provider)),
+        })?;
+    let login = login(record, token);
+    match provider {
+        ProviderId::Claude => readers
+            .claude
+            .read_with_token(&login.access_token, http, now(), RELOGIN),
+        ProviderId::Cursor => readers.cursor.read_usage(&login, http, now()),
+        ProviderId::Copilot => copilot::read_usage(&login, http, now()),
+        ProviderId::Ollama => OllamaProvider::new()
+            .read_with_key(&login.access_token, http, now())
+            .map(|r| r.report),
+        ProviderId::OpenRouter => readers
+            .openrouter
+            .read_with_key(&login.access_token, http, now())
+            .map(|r| r.report),
+        ProviderId::Zai => ZaiProvider::new()
+            .read_with_key(&login.access_token, http, now())
+            .map(|r| r.report),
+        ProviderId::Codex => readers
+            .codex
+            .read_with(&login, http, now(), crate::codex_signed_in::RELOGIN),
+        ProviderId::Grok => readers.grok.read_usage(&login, http, now()),
+        ProviderId::Devin => readers.devin.read_usage(&login, http, now()),
+        ProviderId::Amp | ProviderId::Muse | ProviderId::OpenCode => {
+            unreachable!("{} signed-in Accounts are skipped before the read", provider.name())
+        }
+    }
 }
