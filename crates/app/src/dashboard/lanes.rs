@@ -145,7 +145,9 @@ pub(super) fn lanes_el(input: &Input, ink: &Ink) -> Option<El> {
                     ),
             )
             .child(track);
-        c = c.child(if stale { lane.opacity(0.4) } else { lane });
+        c = c
+            .child(if stale { lane.opacity(0.4) } else { lane })
+            .child(row().w_full().h(1.0).fill(ink.hair));
     }
     Some(c)
 }

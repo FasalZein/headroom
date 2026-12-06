@@ -8,22 +8,29 @@
 use chrono::{Local, NaiveDate, TimeZone};
 use headroom::hairline::{self, Ink, label, space, ty};
 use headroom::history::{self, Projection, Range};
+use headroom::interact::{self, AccountAction, Entry, LimitAction, ProviderAction, Toggle};
+use headroom::kit::{self, ButtonKind, ButtonSize, Look, UiIcon};
 use headroom::limits::{self, Level};
 use headroom::metrics::{self, StatusCounts};
-use headroom_core::{AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
+use headroom_core::display::DisplayPrefs;
+use headroom_core::{AccountSource, AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
 use rune::{Align, El, ScrollSpec, Tx, col, row};
 
 use crate::view::{self, AccountView, Header, Model, Notice, SpendView, press};
 
 mod drawer;
+#[cfg(feature = "test-endpoints")]
+pub mod fixture;
 mod header;
 mod lanes;
 mod rail;
+mod shown;
 mod table;
 pub(crate) use self::drawer::*;
 pub(crate) use self::header::*;
 use self::lanes::*;
 use self::rail::*;
+pub(crate) use self::shown::*;
 use self::table::*;
 
 /// Default and minimum size (docs/design.md).
@@ -41,7 +48,7 @@ const COL_HIST: f32 = 64.0;
 const DRAWER_W: f32 = 460.0;
 /// Range segment width and the Refresh slot (the e2e clicks segments from the right edge).
 const SEG_W: f32 = 72.0;
-const REFRESH_W: f32 = 90.0;
+const REFRESH_W: f32 = 100.0;
 const CHART_W: f32 = DRAWER_W - 2.0 * SECTION;
 const CHART_H: f32 = 140.0;
 const LANE_NAME_W: f32 = 150.0;
@@ -63,6 +70,12 @@ pub struct Input<'a> {
     pub selected: Option<(&'a str, usize)>,
     /// The sparklines' range.
     pub range: Range,
+    /// Reset and amount formats, Privacy Mode, Unify (already applied to `shown` and `model`).
+    pub prefs: DisplayPrefs,
+    /// Pinned Account ids (the menus' Pin / Unpin).
+    pub pinned: &'a [String],
+    /// Providers with an in-app sign-in (the Account menu's Sign in again).
+    pub sign_in: &'a [ProviderId],
 }
 
 pub struct Actions {
@@ -77,6 +90,12 @@ pub struct Actions {
     pub credit: crate::view::CreditActions,
     /// Escape: cancels an open Reset Credit panel among these Accounts; false when none is open.
     pub escape: fn(&[String]) -> bool,
+    /// A click on a reset time or an amount flips every row's format (the popup's, persisted).
+    pub flip: fn(Toggle),
+    /// An Account's right-click menu item.
+    pub account: fn(&str, AccountAction),
+    /// A merged Account's right-click menu item (the popup's Provider menu).
+    pub provider: fn(ProviderId, ProviderAction),
 }
 
 /// The key of the limit row for (Account id, Usage Window index): the drawer hands focus back to

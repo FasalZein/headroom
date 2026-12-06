@@ -134,12 +134,28 @@ pub(super) fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &In
         (now.0 + 4.0).min(CHART_W - 24.0),
         0.0,
     ));
-    col().w(CHART_W).gap(4.0).child(c).child(
-        row()
-            .w(CHART_W)
-            .child(label(day_at(start), ty::MICRO, ink.muted).grow(1.0))
-            .child(label(format!("Refills {}", day_at(reset.0)), ty::MICRO, ink.muted)),
-    )
+    col()
+        .w(CHART_W)
+        .gap(4.0)
+        .child(c)
+        .child(
+            row()
+                .w(CHART_W)
+                .child(label(day_at(start), ty::MICRO, ink.muted).grow(1.0))
+                .child(label(format!("Refills {}", day_at(reset.0)), ty::MICRO, ink.muted)),
+        )
+        .child(
+            row()
+                .key("dash-burn-legend")
+                .pt(4.0)
+                .gap(6.0)
+                .items_center()
+                .child(row().size(8.0, 8.0).radius(4.0).fill(color))
+                .child(label("Used", ty::SMALL, ink.muted).pr(8.0))
+                .child(row().w(1.0).h(10.0).fill(ink.muted))
+                .child(label("Even pace", ty::SMALL, ink.muted).pr(8.0))
+                .child(label("Dashed: projection", ty::SMALL, ink.muted)),
+        )
 }
 
 /// The row detail drawer (#25) for the selected limit row, over the rail.
@@ -158,6 +174,7 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     }
     let f = actions.select;
     let back = row_key(account, i);
+    let text = row_text(input, account, i);
     let mut c = col()
         .key("dash-drawer")
         .w(DRAWER_W)
@@ -171,6 +188,8 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
             row()
                 .w_full()
                 .items_center()
+                .gap(6.0)
+                .child(kit::provider_badge(provider, 13.0, ink.muted))
                 .child(
                     label(head, ty::SMALL, ink.muted)
                         .grow(1.0)
@@ -179,7 +198,7 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
                         .truncate(),
                 )
                 .child(
-                    hairline::icon_button("dash-drawer-close", headroom::kit::UiIcon::Close, "Close", ink).on_press_tx(
+                    kit::icon_button("dash-drawer-close", UiIcon::Close, "Close", Look::Rest, ink).on_press_tx(
                         move |_: &mut S, tx: &mut Tx| {
                             f(None);
                             tx.focus(back.clone(), true);
@@ -187,14 +206,34 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
                     ),
                 ),
         )
-        .child(label(l.label.clone(), ty::PROVIDER, ink.ink))
         .child(
-            label(
-                l.percent.map_or("–".into(), |p| format!("{}%", p.round())),
-                rune::TextStyle::new(32.0, 500.0).lh(36.0).family(ty::FIGURES_FACE),
-                ink.figure(level),
-            )
-            .key("dash-drawer-pct"),
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_end()
+                .child(flips::<S>(
+                    label(
+                        match (l.percent, &text) {
+                            (Some(_), Some(t)) => t.amount.clone(),
+                            (Some(p), None) => format!("{}%", p.round()),
+                            (None, _) => "–".into(),
+                        },
+                        rune::TextStyle::new(32.0, 500.0).lh(36.0).family(ty::FIGURES_FACE),
+                        ink.figure(level),
+                    )
+                    .key("dash-drawer-pct"),
+                    text.as_ref().and_then(|t| t.amount_tooltip.clone()),
+                    Toggle::Amount,
+                    actions.flip,
+                ))
+                .child(
+                    label(l.label.clone(), ty::PROVIDER, ink.ink)
+                        .key("dash-drawer-label")
+                        .pb(5.0)
+                        .shrink()
+                        .single_line()
+                        .truncate(),
+                ),
         );
     let w = window_of(input, account, i);
     if let Some(w) = w {
@@ -219,7 +258,19 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     };
     let mut facts = col().w_full().child(hairline::hairline("dash-drawer-hair", ink));
     facts = facts.child(fact("Pace", l.pace.clone().unwrap_or_else(|| "–".into())));
-    facts = facts.child(fact("Refills", l.reset.clone().unwrap_or_else(|| "–".into())));
+    facts = facts.child(flips::<S>(
+        fact(
+            "Refills",
+            text.as_ref()
+                .and_then(|t| t.reset.clone())
+                .or_else(|| l.reset.clone())
+                .unwrap_or_else(|| "–".into()),
+        )
+        .key("dash-drawer-refills"),
+        text.as_ref().and_then(|t| t.reset_tooltip.clone()),
+        Toggle::Reset,
+        actions.flip,
+    ));
     facts = facts.child(fact(
         "Window",
         w.and_then(|w| w.duration_secs)

@@ -283,8 +283,18 @@ ubuntu-latest for every push and pull request.
   days of `Store::history()` into `Popup.history`; the open drawer is `Popup.dash_selected` (Account id, Usage Window
   index into the report's `windows`). The burn chart is dots and 1 pt rects placed with `.absolute` (no Rune `Shape`).
   The e2e's `row_click` computes row positions from the layout heights: change it with the Dashboard's layout.
+  Controls are kit pieces (segmented range, Refresh icon button, Sign in, drawer close; no text glyphs). OpenUsage
+  interactions: `dashboard::displayed` applies Privacy Mode (`interact::shown_name`) and Unify (`unify::cards`; merged
+  id `<provider>:unified`, failed Accounts stay separate) to the shown Snapshot before the model, so header, lanes,
+  table, rail and drawer agree (Hegel property in dashboard/shown.rs). Amounts and resets come from
+  `display::row_text`; a click calls `windows::flip_display` (`interact::toggle_saved`, `windows::PREFS`), the other
+  format is the 400 ms tooltip. Right-click: Account header `interact::account_menu`, limit row `limit_menu` (Pin only:
+  a limit's Pin pins its Account; per-limit Hide has no stored form), merged Account `provider_menu`; handlers
+  `windows::account_action` / `provider_action`. Offscreen: `scripts/snap-dashboard.sh <out> [table detail flipped
+  privacy unify]` (test-endpoints, `HEADROOM_SNAP_DASHBOARD`, the mockup's Accounts from `dashboard/fixture.rs`).
 - `scripts/e2e-dashboard-macos.sh <out-dir> [state ...]` (MODES="light dark"): Dashboard states against the fake Codex
-  server. System Events cannot press Rune buttons by name: it clicks by window position (`scripts/click.swift`). On
+  server; `interact` (light) clicks the amount and reset and drives the Account and limit menus (scripts/right-click.swift,
+  keyboard picks in the native menu), checked through app log lines (`display …`, `account menu …`). System Events cannot press Rune buttons by name: it clicks by window position (`scripts/click.swift`). On
   2026-12-06 the opaque test popup with `HEADROOM_APPEARANCE=dark` on a dark system stayed at NSWindow alpha 0 (CGWindow
   list: on-screen nil, alpha 0) and could not be clicked or captured; light and the real vibrancy popup showed. Tray
   item clicks also opened nothing at times while other runs shared the menu bar, and a posted Control-click did not open

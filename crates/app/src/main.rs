@@ -411,6 +411,11 @@ fn main() {
         windows::snap_popup(&state);
         return;
     }
+    #[cfg(feature = "test-endpoints")]
+    if let Ok(state) = std::env::var("HEADROOM_SNAP_DASHBOARD") {
+        windows::snap_dashboard(&state);
+        return;
+    }
     reset_spend::set_hooks(spend_hooks());
     match lock(&ctx().store).as_ref().map(Store::pending_spends) {
         Some(Ok(p)) => reset_spend::restore(p.into_iter().map(|(a, p)| (a.as_str().to_owned(), p)).collect()),

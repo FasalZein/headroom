@@ -78,33 +78,15 @@ pub(super) fn header_el<S: 'static>(input: &Input, rail: Option<&Rail>, ink: &In
     let refresh = if input.model.refreshing {
         "Updating…"
     } else {
-        "↻ Refresh"
+        "Refresh"
     };
-    let mut seg = row()
-        .key("dash-range")
-        .h(28.0)
-        .px(2.0)
-        .py(2.0)
-        .radius(space::RADIUS_CONTROL)
-        .fill(ink.btn);
-    for r in Range::ALL {
-        let on = r == input.range;
-        let set = actions.set_range;
-        let mut s = row()
-            .key(format!("dash-range-{}", r.name()))
-            .w(SEG_W)
-            .h(24.0)
-            .radius(5.0)
-            .center()
-            .role("button")
-            .label(r.name())
-            .child(label(r.name(), ty::SMALL, if on { ink.ink } else { ink.muted }).single_line())
-            .on_press_tx(move |_: &mut S, _: &mut Tx| set(r));
-        if on {
-            s = s.fill(ink.raised);
-        }
-        seg = seg.child(s);
-    }
+    let names = Range::ALL.map(Range::name);
+    let current = Range::ALL.iter().position(|r| *r == input.range).unwrap_or(1);
+    let set = actions.set_range;
+    let seg = kit::segmented("dash-range", &names, current, Look::Rest, ink, |i, s| {
+        let r = Range::ALL[i];
+        s.w(SEG_W).on_press_tx(move |_: &mut S, _: &mut Tx| set(r))
+    });
     row()
         .key("dash-header")
         .w_full()
@@ -115,7 +97,15 @@ pub(super) fn header_el<S: 'static>(input: &Input, rail: Option<&Rail>, ink: &In
         .child(text_col)
         .child(seg)
         .child(row().w(REFRESH_W).justify_end().child(press::<S>(
-            hairline::button_sm("dash-refresh", refresh, ink),
+            kit::icon_text_button(
+                "dash-refresh",
+                UiIcon::Refresh,
+                refresh,
+                ButtonKind::Default,
+                ButtonSize::Regular,
+                Look::Rest,
+                ink,
+            ),
             actions.refresh,
         )))
 }

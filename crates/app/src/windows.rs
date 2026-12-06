@@ -57,10 +57,17 @@ pub(super) const CREDIT: view::CreditActions = view::CreditActions {
 pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, _) = appearance(cx.system_dark());
     hairline::focus_ring(cx, &hairline::Ink::of(dark));
-    let shown = s
-        .snapshot
-        .as_ref()
-        .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
+    let prefs = *lock(&PREFS);
+    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
+    // Privacy Mode and Unify Accounts apply before the model, so every part of the window agrees.
+    let shown = s.snapshot.as_ref().map(|snap| {
+        dashboard::displayed(
+            &in_user_order(view::without_hidden(snap, &s.hidden)),
+            &prefs,
+            &pinned,
+            now(),
+        )
+    });
     let mut model = model_of(s, shown.as_ref());
     // The drawer shows the same Reset Credit panel as the popup (one stored spend per Account).
     reset_spend::decorate(&mut model);
@@ -73,6 +80,9 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         history: &s.history,
         selected: s.dash_selected.as_ref().map(|(a, i)| (a.as_str(), *i)),
         range: s.dash_range,
+        prefs,
+        pinned: &pinned,
+        sign_in: &SIGN_IN,
     };
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),
@@ -82,8 +92,48 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         add_account: open_add_account,
         credit: CREDIT,
         escape: reset_spend::escape,
+        flip: flip_display,
+        account: account_action,
+        provider: provider_action,
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
+}
+
+/// Test builds: renders the Dashboard offscreen (Rune `--snap`, no window, no tray) with the
+/// mockup's Accounts (`dashboard::fixture`); `detail` opens the drawer on ChatGPT Weekly,
+/// `flipped` shows exact reset times and amounts used, `privacy` turns Privacy Mode on, `unify`
+/// unifies the Claude Accounts. scripts/snap-dashboard.sh runs it light and dark.
+#[cfg(feature = "test-endpoints")]
+pub(super) fn snap_dashboard(state: &str) {
+    use headroom_core::display::{AmountDisplay, DisplayPrefs, ResetDisplay};
+    let detail = state == "detail";
+    let mut prefs = DisplayPrefs::default();
+    match state {
+        "flipped" => {
+            prefs.reset = ResetDisplay::ExactTime;
+            prefs.amount = AmountDisplay::Used;
+        }
+        "privacy" => prefs.privacy_mode = true,
+        "unify" => {
+            prefs.unify.set(ProviderId::Claude, true);
+        }
+        _ => {}
+    }
+    *lock(&PREFS) = prefs;
+    rune::App::new(rune::AppSpec {
+        fonts: &hairline::FONTS,
+        ..rune::AppSpec::new("Headroom", dashboard::SIZE, init, dashboard_view)
+    })
+    .init(move || {
+        let (snapshot, history) = dashboard::fixture::mockup(now());
+        let mut s = init();
+        s.broken_since = vec![("zai:work".to_owned(), UnixTime(now().0 - 3 * 3_600))];
+        s.snapshot = Some(snapshot);
+        s.history = history;
+        s.dash_selected = detail.then(|| ("codex:personal".to_owned(), 1));
+        s
+    })
+    .run();
 }
 
 /// The open Dashboard window, cleared when it closes.
@@ -219,7 +269,7 @@ pub(crate) fn flip_display(t: headroom::interact::Toggle) {
 /// Replace key and Remove (with its confirm) open Settings > Accounts, where those editors live.
 pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction) {
     use headroom::interact::AccountAction as A;
-    eprintln!("headroom: account menu {action:?}");
+    eprintln!("headroom: account menu {id}: {action:?}");
     match action {
         A::Refresh => start_round(Trigger::RefreshNow),
         A::Pin(on) => pin_account(id, on),

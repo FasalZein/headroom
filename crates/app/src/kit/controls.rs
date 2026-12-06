@@ -106,6 +106,45 @@ pub fn button(key: &str, label: &str, kind: ButtonKind, size: ButtonSize, look: 
     state(e, look, rest, hover, press, ink)
 }
 
+/// A text button with a leading 13 pt icon (Refresh in the Dashboard header).
+pub fn icon_text_button(
+    key: &str,
+    i: UiIcon,
+    label: &str,
+    kind: ButtonKind,
+    size: ButtonSize,
+    look: Look,
+    ink: &Ink,
+) -> El {
+    let (h, px) = match size {
+        ButtonSize::Regular => (28.0, 12.0),
+        ButtonSize::Small => (24.0, 10.0),
+    };
+    let (rest, hover, press, fg) = match kind {
+        ButtonKind::Primary => (
+            ink.pri,
+            ink.pri.mix(ink.ink, 0.12),
+            ink.pri.mix(ink.ink, 0.24),
+            ink.pri_ink,
+        ),
+        ButtonKind::Default => (ink.btn, ink.btn_h, ink.btn_h.mix(ink.ink, 0.08), ink.ink),
+        ButtonKind::Ghost => (Color::TRANSPARENT, ink.btn, ink.btn_h, ink.ink),
+    };
+    let e = row()
+        .key(key.to_owned())
+        .h(h)
+        .px(px)
+        .gap(6.0)
+        .radius(space::RADIUS_CONTROL)
+        .items_center()
+        .justify_center()
+        .role("button")
+        .label(label.to_owned())
+        .child(glyph(i, 13.0, fg))
+        .child(text(label.to_owned()).font(ty::BUTTON).color(fg).single_line());
+    state(e, look, rest, hover, press, ink)
+}
+
 /// A 26 pt square icon button: `muted` icon, `ink` and `btn` fill on hover; always labelled.
 pub fn icon_button(key: &str, i: UiIcon, a11y: &str, look: Look, ink: &Ink) -> El {
     let fg = match look {

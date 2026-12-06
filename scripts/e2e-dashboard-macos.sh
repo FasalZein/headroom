@@ -14,6 +14,11 @@
 #               expired", rows at 45%, header "… needs a new login".
 #   first-fetch the fake server delays 8 s: skeleton rows.
 #   no-accounts no Codex login: "No accounts yet".
+#   interact    (light) OpenUsage interactions: a click on the 5-hour row's amount flips every
+#               amount (left -> used; column head "Used"), a click on its reset flips every reset
+#               (countdown -> exact time); a right-click on the Account header opens the Account
+#               menu and picks "Pin to menu bar" (stored pin); a right-click on the 5-hour row
+#               opens the limit menu and picks "Unpin from menu bar". Checked in the app log.
 #
 #   scripts/e2e-dashboard-macos.sh <out-dir> [state ...]
 #
@@ -26,7 +31,7 @@ source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-dashboard-macos.sh <out-dir> [state ...]}
 shift
 states=("$@")
-[ ${#states[@]} -gt 0 ] || states=(populated history first-fetch no-accounts popup-button)
+[ ${#states[@]} -gt 0 ] || states=(populated history first-fetch no-accounts popup-button interact)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/.."
@@ -34,6 +39,7 @@ cargo build -q -p headroom --features test-endpoints
 swiftc -O -o "$TMPDIR/hr-window-id" scripts/window-id.swift 2>/dev/null
 swiftc -O -o "$TMPDIR/hr-ctrl-click" scripts/ctrl-click.swift 2>/dev/null
 swiftc -O -o "$TMPDIR/hr-click" scripts/click.swift 2>/dev/null
+swiftc -O -o "$TMPDIR/hr-right-click" scripts/right-click.swift 2>/dev/null
 tmp=$(mktemp -d)
 port=$((20000 + RANDOM % 20000))
 pids=()
@@ -107,22 +113,48 @@ open_dash() { # <mode> [popup wait]
   popup_dashboard
 }
 # Clicks limit row <n> (0-based) of the first Account in the table (layout: titlebar 28, header
-# 70, lanes 16 + 26 + 18 + 24 per Account + 16, table top 24 + 24 + 28, account row 34, rows 31).
+# 70, lanes 16 + 26 + 18 + 25 per Account (24 + hairline) + 16, table top 24 + 24 + 28, account row 34, rows 31).
 row_click() {
   local b x y w h
   b=$(osascript -e "$(P) to get {position, size} of window 1")
   IFS=', ' read -r x y w h <<< "$b"
-  "$TMPDIR/hr-click" "$((x + 200))" "$((y + 28 + 71 + 101 + 1 + 24 + 24 + 29 + 35 + 31 * $1 + 16))"
+  "$TMPDIR/hr-click" "$((x + 200))" "$((y + 28 + 71 + 102 + 1 + 24 + 24 + 29 + 35 + 31 * $1 + 16))"
   sleep 1.5
 }
-# Clicks range segment <n> (0: 24 hours, 1: 7 days, 2: 30 days): 3 × 72 pt left of the 90 pt
-# Refresh slot, 16 pt gap, 24 pt inset.
+# Clicks range segment <n> (0: 24 hours, 1: 7 days, 2: 30 days): kit::segmented, 3 × 72 pt
+# segments 2 pt apart in a 2 pt track, left of the 100 pt Refresh slot, 16 pt gap, 24 pt inset.
 range_click() {
   local b x y w h
   b=$(osascript -e "$(P) to get {position, size} of window 1")
   IFS=', ' read -r x y w h <<< "$b"
-  "$TMPDIR/hr-click" "$((x + w - 24 - 90 - 16 - 2 - (2 - $1) * 72 - 36))" "$((y + 28 + 35))"
+  "$TMPDIR/hr-click" "$((x + w - 24 - 100 - 16 - 2 - (2 - $1) * 74 - 36))" "$((y + 28 + 35))"
   sleep 1
+}
+# Table geometry for the interact state (dashboard.rs): the table ends 24 pt inside the 320 pt rail
+# and its 1 pt rule; from the right: Refills 90 · Last 7 days 64 · Pace 110 · amount 40, 10 apart.
+# Rows as in row_click; the Account header (34 pt) sits right above the first row.
+table_point() { # <what: amount|reset|head|row> -> "x y" in global points
+  local b x y w h right top
+  b=$(osascript -e "$(P) to get {position, size} of window 1")
+  IFS=', ' read -r x y w h <<< "$b"
+  right=$((x + w - 320 - 1 - 24))
+  top=$((y + 28 + 71 + 102 + 1 + 24 + 24 + 29))
+  case $1 in
+  amount) echo "$((right - 314)) $((top + 35 + 16))" ;;
+  reset) echo "$((right - 45)) $((top + 35 + 16))" ;;
+  head) echo "$((x + 420)) $((top + 17))" ;;
+  row) echo "$((x + 200)) $((top + 35 + 16))" ;;
+  esac
+}
+# Picks item <n> (1-based, separators skipped by AppKit) of the open native menu with the keyboard.
+menu_pick() {
+  sleep 1
+  for _ in $(seq "$1"); do osascript -e 'tell application "System Events" to key code 125'; sleep 0.2; done
+  osascript -e 'tell application "System Events" to key code 36'
+  sleep 1.5
+}
+expect_log() { # <pattern> <what>
+  if grep -q "$1" "$tmp/app.log"; then echo "e2e: ok $2"; else echo "e2e: FAIL $2 (no '$1' in the log)"; exit 1; fi
 }
 windows() { osascript -e "$(P) to count windows"; }
 shoot() { # <png>
@@ -190,6 +222,31 @@ state() { # <name> <mode>
     control '{"status":200,"used":42,"weekly":88,"delay":8}'; start "$2" "$tmp/codex"; open_dash "$2" 0.5
     shoot "$out/dashboard-first-fetch-$2.png" ;;
   no-accounts) start "$2" "$tmp/nocodex"; open_dash "$2"; shoot "$out/dashboard-no-accounts-$2.png" ;;
+  interact)
+    [ "$2" = light ] || return 0
+    control '{"status":200,"used":42,"weekly":88}'
+    export ROOT="$tmp/interact"; start "$2" "$tmp/codex"; unset ROOT; sleep 2
+    shoot "$out/dashboard-interact-start-$2.png"
+    # shellcheck disable=SC2046
+    "$TMPDIR/hr-click" $(table_point amount); sleep 1.5
+    expect_log 'display Amount -> .*amount used' "amount click flips to used"
+    shoot "$out/dashboard-interact-amount-$2.png"
+    # shellcheck disable=SC2046
+    "$TMPDIR/hr-click" $(table_point reset); sleep 1.5
+    expect_log 'display Reset -> reset exact' "reset click flips to exact time"
+    shoot "$out/dashboard-interact-reset-$2.png"
+    # shellcheck disable=SC2046
+    "$TMPDIR/hr-right-click" $(table_point head)
+    menu_pick 3
+    expect_log 'account menu codex:acct-e2e: Pin(true)' "Account menu: Pin to menu bar"
+    db="$tmp/interact/data/io.github.fasalzein.headroom/state.sqlite3"
+    echo "e2e: stored pin: $(sqlite3 "$db" "SELECT id, pin FROM accounts WHERE pin IS NOT NULL" 2>&1)"
+    shoot "$out/dashboard-interact-pinned-$2.png"
+    # shellcheck disable=SC2046
+    "$TMPDIR/hr-right-click" $(table_point row)
+    menu_pick 1
+    expect_log 'account menu codex:acct-e2e: Pin(false)' "limit menu: Unpin from menu bar"
+    shoot "$out/dashboard-interact-unpinned-$2.png" ;;
   esac
   stop
 }
