@@ -186,6 +186,7 @@ fn priority_view(p: &super::Priority, _: &mut rune::Cx<super::Priority>) -> rune
 // the popup to All usage, where each notice has its Sign in / Try again action.
 #[test]
 fn fix_button_opens_all_usage_even_when_nothing_could_be_read() {
+    let _one = FIX_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let p = super::Priority {
         sections: Vec::new(),
         all_clear: false,
@@ -206,12 +207,15 @@ fn fix_button_opens_all_usage_even_when_nothing_could_be_read() {
 }
 
 static FIX_PICKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The Fix tests share FIX_PICKS: one at a time.
+static FIX_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Requirement (review C popup.rs:494; upstream dashboard.md "Fix opens the account's page"): with a
 // healthy pinned limit and two broken Accounts (indistinguishable names under Privacy Mode), each
 // notice's Fix opens All usage at its own Account, and the page claims no "No account could be read".
 #[test]
 fn each_notice_fix_targets_its_own_account() {
+    let _one = FIX_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let p = super::Priority {
         sections: Vec::new(),
         all_clear: false,
@@ -546,4 +550,42 @@ fn signed_in_accounts_offer_the_relogin_of_their_providers_kind() {
         };
         assert_eq!(view.menu.relogin, want, "{p:?}");
     }
+}
+
+// Requirement (review C view/model.rs:68, upgrade residue): a store written by the old popup holds
+// a hide and a pin on the merged card's own id (codex:unified), which no Settings row can undo.
+// They are ignored: the merged card shows its limit and is not pinned, as with an empty store.
+// A real Account whose id merely ends in ":unified" keeps its own choices.
+#[test]
+fn old_merged_card_choices_are_ignored() {
+    let listed = Snapshot {
+        taken_at: UnixTime(NOW),
+        accounts: ["codex:a", "codex:b"]
+            .iter()
+            .map(|id| account(id, ProviderId::Codex, vec![window("week", 50.0, 7200, 7 * 86_400)]))
+            .collect(),
+    };
+    let mut display = DisplayPrefs::default();
+    display.unify.codex = true;
+    let shown = crate::dashboard::displayed(&listed, &display, &[], UnixTime(NOW));
+    let old = vec![
+        pref("codex:unified", "week", false, true),
+        pref("openrouter:x:unified", "w", true, false),
+    ];
+    let old_pins = vec!["codex:unified".to_owned()];
+    let (pins, limit) = unified_prefs(&listed, &shown, &old_pins, &old);
+    let (fresh_pins, fresh_limit) = unified_prefs(&listed, &shown, &[], &old[1..]);
+    assert_eq!(pins, fresh_pins);
+    assert_eq!(limit, fresh_limit);
+    let mut inp = input(&shown, &pins, &limit, false);
+    inp.prefs = display;
+    let m = model(&inp);
+    let card = m
+        .sections
+        .iter()
+        .flat_map(|s| &s.accounts)
+        .find(|a| a.id == "codex:unified")
+        .expect("card");
+    assert_eq!(card.limits.len(), 1, "the old hide is ignored");
+    assert!(limit.iter().any(|p| p.account.as_str() == "openrouter:x:unified"));
 }

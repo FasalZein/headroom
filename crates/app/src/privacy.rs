@@ -47,23 +47,42 @@ pub fn redact(name: &str, active: bool, hide_emails: bool) -> String {
 /// Free text that may name an Account (a notice, an error, a notification body, a file path):
 /// while `active`, every occurrence of each of `names` becomes `MASK` and no e-mail survives;
 /// the rest of the text (the useful, non-identifying status) stays. Off, the text is unchanged.
-/// Names shorter than 3 characters are left alone: masking them would eat ordinary letters.
+/// Names shorter than 3 characters are masked only where they stand as a word of their own:
+/// anywhere else masking them would eat ordinary letters ("Li" in "Limit").
 pub fn redact_text(text: &str, names: &[&str], active: bool) -> String {
     if !active {
         return text.to_owned();
     }
     let mut out = text.to_owned();
-    let mut names: Vec<&str> = names
-        .iter()
-        .copied()
-        .filter(|n| n.trim().chars().count() >= 3)
-        .collect();
+    let mut names: Vec<&str> = names.iter().copied().filter(|n| !n.trim().is_empty()).collect();
     // Longer names first, so a name holding a shorter one is masked whole.
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     for n in names {
-        out = out.replace(n, MASK);
+        out = if n.trim().chars().count() >= 3 {
+            out.replace(n, MASK)
+        } else {
+            replace_word(&out, n)
+        };
     }
     strip_emails(&out)
+}
+
+/// `text` with each occurrence of `word` that no letter or digit touches on either side masked.
+fn replace_word(text: &str, word: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(word) {
+        let (before, after) = (&rest[..i], &rest[i + word.len()..]);
+        let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+        let whole = edge(before.chars().next_back()) && edge(after.chars().next());
+        // A match is whole only against the text already passed, too.
+        let whole = whole && !(before.is_empty() && out.chars().next_back().is_some_and(char::is_alphanumeric));
+        out.push_str(before);
+        out.push_str(if whole { MASK } else { word });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The popup's top line (sign-in progress and outcome, share outcome) under Privacy Mode: as
@@ -136,6 +155,20 @@ mod tests {
         let out = top_line(&line, &[], true);
         assert_eq!(out, format!("{provider}: added {MASK}"));
         assert_eq!(top_line(&line, &[], false), line);
+    }
+
+    // Requirement (review C privacy.rs:58 and the Settings status lines): a one- or two-character
+    // name is masked where it stands as a word of its own, and ordinary words holding its letters
+    // ("Li" in "Limit") are left whole.
+    #[hegel::test(test_cases = 300)]
+    fn short_names_are_masked_as_whole_words(tc: TestCase) {
+        let name = tc.draw(gs::text().alphabet("LiQZ").min_size(1).max_size(2));
+        let sep = tc.draw(gs::sampled_from(vec![" ", ": ", "; ", " (", "…"]));
+        let text = format!("Removing{sep}{name}{sep}Limit");
+        let out = redact_text(&text, &[&name], true);
+        assert_eq!(out, format!("Removing{sep}{MASK}{sep}Limit"), "{text:?}");
+        let inside = format!("x{name}x");
+        assert_eq!(redact_text(&inside, &[&name], true), inside);
     }
 
     // Requirement (Privacy Mode hides names and e-mails in everything Headroom shows, docs/spec.md;

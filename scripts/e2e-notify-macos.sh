@@ -125,7 +125,10 @@ echo "e2e-notify: ok a notification click opens All usage at its Account"
 stop_app
 
 # Release builds log no ledger key (it holds the Account id); the test build adds this line.
-grep 'headroom: test notification [a-z-]*|' "$out/app.log" | sed 's/^.*headroom: test notification //' > "$out/notifications.txt"
+# Only banners the OS took count (posted=true, review C e2e-notify-macos.sh:129); a refused post
+# (posted=false) fails the run.
+grep 'headroom: test notification [a-z-]*|.* posted=true' "$out/app.log" | sed 's/^.*headroom: test notification //; s/ posted=true.*$//' > "$out/notifications.txt"
+grep 'headroom: test notification .* posted=false' "$out/app.log" && { echo "e2e-notify: FAIL the OS refused a banner"; fail_posted=1; } || fail_posted=0
 echo "-- notifications"; cat "$out/notifications.txt"
 grep 'notification permission' "$out/app.log" | head -1 || true
 want=('threshold|codex:acct-e2e|codex:primary|80|' 'threshold|codex:acct-e2e|codex:primary|95|'
@@ -138,4 +141,5 @@ for w in "${want[@]}"; do
 done
 total=$(wc -l < "$out/notifications.txt" | tr -d ' ')
 echo "total $total, want ${#want[@]}"; [[ $total -eq ${#want[@]} ]] || fail=1
+[[ $fail_posted -eq 0 ]] || fail=1
 [[ $fail -eq 0 ]] && echo "e2e-notify: PASS" || { echo "e2e-notify: FAIL"; exit 1; }

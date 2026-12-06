@@ -64,9 +64,15 @@ pub fn unified_prefs(
     pinned: &[String],
     prefs: &[headroom_core::LimitPref],
 ) -> (Vec<String>, Vec<headroom_core::LimitPref>) {
-    let mut pins = pinned.to_vec();
-    let mut limit = prefs.to_vec();
+    // Choices stored on a merged card's own id (the old popup wrote them) stand for no Account:
+    // they are dropped, so only the members' choices count (review C view/model.rs:68).
     let merged = crate::dashboard::merged_ids(listed, shown);
+    let mut pins: Vec<String> = pinned.iter().filter(|p| !merged.contains(p)).cloned().collect();
+    let mut limit: Vec<headroom_core::LimitPref> = prefs
+        .iter()
+        .filter(|p| !merged.iter().any(|m| m == p.account.as_str()))
+        .cloned()
+        .collect();
     for card in shown.accounts.iter().filter(|a| merged.contains(&a.id)) {
         let members = unified_members(listed, shown, card.provider);
         if members.iter().any(|m| pinned.contains(m)) && !pins.contains(&card.id) {
