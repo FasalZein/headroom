@@ -30,6 +30,11 @@ pub enum SignInError {
     AccountKey(AccountKeyError),
     Keychain(SecretStoreError),
     State(StoreError),
+    /// A replacement key read as a different Account than the one it was meant for; nothing was
+    /// written.
+    OtherAccount {
+        provider: ProviderId,
+    },
 }
 
 impl fmt::Display for SignInError {
@@ -43,6 +48,11 @@ impl fmt::Display for SignInError {
             SignInError::AccountKey(e) => write!(f, "API key not stored: {e}"),
             SignInError::Keychain(e) => write!(f, "API key not stored in the keychain: {e}"),
             SignInError::State(e) => write!(f, "Account not added: {e}"),
+            SignInError::OtherAccount { provider } => write!(
+                f,
+                "{}: that key belongs to another account; nothing was changed",
+                provider.name()
+            ),
         }
     }
 }
@@ -80,6 +90,20 @@ pub fn sign_in_with_api_key_then(
     now: UnixTime,
     add: impl FnOnce(&AccountRecord) -> Result<(), crate::StoreError>,
 ) -> Result<SignedIn, SignInError> {
+    sign_in_with_api_key_for(provider, key, http, secrets, now, None, add)
+}
+
+/// `sign_in_with_api_key_then` for a key replacing Account `expected`'s (Replace key…): a key
+/// that reads as another Account is refused before the keychain or the store is touched.
+pub fn sign_in_with_api_key_for(
+    provider: &dyn ApiKeyProvider,
+    key: Secret,
+    http: &dyn HttpTransport,
+    secrets: &dyn SecretStore,
+    now: UnixTime,
+    expected: Option<&AccountId>,
+    add: impl FnOnce(&AccountRecord) -> Result<(), crate::StoreError>,
+) -> Result<SignedIn, SignInError> {
     let id = provider.id();
     let key = Secret::new(key.expose().trim());
     if key.expose().is_empty() {
@@ -95,6 +119,9 @@ pub fn sign_in_with_api_key_then(
         .as_deref()
         .unwrap_or(&read.identity.label);
     let account_id = AccountId::new(format!("{}:{ident}", id.key()));
+    if expected.is_some_and(|e| *e != account_id) {
+        return Err(SignInError::OtherAccount { provider: id });
+    }
     let entry = AccountKey::for_account(&account_id).map_err(SignInError::AccountKey)?;
     let record = TokenRecord {
         access_token: key,

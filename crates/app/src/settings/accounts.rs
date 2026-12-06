@@ -118,12 +118,12 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         .child(headroom::kit::provider_badge(r.record.provider, 16.0, ink.ink))
         .child(text_col);
     if r.login_broken {
-        let p = r.record.provider;
+        let (p, id) = (r.record.provider, r.record.id.clone());
         line = line.child(
             hairline::button_sm(&format!("acct-{i}-signin"), "Sign in", ink).on_press(move |s: &mut State| {
                 if API_KEY.contains(&p) {
                     s.sheet = true;
-                    s.api_key = Some((p, TextEdit::new("")));
+                    s.api_key = Some((p, TextEdit::new(""), Some(id.clone())));
                 } else {
                     crate::sign_in(p)
                 }

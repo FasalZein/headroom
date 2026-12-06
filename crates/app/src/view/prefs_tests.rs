@@ -482,3 +482,44 @@ fn privacy_scrubs_provider_text_through_the_live_path(tc: TestCase) {
         assert!(text.contains(&email) && text.contains(&format!("Team {other}")));
     }
 }
+
+// Requirement (review C settings.rs:211; spec Account menu "Sign in again" / "Replace key…"): an
+// Account signed in inside Headroom offers Replace key… exactly when its Provider signs in with an
+// API key (OpenRouter, Ollama, Z.ai, listed here independently), and Sign in again for every
+// browser or device-code Provider (Devin, Amp, Muse and OpenCode included).
+#[test]
+fn signed_in_accounts_offer_the_relogin_of_their_providers_kind() {
+    use headroom::interact::Relogin;
+    let all = [
+        ProviderId::Codex,
+        ProviderId::Cursor,
+        ProviderId::Copilot,
+        ProviderId::Ollama,
+        ProviderId::OpenRouter,
+        ProviderId::Zai,
+        ProviderId::Claude,
+        ProviderId::Grok,
+        ProviderId::Amp,
+        ProviderId::Muse,
+        ProviderId::OpenCode,
+        ProviderId::Devin,
+    ];
+    for p in all {
+        let mut a = account(&format!("{}:x", p.key()), p, vec![window("w", 10.0, 3600, 86_400)]);
+        a.source = AccountSource::SignedIn;
+        let snap = Snapshot {
+            taken_at: UnixTime(NOW),
+            accounts: vec![a],
+        };
+        let mut inp = input(&snap, &[], &[], false);
+        inp.order = &all;
+        let m = model(&inp);
+        let view = m.sections.iter().flat_map(|s| &s.accounts).next().expect("listed");
+        let want = if matches!(p, ProviderId::OpenRouter | ProviderId::Ollama | ProviderId::Zai) {
+            Relogin::ReplaceKey
+        } else {
+            Relogin::SignIn
+        };
+        assert_eq!(view.menu.relogin, want, "{p:?}");
+    }
+}

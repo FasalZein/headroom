@@ -17,6 +17,7 @@ mod add_sheet;
 mod alerts;
 mod general;
 use self::accounts::*;
+pub(crate) use self::add_sheet::API_KEY;
 use self::add_sheet::*;
 use self::alerts::*;
 use self::general::*;
@@ -65,7 +66,9 @@ pub struct State {
     settings: Settings,
     sheet: bool,
     editing: Option<Editing>,
-    api_key: Option<(headroom_core::ProviderId, TextEdit)>,
+    /// The API-key field: its Provider, the key, and the Account a Replace key… / Sign in is for
+    /// (None: a new Account). A key for another Account is refused (review C settings.rs:211).
+    api_key: Option<(headroom_core::ProviderId, TextEdit, Option<AccountId>)>,
     hub_url: TextEdit,
     hub_key: TextEdit,
     hub_status: Option<String>,
@@ -228,7 +231,7 @@ fn apply_edit(s: &mut State, id: &str, edit: AccountEdit) {
         AccountEdit::Remove => s.editing = Some(Editing::Remove(id.to_owned())),
         AccountEdit::ReplaceKey => {
             s.sheet = true;
-            s.api_key = Some((r.record.provider, TextEdit::new("")));
+            s.api_key = Some((r.record.provider, TextEdit::new(""), Some(r.record.id.clone())));
         }
     }
 }
@@ -708,7 +711,15 @@ mod tests {
             AccountEdit::Remove => assert!(matches!(&s.editing, Some(Editing::Remove(e)) if *e == id)),
             AccountEdit::ReplaceKey => {
                 assert!(s.sheet);
-                assert_eq!(s.api_key.as_ref().map(|(p, _)| *p), Some(providers[k % 3]));
+                assert_eq!(s.api_key.as_ref().map(|(p, _, _)| *p), Some(providers[k % 3]));
+                // The key field remembers which Account it replaces the key of.
+                assert_eq!(
+                    s.api_key
+                        .as_ref()
+                        .and_then(|(_, _, t)| t.as_ref())
+                        .map(AccountId::as_str),
+                    Some(id.as_str())
+                );
             }
         }
     }

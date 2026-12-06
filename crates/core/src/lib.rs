@@ -34,7 +34,7 @@ pub use secret_store::{
     AccountKey, AccountKeyError, ChunkedStore, ChunkedStoreError, EntryStore, MAX_ENTRY_BYTES, MemoryEntries,
     SecretStore, SecretStoreError,
 };
-pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key, sign_in_with_api_key_then};
+pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key, sign_in_with_api_key_for, sign_in_with_api_key_then};
 pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
 pub use store::{
     Appearance, HistorySample, LimitPref, MAX_PINNED, PinRefused, PopupCorner, PopupShortcut, RefreshInterval,

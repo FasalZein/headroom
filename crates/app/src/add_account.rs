@@ -287,7 +287,7 @@ pub(super) fn save_signed_in(signed: &copilot::SignedIn) -> Result<AccountId, St
 
 /// Settings → Add account → an API-key Provider: reads usage once with the key, then keeps it in
 /// the keychain and the Account in the state store (core `sign_in_with_api_key`).
-pub(super) fn sign_in_api_key(p: ProviderId, key: headroom_core::Secret) {
+pub(super) fn sign_in_api_key(p: ProviderId, key: headroom_core::Secret, target: Option<AccountId>) {
     std::thread::spawn(move || {
         let (openrouter, ollama, zai) = (
             openrouter(),
@@ -301,12 +301,14 @@ pub(super) fn sign_in_api_key(p: ProviderId, key: headroom_core::Secret) {
             other => return eprintln!("headroom: {}: no API-key sign-in", other.name()),
         };
         // The read and the keychain write run without the store lock; only the add takes it.
-        let result = headroom_core::sign_in_with_api_key_then(
+        // Replace key…: a key that reads as another Account is refused before anything is written.
+        let result = headroom_core::sign_in_with_api_key_for(
             provider,
             key,
             &DirectTransport::new(),
             &system_store(),
             now(),
+            target.as_ref(),
             |account| match lock(&ctx().store).as_ref() {
                 Some(store) => store.add_account_if_new(account),
                 None => Err(headroom_core::StoreError::BadValue {

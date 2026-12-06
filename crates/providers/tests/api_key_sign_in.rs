@@ -175,3 +175,68 @@ fn signing_in_again_replaces_the_key_of_the_same_account() {
     drop(store);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Requirement (review C settings.rs:211, Replace key… acts on the Account it was opened for): a
+// replacement key that belongs to another Account of the same Provider is refused before anything
+// is written: the selected Account's key, the other Account's key and the Account list stay as
+// they were.
+#[test]
+fn a_replacement_key_for_another_account_changes_nothing() {
+    let http = RecordedTransport::new()
+        .respond(
+            "https://ollama.com/api/balance",
+            HttpResponse::json(200, fixture("ollama/balance-pro.json")),
+        )
+        .respond(
+            "https://ollama.com/api/me",
+            HttpResponse::json(200, fixture("ollama/me.json")),
+        );
+    let secrets = ChunkedStore::new(
+        MemoryEntries::default(),
+        "io.github.fasalzein.headroom",
+        MAX_ENTRY_BYTES,
+    )
+    .unwrap();
+    let (store, dir) = fresh_store();
+    let p = OllamaProvider::new();
+    // B: the Account the fixture key reads as.
+    let b = sign_in_with_api_key(&p, Secret::new("key-b"), &http, &secrets, &store, NOW).unwrap();
+    // A: another Ollama Account, the one Replace key… was opened for.
+    let a = headroom_core::AccountId::new("ollama:someone-else");
+    let a_key = AccountKey::for_account(&a).unwrap();
+    secrets.write(&a_key, &Secret::new("a-original")).unwrap();
+    let before = store.accounts().unwrap();
+    let result =
+        headroom_core::sign_in_with_api_key_for(&p, Secret::new("key-new"), &http, &secrets, NOW, Some(&a), |acc| {
+            store.add_account_if_new(acc)
+        });
+    assert!(matches!(result, Err(SignInError::OtherAccount { .. })), "{result:?}");
+    assert_eq!(
+        secrets.read(&a_key).unwrap().map(|s| s.expose().to_owned()).as_deref(),
+        Some("a-original")
+    );
+    let b_stored = secrets
+        .read(&AccountKey::for_account(&b.account.id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(TokenRecord::decode(&b_stored).unwrap().access_token.expose(), "key-b");
+    assert_eq!(store.accounts().unwrap(), before);
+    // The same key for B itself replaces B's key.
+    headroom_core::sign_in_with_api_key_for(
+        &p,
+        Secret::new("key-b2"),
+        &http,
+        &secrets,
+        NOW,
+        Some(&b.account.id),
+        |acc| store.add_account_if_new(acc),
+    )
+    .unwrap();
+    let b_stored = secrets
+        .read(&AccountKey::for_account(&b.account.id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(TokenRecord::decode(&b_stored).unwrap().access_token.expose(), "key-b2");
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}

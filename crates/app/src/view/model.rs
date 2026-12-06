@@ -432,8 +432,13 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
             pinned: false,
             relogin: match a.source {
                 _ if merged => headroom::interact::Relogin::None,
-                AccountSource::SignedIn if input.sign_in.contains(&a.provider) => headroom::interact::Relogin::SignIn,
-                AccountSource::SignedIn => headroom::interact::Relogin::ReplaceKey,
+                // An API-key Account replaces its key; every other Account signed in inside
+                // Headroom (browser or device code: Claude … Devin, Amp, Muse, OpenCode) signs in
+                // again (review C settings.rs:211).
+                AccountSource::SignedIn if crate::settings::API_KEY.contains(&a.provider) => {
+                    headroom::interact::Relogin::ReplaceKey
+                }
+                AccountSource::SignedIn => headroom::interact::Relogin::SignIn,
                 _ => headroom::interact::Relogin::None,
             },
             removable: a.source == AccountSource::SignedIn && !merged,

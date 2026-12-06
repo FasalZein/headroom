@@ -3,7 +3,7 @@
 use super::*;
 
 /// Providers with an API-key sign-in.
-pub(super) const API_KEY: [headroom_core::ProviderId; 3] = [
+pub(crate) const API_KEY: [headroom_core::ProviderId; 3] = [
     headroom_core::ProviderId::OpenRouter,
     headroom_core::ProviderId::Ollama,
     headroom_core::ProviderId::Zai,
@@ -101,7 +101,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 )
                 .on_press(move |s: &mut State| {
                     if API_KEY.contains(&p) {
-                        s.api_key = Some((p, TextEdit::new("")));
+                        s.api_key = Some((p, TextEdit::new(""), None));
                     } else {
                         s.message = Some(format!("{}: finish signing in in your browser…", p.name()));
                         crate::sign_in(p);
@@ -110,7 +110,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
         );
     }
     grid = grid.child(line);
-    if let Some((p, edit)) = &s.api_key {
+    if let Some((p, edit, _)) = &s.api_key {
         grid = grid.child(
             row()
                 .w_full()
@@ -119,14 +119,14 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
                 .child(hairline::label(format!("{} API key", p.name()), ty::SMALL, ink.muted))
                 .child(field(edit, "api-key-field", 200.0, ink).secure().on_edit(
                     |s: &mut State| match &mut s.api_key {
-                        Some((_, e)) => e,
+                        Some((_, e, _)) => e,
                         None => unreachable!("the key field shows only while a Provider is chosen"),
                     },
                 ))
                 .child(primary("api-key-add", "Add", ink).on_press(|s: &mut State| {
-                    if let Some((p, e)) = s.api_key.take() {
+                    if let Some((p, e, target)) = s.api_key.take() {
                         s.message = Some(format!("{}: checking the key…", p.name()));
-                        crate::sign_in_api_key(p, headroom_core::Secret::new(e.text.clone()));
+                        crate::sign_in_api_key(p, headroom_core::Secret::new(e.text.clone()), target);
                     }
                 })),
         );
