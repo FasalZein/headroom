@@ -24,6 +24,38 @@ pub(super) fn day_at(t: i64) -> String {
         .map_or_else(String::new, |d| d.format("%a %b %-d").to_string())
 }
 
+/// The burn chart's day ticks (docs/design.md: x labelled by weekday): the local midnights strictly
+/// inside (start, end), thinned to at most 7 evenly stepped ones, each with its weekday ("Mon").
+/// A window shorter than a day gets none (its start and refill labels say enough).
+pub(super) fn day_ticks<Tz: TimeZone>(start: i64, end: i64, tz: &Tz) -> Vec<(i64, String)>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Some(first) = tz.timestamp_opt(start, 0).single() else {
+        return Vec::new();
+    };
+    let mut days = Vec::new();
+    let mut day = first.date_naive();
+    while let Some(next) = day.succ_opt() {
+        day = next;
+        let Some(t) = day
+            .and_hms_opt(0, 0, 0)
+            .and_then(|m| tz.from_local_datetime(&m).earliest())
+        else {
+            continue;
+        };
+        if t.timestamp() >= end {
+            break;
+        }
+        days.push((t.timestamp(), t.format("%a").to_string()));
+        if days.len() > 400 {
+            break;
+        }
+    }
+    let step = days.len().div_ceil(7).max(1);
+    days.into_iter().step_by(step).collect()
+}
+
 /// "At this pace it runs out Sun 22:12, 2d 20h before it refills." / "… lasts until it refills."
 pub fn projection_sentence(p: Projection, resets_at: i64, h24: bool) -> String {
     match p {
@@ -173,6 +205,22 @@ pub(super) fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &In
         .gap(4.0)
         .child(row().w(CHART_W).child(row().w(Y_GUTTER)).child(now_label))
         .child(row().w(CHART_W).child(axis).child(c))
+        .child({
+            // Weekday ticks across the plot, under it.
+            let mut ticks = row().key("dash-burn-days").w(PW).h(14.0);
+            for (t, day) in day_ticks(start, reset.0, &Local) {
+                ticks = ticks.child(at(
+                    col()
+                        .items_center()
+                        .w(28.0)
+                        .child(row().w(1.0).h(4.0).fill(ink.muted))
+                        .child(label(day, ty::MICRO, ink.muted).single_line()),
+                    (x(t) - 14.0).clamp(0.0, PW - 28.0),
+                    -4.0,
+                ));
+            }
+            row().w(CHART_W).child(row().w(Y_GUTTER)).child(ticks)
+        })
         .child(
             row()
                 .w(CHART_W)
@@ -337,4 +385,38 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
         c = c.children(p);
     }
     Some(c)
+}
+
+#[cfg(test)]
+mod day_tick_tests {
+    use super::*;
+    use hegel::TestCase;
+    use hegel::generators as gs;
+
+    // Requirement (docs/design.md, burn chart: x labelled by weekday): ticks are UTC midnights
+    // strictly inside the window, increasing, evenly stepped, at most 7, each named by its weekday;
+    // every day of a window up to 7 days long gets one.
+    #[hegel::test(test_cases = 500)]
+    fn day_ticks_are_midnights_inside_the_window(tc: TestCase) {
+        let start = tc.draw(gs::integers::<i64>().min_value(0).max_value(4_000_000_000));
+        let len = tc.draw(gs::integers::<i64>().min_value(1).max_value(60 * 86_400));
+        let end = start + len;
+        let ticks = day_ticks(start, end, &chrono::Utc);
+        let days: Vec<i64> = (start / 86_400 + 1..)
+            .map(|d| d * 86_400)
+            .take_while(|t| *t < end)
+            .collect();
+        assert!(ticks.len() <= 7, "{}", ticks.len());
+        assert_eq!(ticks.is_empty(), days.is_empty());
+        if days.len() <= 7 {
+            assert_eq!(ticks.iter().map(|t| t.0).collect::<Vec<_>>(), days);
+        }
+        for (t, name) in &ticks {
+            assert!(days.contains(t), "{t} not a midnight inside ({start}, {end})");
+            let want = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(t / 86_400 % 7) as usize];
+            assert_eq!(name, want);
+        }
+        let gaps: Vec<i64> = ticks.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        assert!(gaps.windows(2).all(|g| g[0] == g[1]), "uneven {gaps:?}");
+    }
 }
