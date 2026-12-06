@@ -187,18 +187,11 @@ fn reload(s: &mut State) {
         s.message = Some(e);
         Vec::new()
     });
-    // As the tray (main.rs tray_targets): a Provider whose Accounts are all hidden is not pinned.
-    let shown: Vec<ProviderId> = s
-        .rows
-        .iter()
-        .filter(|r| !r.record.hidden)
-        .map(|r| r.record.provider)
-        .collect();
-    s.added = store.providers_in_added_order().unwrap_or_else(|e| {
+    // The same rule as the tray items (tray.rs tray_targets).
+    s.added = store.shown_providers_in_added_order().unwrap_or_else(|e| {
         s.message = Some(e.to_string());
         Vec::new()
     });
-    s.added.retain(|p| shown.contains(p));
     s.login_item = format!("{:?}", rune::login_item_status());
 }
 

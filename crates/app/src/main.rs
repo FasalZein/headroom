@@ -278,6 +278,10 @@ fn main() {
         println!("headroom {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // The 12/24-hour setting is read once here (macOS runs /usr/bin/defaults), not from the first
+    // view function that formats a time.
+    let h24 = headroom::clock::uses_24h();
+    eprintln!("headroom: clock times use {} hours", if h24 { 24 } else { 12 });
     let store = open_store();
     #[cfg(feature = "test-endpoints")]
     if let Some(s) = &store {

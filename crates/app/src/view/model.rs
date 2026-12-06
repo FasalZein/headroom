@@ -54,14 +54,6 @@ pub fn remember_ok(last: &mut Vec<LastOk>, snapshot: &Snapshot) {
     }
 }
 
-pub(super) fn source_name(s: AccountSource) -> &'static str {
-    match s {
-        AccountSource::SignedIn => "Signed in",
-        AccountSource::Detected => "Detected",
-        AccountSource::ProxyHub => "Proxy Hub",
-    }
-}
-
 pub(super) fn every(secs: u64) -> String {
     let m = secs.div_ceil(60).max(1);
     if m == 1 {
@@ -240,7 +232,6 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         id: a.id.clone(),
         label: a.label.clone(),
         plan: report.and_then(|r| r.subscription.clone()),
-        source: source_name(a.source),
         renews: input
             .renewals
             .iter()
@@ -274,6 +265,7 @@ pub fn model(input: &Input) -> Model {
         header,
         sections: Vec::new(),
         footer: footer.clone(),
+        refreshing: input.reading,
         interval_secs: input.interval_secs,
         thresholds: input.thresholds,
     };
@@ -356,6 +348,7 @@ pub fn model(input: &Input) -> Model {
         header,
         sections,
         footer,
+        refreshing: input.reading,
         interval_secs: input.interval_secs,
         thresholds: input.thresholds,
     }

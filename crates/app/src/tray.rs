@@ -48,22 +48,14 @@ pub(super) fn tray_targets(settings: &headroom_core::Settings, store: Option<&St
     match settings.tray_mode {
         TrayMode::TightestLimit => vec![TrayTarget::Tightest],
         TrayMode::PinnedProviders => {
-            // A Provider whose Accounts are all hidden has nothing to show in the tray.
+            // A Provider whose Accounts are all hidden has nothing to show in the tray (the same
+            // rule as the Settings pin chips).
             let added = store
                 .map(|s| {
-                    let shown: Vec<ProviderId> = s
-                        .accounts()
-                        .map(|a| a.into_iter().filter(|a| !a.hidden).map(|a| a.provider).collect())
-                        .unwrap_or_else(|e| {
-                            eprintln!("headroom: {e}");
-                            Vec::new()
-                        });
-                    let mut added = s.providers_in_added_order().unwrap_or_else(|e| {
+                    s.shown_providers_in_added_order().unwrap_or_else(|e| {
                         eprintln!("headroom: {e}");
                         Vec::new()
-                    });
-                    added.retain(|p| shown.contains(p));
-                    added
+                    })
                 })
                 .unwrap_or_default();
             let pinned = settings.pinned.resolve(&added);

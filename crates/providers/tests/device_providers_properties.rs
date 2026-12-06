@@ -108,15 +108,16 @@ fn muse_percent_is_clamped_and_inactive_has_no_windows(tc: TestCase) {
 /// reset sits within 2 s of NOW + 5 h.
 #[hegel::test]
 fn opencode_reset_is_dropped_only_for_the_idle_session_placeholder(tc: TestCase) {
-    let pct = tc.draw(gs::sampled_from(vec![0.0, 0.4, 1.0, 50.0, 100.0, 150.0, -3.0]));
+    let pct: f64 = tc.draw(gs::sampled_from(vec![0.0, 0.4, 1.0, 50.0, 100.0, 150.0, -3.0]));
     let offset = tc.draw(gs::integers::<i64>().min_value(-10).max_value(10));
     let reset = NOW + 5 * 3600 + offset;
     let at = |t: i64| chrono::DateTime::from_timestamp(t, 0).unwrap().to_rfc3339();
     let body = json!({"usage": {"rolling": {"percent": pct, "resetsAt": at(reset)},
         "weekly": {"percent": pct, "resetsAt": at(reset)}}});
     let r = opencode::map_usage(body.to_string().as_bytes(), "u", UnixTime(NOW)).unwrap();
+    // The percent the API sent, clamped to 0–100.
     for w in &r.windows {
-        assert!((0.0..=100.0).contains(&w.percent_used.value()));
+        assert_eq!(w.percent_used.value(), pct.clamp(0.0, 100.0));
     }
     let placeholder = pct <= 0.0 && offset.abs() <= 2;
     assert_eq!(

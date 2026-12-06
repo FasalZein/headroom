@@ -23,6 +23,8 @@ const ALL: [ProviderId; 6] = [
 fn pin_taps_keep_one_to_three_distinct(tc: TestCase) {
     let taps = tc.draw(gs::vecs(gs::sampled_from(ALL.to_vec())).max_size(20));
     let mut pinned = PinnedProviders::new(vec![ProviderId::Codex]).expect("one");
+    // Model: a pin appends, an unpin removes and keeps the others' order (the tray item order).
+    let mut model = vec![ProviderId::Codex];
     for p in taps {
         let before = pinned.providers().to_vec();
         match pinned.toggle(p) {
@@ -36,6 +38,12 @@ fn pin_taps_keep_one_to_three_distinct(tc: TestCase) {
                     assert_eq!(now.len(), before.len() + 1);
                 }
                 assert!((1..=3).contains(&now.len()), "{now:?}");
+                if before.contains(&p) {
+                    model.retain(|q| *q != p);
+                } else {
+                    model.push(p);
+                }
+                assert_eq!(now, model.as_slice());
                 pinned = next;
             }
             Err(PinRefused::Full) => assert!(before.len() == 3 && !before.contains(&p), "{before:?} {p:?}"),

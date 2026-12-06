@@ -192,6 +192,11 @@ ubuntu-latest for every push and pull request.
   follow Settings → Alerts (`Level::of(p, AlertThresholds)`); `view::as_stored` applies stored labels and drops
   signed-in Accounts no longer stored at every publish; `Store::record_read` never creates a signed-in row;
   Remove deletes the keychain entry through `Refresher::forget` (under the refresh gate) off the UI thread.
+  `accounts.label_set` (migration 8): set by Rename; until then `record_read` updates a Detected or Proxy Hub
+  label from each read. `publish` holds the store lock once from `record_read` through the notifications.
+  `remove_account` also deletes the Account's notification ledger rows and keeps its `pending_spend` row (a
+  request that may have reached the Provider; a sign-in again retries under the stored key, no double spend).
+  Tray items and Settings pin chips share `Store::shown_providers_in_added_order`.
 - Tray items on the main thread (`crates/app/src/ui_thread.rs`): `build_trays` and `sync_trays` take a
   `UiThread`, which only `ui_thread::update` (inside `AppHandle::update`) and `UiThread::at_launch` (main thread
   before `App::run`, asserted) make; it is not `Send`. Calling `sync_trays` from a worker (Remove's keychain thread,

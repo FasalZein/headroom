@@ -107,15 +107,15 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
         .gap(6.0)
         .items_center()
         .child(label(a.label.clone(), ty::NAME, ink.ink).single_line().truncate());
-    let detail = match &a.plan {
-        Some(plan) => format!("{plan} · {}", a.source),
-        None => a.source.to_owned(),
-    };
-    name = name.child(
-        label(detail, ty::SMALL, ink.muted)
-            .key(format!("acct-{k}-detail"))
-            .single_line(),
-    );
+    // docs/design.md, popup account header: name and plan only (the source would truncate the
+    // name; Settings shows it as a badge).
+    if let Some(plan) = &a.plan {
+        name = name.child(
+            label(plan.clone(), ty::SMALL, ink.muted)
+                .key(format!("acct-{k}-detail"))
+                .single_line(),
+        );
+    }
     let mut c = col().key(format!("acct-{k}")).w_full().gap(0.0).child(
         row()
             .key(format!("acct-{k}-head"))

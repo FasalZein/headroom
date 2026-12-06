@@ -185,7 +185,8 @@ fn pruning_keeps_exactly_the_samples_inside_retention(tc: TestCase) {
 }
 
 // Requirement (review-ui P2, Dashboard history): history_since(t) returns exactly the samples
-// taken at or after t, in history()'s order (differential against filtering history()).
+// taken at or after t, ordered by (Account, window, time). Oracle: the drawn samples themselves,
+// deduplicated on their key and sorted in the test, not the store's history().
 #[hegel::test]
 fn history_since_is_history_filtered_at_or_after(tc: TestCase) {
     let db = TempDb::new();
@@ -208,13 +209,30 @@ fn history_since_is_history_filtered_at_or_after(tc: TestCase) {
     } else {
         tc.draw(gs::integers::<i64>().min_value(-DAY).max_value(101 * DAY))
     };
-    let want: Vec<HistorySample> = store
-        .history()
-        .expect("history")
+    // The key is (account, window, at); a later add of the same key replaces the earlier one.
+    let mut want: Vec<(String, String, i64, f64)> = Vec::new();
+    for (n, at) in ats.iter().enumerate() {
+        let (a, w) = (format!("codex:{}", n % 3), format!("codex:w{}", n % 2));
+        want.retain(|(wa, ww, t, _)| !(t == at && *wa == a && *ww == w));
+        if *at >= since {
+            want.push((a, w, *at, n as f64));
+        }
+    }
+    want.sort_by(|x, y| (&x.0, &x.1, x.2).cmp(&(&y.0, &y.1, y.2)));
+    let got: Vec<(String, String, i64, f64)> = store
+        .history_since(UnixTime(since))
+        .expect("history since")
         .into_iter()
-        .filter(|s| s.at.0 >= since)
+        .map(|s| {
+            (
+                s.account_id.as_str().to_owned(),
+                s.window_id,
+                s.at.0,
+                s.percent_used.value(),
+            )
+        })
         .collect();
-    assert_eq!(store.history_since(UnixTime(since)).expect("history since"), want);
+    assert_eq!(got, want);
 }
 
 fn window(i: usize, pct: f64, resets_at: Option<i64>) -> UsageWindow {
@@ -570,4 +588,175 @@ fn default_pins_follow_add_order_not_drag_order(tc: TestCase) {
     store.set_account_order(&order).expect("order");
     let added = store.providers_in_added_order().expect("added");
     assert_eq!(Pinned::FirstAdded.resolve(&added), want);
+}
+
+// Requirement (review-ui-closure P2, one rule for the tray and the Settings chips): the shown
+// Providers are the Providers in the order their first Account was added, without those whose
+// Accounts are all hidden. Oracle: the add sequence and the drawn hidden flags.
+#[hegel::test(test_cases = 100)]
+fn shown_providers_drop_all_hidden_providers_in_add_order(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let all = vec![
+        ProviderId::Claude,
+        ProviderId::Codex,
+        ProviderId::Copilot,
+        ProviderId::Cursor,
+    ];
+    let n = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
+    let mut added: Vec<(ProviderId, bool)> = Vec::new();
+    for i in 0..n {
+        let p = tc.draw(gs::sampled_from(all.clone()));
+        let hidden = tc.draw(gs::booleans());
+        store
+            .add_account_if_new(&AccountRecord {
+                id: AccountId::new(format!("{}:a{i}", p.key())),
+                provider: p,
+                source: AccountSource::Detected,
+                label: format!("a{i}"),
+                hidden,
+            })
+            .expect("add");
+        added.push((p, hidden));
+    }
+    let mut want: Vec<ProviderId> = Vec::new();
+    for (p, _) in &added {
+        if !want.contains(p) && added.iter().any(|(q, h)| q == p && !h) {
+            want.push(*p);
+        }
+    }
+    assert_eq!(store.shown_providers_in_added_order().expect("shown"), want);
+}
+
+fn read_of(id: &str, source: AccountSource, label: &str) -> AccountSnapshot {
+    AccountSnapshot {
+        id: id.to_owned(),
+        provider: ProviderId::Codex,
+        source,
+        label: label.to_owned(),
+        status: AccountStatus::Ok(UsageReport {
+            reset_credits: None,
+            subscription: None,
+            balances: Vec::new(),
+            windows: vec![window(0, 10.0, None)],
+        }),
+    }
+}
+
+// Requirement (review-ui-closure P2, frozen first-seen label): a Detected or Proxy Hub Account's
+// stored label is its latest read label until the user renames it; after a Rename it stays the
+// user's label; a signed-in Account's label never follows a read.
+#[hegel::test(test_cases = 100)]
+fn stored_label_follows_reads_until_renamed(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let source = tc.draw(gs::sampled_from(vec![
+        AccountSource::Detected,
+        AccountSource::ProxyHub,
+        AccountSource::SignedIn,
+    ]));
+    let id = "codex:acct";
+    if source == AccountSource::SignedIn {
+        store
+            .save_account(&AccountRecord {
+                id: AccountId::new(id),
+                provider: ProviderId::Codex,
+                source,
+                label: "signed".into(),
+                hidden: false,
+            })
+            .expect("save");
+    }
+    let mut want = if source == AccountSource::SignedIn {
+        "signed".to_owned()
+    } else {
+        String::new()
+    };
+    let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
+    let mut renamed = false;
+    for k in 0..steps {
+        // A Rename needs a stored Account (a Detected one is stored at its first read).
+        if !want.is_empty() && tc.draw(gs::booleans()) {
+            let label = format!("mine{k}");
+            store.set_label(&AccountId::new(id), &label).expect("rename");
+            want = label;
+            renamed = true;
+        } else {
+            let label = format!("read{k}");
+            let snapshot = Snapshot {
+                taken_at: UnixTime(1_800_000_000 + k as i64),
+                accounts: vec![read_of(id, source, &label)],
+            };
+            store.record_read(&snapshot).expect("record read");
+            if source != AccountSource::SignedIn && !renamed {
+                want = label;
+            }
+        }
+        let got = store
+            .accounts()
+            .expect("accounts")
+            .into_iter()
+            .find(|a| a.id.as_str() == id);
+        if want.is_empty() {
+            assert!(got.is_none());
+        } else {
+            assert_eq!(got.expect("stored").label, want);
+        }
+    }
+}
+
+// Requirement (review-ui P2 remove leftovers): Remove deletes the Account's notification ledger
+// entries and no other Account's, and keeps its pending Reset Credit spend (a request that may
+// have reached the Provider: the stored key must survive a sign-in again to avoid a double spend).
+#[hegel::test(test_cases = 100)]
+fn remove_deletes_its_ledger_entries_and_keeps_its_pending_spend(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    // Ids that share a prefix or hold the escaped characters must not match each other.
+    let ids = ["claude:a", "claude:ab", "claude:a|b", "claude:a%7Cb"];
+    let gone = tc.draw(gs::sampled_from(ids.to_vec()));
+    for id in ids {
+        store
+            .add_account_if_new(&AccountRecord {
+                id: AccountId::new(id),
+                provider: ProviderId::Claude,
+                source: AccountSource::SignedIn,
+                label: id.into(),
+                hidden: false,
+            })
+            .expect("add");
+    }
+    let kinds = ["threshold", "reset", "login", "renewal-day", "renewal-soon"];
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(10));
+    for k in 0..n {
+        let id = tc.draw(gs::sampled_from(ids.to_vec()));
+        let kind = tc.draw(gs::sampled_from(kinds.to_vec()));
+        let escaped = id.replace('%', "%25").replace('|', "%7C");
+        let key = format!("{kind}|{escaped}|w|{k}");
+        store.mark_notified(&key, UnixTime(k as i64)).expect("mark");
+        keys.push((id.to_owned(), key));
+    }
+    let pending = headroom_core::spend::Pending {
+        key: headroom_core::spend::SpendKey::new("k-1").expect("key"),
+        offer: headroom_core::spend::Offer {
+            kind: headroom_core::spend::CreditKind::Weekly,
+            org: None,
+            credit: "g1".into(),
+            count: 1,
+            ends_at: None,
+        },
+    };
+    store
+        .put_pending_spend(&AccountId::new(gone), &pending)
+        .expect("pending");
+    store.remove_account(&AccountId::new(gone)).expect("remove");
+    for (id, key) in &keys {
+        // An entry still in the ledger refuses a second mark.
+        let still = !store.mark_notified(key, UnixTime(0)).expect("mark again");
+        assert_eq!(still, id != gone, "{key} after removing {gone}");
+    }
+    let spends = store.pending_spends().expect("pending spends");
+    assert_eq!(spends.len(), 1, "the pending spend was deleted");
+    assert_eq!(spends[0].0.as_str(), gone);
 }

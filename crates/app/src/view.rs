@@ -86,7 +86,6 @@ pub struct AccountView {
     pub id: String,
     pub label: String,
     pub plan: Option<String>,
-    pub source: &'static str,
     /// "Renews Dec 19 · 13d".
     pub renews: Option<String>,
     pub notice: Option<Notice>,
@@ -140,6 +139,8 @@ pub struct Model {
     pub header: Header,
     pub sections: Vec<Section>,
     pub footer: String,
+    /// A refresh round is running (the refresh glyph spins).
+    pub refreshing: bool,
     /// The refresh interval, for "Retrying every minute".
     pub interval_secs: u64,
     /// The user's warn and critical thresholds (Settings → Alerts).
@@ -282,21 +283,44 @@ mod tests {
 
     // Requirement (review-ui P1; design "N limits over 80% (threshold follows the setting)"): the
     // header counts the current windows at or above the user's warn threshold, and every limit row
-    // takes its level from the user's thresholds.
+    // takes its level from the user's thresholds. Several Accounts, fractional percents (often
+    // right at a threshold) and windows whose reset has passed (not current: not counted).
     #[hegel::test(test_cases = 300)]
     fn header_counts_windows_over_the_users_warn(tc: TestCase) {
         let warn = tc.draw(gs::integers::<i64>().min_value(1).max_value(99));
         let critical = tc.draw(gs::integers::<i64>().min_value(warn + 1).max_value(100));
         let t = AlertThresholds::new(warn, critical).expect("valid");
-        let pcts: Vec<i64> = tc.draw(
-            gs::vecs(gs::integers::<i64>().min_value(0).max_value(100))
-                .min_size(1)
-                .max_size(6),
-        );
-        let pcts: Vec<f64> = pcts.into_iter().map(|p: i64| p as f64).collect();
+        let now = 1_800_000_000i64;
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+        // Per Account: (percent, reset time) of each window.
+        let mut drawn: Vec<Vec<(f64, Option<i64>)>> = Vec::new();
+        let mut accounts = Vec::new();
+        for i in 0..n {
+            let k = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+            let ws: Vec<(f64, Option<i64>)> = (0..k)
+                .map(|_| {
+                    let p = if tc.draw(gs::booleans()) {
+                        let at = tc.draw(gs::sampled_from(vec![warn, critical]));
+                        at as f64 + tc.draw(gs::sampled_from(vec![-0.01, 0.0, 0.01]))
+                    } else {
+                        tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0))
+                    };
+                    let reset = tc.draw(gs::sampled_from(vec![None, Some(now - 60), Some(now), Some(now + 60)]));
+                    (p.clamp(0.0, 100.0), reset)
+                })
+                .collect();
+            let mut a = ok_account(i, AccountSource::Detected, &ws.iter().map(|w| w.0).collect::<Vec<_>>());
+            if let AccountStatus::Ok(r) = &mut a.status {
+                for (w, (_, reset)) in r.windows.iter_mut().zip(&ws) {
+                    w.resets_at = reset.map(UnixTime);
+                }
+            }
+            accounts.push(a);
+            drawn.push(ws);
+        }
         let snapshot = Snapshot {
-            taken_at: UnixTime(1_800_000_000),
-            accounts: vec![ok_account(0, AccountSource::Detected, &pcts)],
+            taken_at: UnixTime(now),
+            accounts,
         };
         let m = model(&Input {
             snapshot: Some(&snapshot),
@@ -305,7 +329,7 @@ mod tests {
             reading: false,
             interval_secs: 300,
             order: &[ProviderId::Claude],
-            now: UnixTime(1_800_000_000),
+            now: UnixTime(now),
             broken_since: &|_| None,
             renewals: &[],
             today: CivilDate::new(2026, 12, 6).expect("valid"),
@@ -313,20 +337,34 @@ mod tests {
             sign_in: &[],
             thresholds: t,
         });
-        let want = pcts.iter().filter(|p| **p >= warn as f64).count();
+        // A window is current until its reset time has come (a reset at now has passed).
+        let current = |reset: &Option<i64>| reset.is_none_or(|r| r > now);
+        let want = drawn
+            .iter()
+            .flatten()
+            .filter(|(p, reset)| current(reset) && *p >= warn as f64)
+            .count();
         match m.header {
-            Header::Limits { over, .. } => assert_eq!(over, want, "{pcts:?} at {warn}"),
+            Header::Limits { over, .. } => assert_eq!(over, want, "{drawn:?} at {warn}"),
             h => panic!("header {h:?}"),
         }
-        for (p, l) in pcts.iter().zip(&m.sections[0].accounts[0].limits) {
-            let lv = if *p >= critical as f64 {
-                Level::Critical
-            } else if *p >= warn as f64 {
-                Level::Warn
-            } else {
-                Level::Normal
-            };
-            assert_eq!(l.level(), lv, "{p} at {warn}/{critical}");
+        let shown: Vec<&super::AccountView> = m.sections.iter().flat_map(|s| &s.accounts).collect();
+        assert_eq!(shown.len(), n);
+        for (i, ws) in drawn.iter().enumerate() {
+            let view = shown.iter().find(|a| a.id == format!("claude:a{i}")).expect("shown");
+            for ((p, reset), l) in ws.iter().zip(&view.limits) {
+                if !current(reset) {
+                    continue;
+                }
+                let lv = if *p >= critical as f64 {
+                    Level::Critical
+                } else if *p >= warn as f64 {
+                    Level::Warn
+                } else {
+                    Level::Normal
+                };
+                assert_eq!(l.level(), lv, "{p} at {warn}/{critical}");
+            }
         }
     }
 

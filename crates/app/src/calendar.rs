@@ -172,7 +172,8 @@ mod tests {
         let anchor = CivilDate::new(ay, am, ad).expect("valid");
         let s = RenewalSchedule { anchor, recurrence };
         let got = occurrences(s, from, to);
-        // Reference: step the entered date by whole months and keep the ones in view.
+        // Reference (chrono, not the code's own add_months): step the entered date by whole
+        // months, clamped to the month's end, and keep the ones in view.
         let step = match recurrence {
             Recurrence::Once => 0,
             Recurrence::Monthly => 1,
@@ -180,7 +181,9 @@ mod tests {
         };
         let mut want = Vec::new();
         for k in 0..=60u32.checked_div(step).unwrap_or(0) {
-            if let Some(d) = anchor.add_months(k * step)
+            if let Some(d) = naive(anchor)
+                .checked_add_months(chrono::Months::new(k * step))
+                .and_then(civil)
                 && from <= d
                 && d <= to
                 && !want.contains(&d)
@@ -218,11 +221,11 @@ mod tests {
         assert_eq!(placed.len(), g.len());
         for (i, cell) in g.iter().enumerate() {
             let on_day: Vec<Mark> = marks.iter().filter(|(d, _)| *d == cell.date).map(|(_, m)| *m).collect();
-            let renewals = on_day.iter().filter(|m| **m == Mark::Renewal).count();
-            assert_eq!(placed[i].len(), on_day.len().min(MAX_MARKS), "day {:?}", cell.date);
-            let kept_renewals = placed[i].iter().filter(|m| **m == Mark::Renewal).count();
-            assert_eq!(kept_renewals, renewals.min(MAX_MARKS));
-            assert!(placed[i].iter().all(|m| on_day.contains(m)));
+            // The day's renewals, then its refills, each in input order, the first MAX_MARKS kept.
+            let mut want: Vec<Mark> = on_day.iter().copied().filter(|m| *m == Mark::Renewal).collect();
+            want.extend(on_day.iter().copied().filter(|m| *m != Mark::Renewal));
+            want.truncate(MAX_MARKS);
+            assert_eq!(placed[i], want, "day {:?}", cell.date);
         }
         let shown: usize = placed.iter().map(Vec::len).sum();
         let in_grid = marks.iter().filter(|(d, _)| cell_of(&g, *d).is_some()).count();

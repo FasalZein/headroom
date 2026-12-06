@@ -75,7 +75,7 @@ pub(super) fn header_el<S: 'static>(input: &Input, rail: Option<&Rail>, ink: &In
                 .truncate(),
         );
     }
-    let refresh = if input.model.footer == "Updating…" {
+    let refresh = if input.model.refreshing {
         "Updating…"
     } else {
         "↻ Refresh"

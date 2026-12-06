@@ -85,6 +85,9 @@ const MIGRATIONS: &[&str] = &[
     // 7: each Account's last successful read (ticket #28), so a failed read keeps it for the
     // Usage Feed's last_read_at. NULL: never read successfully.
     "ALTER TABLE accounts ADD COLUMN last_read_at INTEGER;",
+    // 8: whether the user renamed the Account. 0: a Detected or Proxy Hub Account's label follows
+    // its Provider's read. Rows from before this version count as not renamed.
+    "ALTER TABLE accounts ADD COLUMN label_set INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The schema version this build writes.
@@ -446,10 +449,11 @@ impl Store {
         )
     }
 
+    /// Renames the Account. From then on its label no longer follows the Provider's reads.
     pub fn set_label(&self, id: &AccountId, label: &str) -> Result<(), StoreError> {
         self.update_one(
             "set label",
-            "UPDATE accounts SET label = ?2 WHERE id = ?1",
+            "UPDATE accounts SET label = ?2, label_set = 1 WHERE id = ?1",
             params![id.as_str(), label],
             id,
         )
@@ -468,7 +472,12 @@ impl Store {
         }
     }
 
-    /// Removes the Account with its Renewal Date and history.
+    /// Removes the Account with its Renewal Date, history and notification ledger entries (signed
+    /// in again, it is notified as a new Account).
+    ///
+    /// Its pending Reset Credit spend stays: a row there is a request that may have reached the
+    /// Provider with no final answer yet. Deleting it would let the Account, signed in again, spend
+    /// a second credit under a fresh key; kept, the retry reuses the stored key.
     pub fn remove_account(&self, id: &AccountId) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction().map_err(sql("begin remove account"))?;
         for stmt in [
@@ -478,16 +487,29 @@ impl Store {
         ] {
             tx.execute(stmt, [id.as_str()]).map_err(sql("remove account"))?;
         }
+        // Every ledger key is `<kind>|<escaped account id>|…` (notify.rs), and kinds hold no `|`.
+        tx.execute(
+            "DELETE FROM notification_ledger WHERE substr(event_key, instr(event_key, '|') + 1, length(?1)) = ?1",
+            [format!("{}|", crate::notify::ledger_account_part(id.as_str()))],
+        )
+        .map_err(sql("remove account notifications"))?;
         tx.commit().map_err(sql("commit remove account"))
     }
 
     /// The Providers of the stored Accounts, each once, in the order their first Account was added
     /// (the default pinned Providers are the first 2).
     pub fn providers_in_added_order(&self) -> Result<Vec<ProviderId>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT provider FROM accounts GROUP BY provider ORDER BY MIN(rowid)")
-            .map_err(sql("list providers"))?;
+        self.providers("SELECT provider FROM accounts GROUP BY provider ORDER BY MIN(rowid)")
+    }
+
+    /// [`Store::providers_in_added_order`] without the Providers whose Accounts are all hidden:
+    /// the Providers the tray items and the Settings pin chips offer (one rule for both).
+    pub fn shown_providers_in_added_order(&self) -> Result<Vec<ProviderId>, StoreError> {
+        self.providers("SELECT provider FROM accounts GROUP BY provider HAVING MAX(hidden = 0) ORDER BY MIN(rowid)")
+    }
+
+    fn providers(&self, query: &'static str) -> Result<Vec<ProviderId>, StoreError> {
+        let mut stmt = self.conn.prepare(query).map_err(sql("list providers"))?;
         let keys = stmt
             .query_map([], |r| r.get::<_, String>(0))
             .map_err(sql("list providers"))?
@@ -850,8 +872,11 @@ impl Store {
         )
         .map_err(sql("save snapshot"))?;
         for a in &snapshot.accounts {
+            // A Detected or Proxy Hub label follows the read until the user renames the Account.
             tx.execute(
-                "INSERT OR IGNORE INTO accounts (id, provider, source, label, hidden) VALUES (?1, ?2, ?3, ?4, 0)",
+                "INSERT INTO accounts (id, provider, source, label, hidden) VALUES (?1, ?2, ?3, ?4, 0)
+                 ON CONFLICT (id) DO UPDATE SET label = excluded.label
+                 WHERE accounts.label_set = 0 AND accounts.source != 'signed_in'",
                 params![a.id, a.provider.key(), a.source.key(), a.label],
             )
             .map_err(sql("add account"))?;

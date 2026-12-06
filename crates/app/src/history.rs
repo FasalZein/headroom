@@ -290,7 +290,16 @@ mod tests {
                     "{name} at {at} merged into {}",
                     e.at
                 );
+                // The tightest state of the refills merged into the marker (design.md: in the
+                // window's state colour), not merely one at least as tight.
                 let Mark::Refill(shown) = e.mark else { unreachable!() };
+                let tightest = refills
+                    .iter()
+                    .filter(|(n, _, _)| e.labels.contains(n))
+                    .map(|(_, _, l)| *l)
+                    .max_by_key(|l| rank(*l))
+                    .expect("a marker holds its refills");
+                assert_eq!(shown, tightest, "{name} at {at}: {ev:?}");
                 assert!(rank(shown) >= rank(*l));
             } else {
                 assert!(holders.is_empty());
@@ -303,8 +312,9 @@ mod tests {
                 "separate markers too close: {ev:?}"
             );
         }
-        let diamonds = ev.iter().filter(|e| e.mark == Mark::Renewal).count();
-        assert_eq!(diamonds, usize::from(renewal.is_some_and(|r| from <= r && r < to)));
+        let diamonds: Vec<i64> = ev.iter().filter(|e| e.mark == Mark::Renewal).map(|e| e.at).collect();
+        let want: Vec<i64> = renewal.filter(|r| from <= *r && *r < to).into_iter().collect();
+        assert_eq!(diamonds, want, "the diamond sits at the Renewal Date");
     }
 
     // Requirement (#25, ranges): downsampling a series keeps each bucket's maximum and marks the
@@ -349,11 +359,26 @@ mod tests {
         let duration = tc.draw(gs::sampled_from(vec![18_000u64, 604_800, 2_592_000]));
         let resets_at = 2_000_000_000i64;
         let start = resets_at - duration as i64;
-        let now = tc.draw(gs::integers::<i64>().min_value(start - 10).max_value(resets_at + 10));
+        // Often right at the window's start (elapsed 0: not started, no rate yet).
+        let now = if tc.draw(gs::booleans()) {
+            tc.draw(gs::sampled_from(vec![start - 1, start, start + 1]))
+        } else {
+            tc.draw(gs::integers::<i64>().min_value(start - 10).max_value(resets_at + 10))
+        };
         let percent = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0));
         let p = project(percent, now, resets_at, duration);
         if now >= resets_at {
             assert_eq!(p, None);
+            return;
+        }
+        // A full window runs out now; a window that has not started yet, or is unused, has no
+        // rate and lasts (history.rs project docs).
+        if percent >= 100.0 {
+            assert_eq!(p, Some(Projection::RunsOut { at: now }));
+            return;
+        }
+        if now <= start || percent <= 0.0 {
+            assert_eq!(p, Some(Projection::Lasts), "{percent}% at {now}, start {start}");
             return;
         }
         let elapsed = (now - start) as f64;
@@ -413,6 +438,8 @@ mod tests {
                 base,
                 base + 10,
                 base + 599,
+                base + 600,
+                base + 601,
                 base + 5_000,
             ])),
         )));

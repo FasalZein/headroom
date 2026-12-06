@@ -46,8 +46,30 @@ struct World {
 impl World {
     fn apply(&mut self, tc: &TestCase, event: SpendEvent) {
         let user_send = matches!(event, SpendEvent::Confirm { .. } | SpendEvent::Retry);
+        // Liveness (spec #63/#64): Reset now on the confirm panel sends the selected credit under
+        // the fresh key; Reset now or Try again on a stored pending spend sends it again under
+        // its stored key.
+        let must_send = match (&self.state, &event) {
+            (Some(Spend::Armed { offers, selected }), SpendEvent::Confirm { fresh }) => Some(Pending {
+                key: fresh.clone(),
+                offer: offers[*selected].clone(),
+            }),
+            (Some(Spend::Held { pending }), SpendEvent::Confirm { .. } | SpendEvent::Retry)
+            | (Some(Spend::Failed { pending, .. }), SpendEvent::Retry) => {
+                assert_eq!(self.stored.as_ref(), Some(pending), "a held spend that is not stored");
+                Some(pending.clone())
+            }
+            _ => None,
+        };
         let (next, effect) = step(self.state.take(), event);
         self.state = next;
+        if let Some(want) = must_send {
+            assert_eq!(
+                effect,
+                Effect::Send(want),
+                "Reset now or Try again sent nothing or the wrong spend"
+            );
+        }
         match effect {
             Effect::Send(p) => {
                 assert!(user_send, "a request was sent without Reset now or Try again");
@@ -102,11 +124,8 @@ impl World {
             0 => Reply::Answer(Answer::Refused("cooldown".into())),
             1 => Self::unsettled(tc),
             _ => {
-                let others: Vec<_> = self.applied.keys().filter(|k| self.open.as_ref() == Some(*k)).collect();
-                assert!(
-                    others.is_empty(),
-                    "a second credit was spent while {others:?} was not settled"
-                );
+                // No second credit while a spend is unsettled: apply() already asserted that this
+                // key is the open one, so that check carries the guarantee.
                 self.applied.insert(p.key.clone(), p.offer.credit.clone());
                 if tc.draw(gs::booleans()) {
                     Reply::Answer(Answer::Done)

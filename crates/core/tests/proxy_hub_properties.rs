@@ -55,7 +55,13 @@ fn one_account_per_supported_auth_file_with_order_independent_ids(tc: TestCase) 
         assert_eq!(a.auth_index, f["auth_index"].as_str().unwrap());
         assert_eq!(a.disabled, f["disabled"].as_bool().unwrap());
         assert_eq!(Some(a.provider), provider_of(f["provider"].as_str().unwrap()));
-        assert!(a.id().starts_with(&format!("{}:", a.provider.key())));
+        // The id rule (proxy_hub.rs HubAccount::key): the Provider's account id, else the
+        // e-mail, else the hub's auth_index, each trimmed and only when not blank.
+        let given = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let key = given(&f["id_token"]["chatgpt_account_id"])
+            .or_else(|| given(&f["email"]))
+            .unwrap_or_else(|| format!("proxy-hub/{}", f["auth_index"].as_str().unwrap()));
+        assert_eq!(a.id(), format!("{}:{key}", a.provider.key()));
     }
 
     // Reversed file order: the same id for each auth file.

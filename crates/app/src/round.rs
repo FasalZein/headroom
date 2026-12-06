@@ -203,30 +203,23 @@ pub(super) fn publish(built: Built) {
     }
     *published = built.generation;
     let mut snapshot = built.snapshot;
-    // Stored labels (Rename) everywhere, and no signed-in Account removed while this round read
-    // it (record_read leaves those out of the store too).
-    if let Some(store) = lock(&c.store).as_ref() {
-        match store.accounts() {
-            Ok(stored) => snapshot = view::as_stored(snapshot, &stored),
-            Err(e) => eprintln!("headroom: {e}"),
-        }
-    }
-    for a in &snapshot.accounts {
-        eprintln!(
-            "headroom: {} account {}: {}",
-            a.provider.name(),
-            a.id,
-            status_word(&a.status)
-        );
-    }
     let mut hidden = Vec::new();
     let mut renewals = Vec::new();
     let mut schedules = Vec::new();
     let mut stored = headroom_feed::Stored::default();
+    // One store lock scope from the read's write to the notifications, so a Remove lands either
+    // before it (the Account is in none of them) or after it (the next round drops it).
     if let Some(store) = lock(&c.store).as_ref() {
-        // The read is stored first, so the feed's last successful read times include this one.
+        // The read is stored first, so the feed's last successful read times include this one and
+        // a Detected label that changed is stored before the stored labels apply.
         match store.record_read(&snapshot) {
             Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
+            Err(e) => eprintln!("headroom: {e}"),
+        }
+        // Stored labels (Rename) everywhere, and no signed-in Account removed while this round
+        // read it (record_read left those out of the store too).
+        match store.accounts() {
+            Ok(accounts) => snapshot = view::as_stored(snapshot, &accounts),
             Err(e) => eprintln!("headroom: {e}"),
         }
         stored.renewals = view::next_renewals(store, view::today());
@@ -237,13 +230,6 @@ pub(super) fn publish(built: Built) {
                 Vec::new()
             }
         };
-    }
-    if let Some(store) = lock(&c.store).as_ref() {
-        hidden = hidden_ids(store);
-    }
-    // Hidden Accounts stay out of the Usage Feed as out of the popup and the tray.
-    write_feed(&view::without_hidden(&snapshot, &hidden), &stored);
-    if let Some(store) = lock(&c.store).as_ref() {
         hidden = hidden_ids(store);
         notices::after_read(&c.notifier, store, &view::without_hidden(&snapshot, &hidden));
         renewals = stored.renewals.clone();
@@ -258,6 +244,16 @@ pub(super) fn publish(built: Built) {
                 eprintln!("headroom: {e}");
                 Vec::new()
             });
+    }
+    // Hidden Accounts stay out of the Usage Feed as out of the popup and the tray.
+    write_feed(&view::without_hidden(&snapshot, &hidden), &stored);
+    for a in &snapshot.accounts {
+        eprintln!(
+            "headroom: {} account {}: {}",
+            a.provider.name(),
+            a.id,
+            status_word(&a.status)
+        );
     }
     // The charts look back 30 days at most (the longest range). SQL filters the samples; the
     // store lock is held for that query alone and the index is built after it is released.

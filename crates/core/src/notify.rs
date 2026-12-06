@@ -64,6 +64,11 @@ fn part(s: &str) -> String {
     s.replace('%', "%25").replace('|', "%7C")
 }
 
+/// The Account id as it appears in its ledger keys (`<kind>|<this>|…`), for removing them.
+pub(crate) fn ledger_account_part(account_id: &str) -> String {
+    part(account_id)
+}
+
 /// What a notification is about.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AlertKind {
