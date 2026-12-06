@@ -202,6 +202,14 @@ impl Limit {
         self.percent.map_or(Level::Normal, |p| Level::of(p, self.thresholds))
     }
 
+    /// The usage bar's tooltip: pace and where it lands at reset (`limits::pace_tip`); None
+    /// without a pace.
+    pub fn pace_tip(&self) -> Option<String> {
+        self.percent
+            .zip(self.elapsed)
+            .map(|(p, e)| crate::limits::pace_tip(p, e))
+    }
+
     /// "Weekly 41% used, 29% ahead, refills Thu 09:00".
     pub fn a11y_label(&self) -> String {
         let mut s = match self.percent {
@@ -315,7 +323,7 @@ pub fn limit_row_with<S: 'static>(
                 .single_line()
                 .truncate(),
         )
-        .child(tip(usage_bar(key, limit, ink), &limit.pace))
+        .child(tip(usage_bar(key, limit, ink), &limit.pace_tip()))
         .child(click(
             tip(
                 percent

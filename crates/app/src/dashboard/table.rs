@@ -167,7 +167,14 @@ pub(super) fn limit_el<S: 'static>(
                 .single_line()
                 .truncate(),
         )
-        .child(row().w(COL_BAR).child(hairline::usage_bar(key, l, ink)))
+        .child({
+            // The popup's bar tooltip: pace and where it lands at reset, after 400 ms.
+            let bar = row().w(COL_BAR).child(hairline::usage_bar(key, l, ink));
+            match l.pace_tip() {
+                Some(t) => bar.help(t).help_delay(kit::TOOLTIP_DELAY_SECS),
+                None => bar,
+            }
+        })
         .child(flips::<S>(
             label(
                 pct,

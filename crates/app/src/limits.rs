@@ -72,6 +72,25 @@ pub fn elapsed_share(resets_at: Option<UnixTime>, duration_secs: Option<u64>, no
     Some((1.0 - left / length).clamp(0.0, 1.0))
 }
 
+/// The usage bar's tooltip (OpenUsage: where the current pace lands at reset): the pace words,
+/// then the % used at the reset at the average rate so far (% used ÷ elapsed share), or that it
+/// runs out first. `elapsed` is the elapsed share of the window, 0..=1.
+pub fn pace_tip(percent_used: f64, elapsed: f64) -> String {
+    let pace = Pace::of(percent_used, elapsed).text();
+    if elapsed <= 0.0 || percent_used <= 0.0 {
+        return format!("{pace}. Nothing used yet at this pace.");
+    }
+    let at_reset = percent_used / elapsed;
+    if at_reset >= 100.0 {
+        format!("{pace}. At this pace it runs out before it refills.")
+    } else {
+        format!(
+            "{pace}. At this pace about {}% is used when it refills.",
+            at_reset.round()
+        )
+    }
+}
+
 /// A countdown: "<1m", "22m", "1h 05m", "3d 22h". Negative input counts as 0.
 pub fn countdown(secs: i64) -> String {
     let s = secs.max(0);
@@ -173,6 +192,37 @@ mod tests {
                 assert_eq!(n as f64, (-delta).round(), "{delta}");
             }
         }
+    }
+
+    // Requirement (OpenUsage bar tooltip: where the current pace lands at reset): the tooltip says
+    // it runs out exactly when the drawer's time-based projection (history::project) does, and
+    // otherwise names a % below 100 that is at least the % used now.
+    #[hegel::test(test_cases = 1000)]
+    fn pace_tip_agrees_with_the_runs_out_projection(tc: TestCase) {
+        let duration = tc.draw(gs::integers::<u64>().min_value(60).max_value(40 * 86_400));
+        let since = tc.draw(gs::integers::<i64>().min_value(1).max_value(duration as i64 - 1));
+        let used = tc.draw(gs::floats::<f64>().min_value(0.01).max_value(99.99));
+        let now = 1_800_000_000_i64;
+        let resets_at = now - since + duration as i64;
+        let elapsed = elapsed_share(Some(UnixTime(resets_at)), Some(duration), UnixTime(now)).expect("both given");
+        // Away from the exact boundary, where whole-second rounding in project decides.
+        tc.assume(((used / elapsed) - 100.0).abs() > 0.01);
+        let tip = pace_tip(used, elapsed);
+        let runs_out = matches!(
+            crate::history::project(used, now, resets_at, duration),
+            Some(crate::history::Projection::RunsOut { .. })
+        );
+        assert_eq!(tip.contains("runs out"), runs_out, "{tip} ({used}% at {elapsed})");
+        if !runs_out {
+            let n: f64 = tip
+                .split("about ")
+                .nth(1)
+                .and_then(|s| s.split('%').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| panic!("no % in {tip}"));
+            assert!(n <= 100.0 && n >= used.round(), "{tip} ({used}%)");
+        }
+        assert!(tip.starts_with(&Pace::of(used, elapsed).text()), "{tip}");
     }
 
     // Requirement (design Pace): using more of a window never reads as less ahead.
