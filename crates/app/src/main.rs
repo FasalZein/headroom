@@ -1568,6 +1568,8 @@ mod tests {
                 TrayTarget::Provider(ProviderId::Grok)
             ]
         );
+        // Windows refuses to delete a database file that is still open (os error 32).
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
