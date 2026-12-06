@@ -286,9 +286,9 @@ ubuntu-latest for every push and pull request.
 
 ## Icon
 
-- Masters in `assets/icon/` (concept "Headroom gauge": the Hairline usage bar stood upright, nearly full, room left
-  above it; macOS squircle, accent hue 251): `headroom.svg` (1024 canvas, 824 continuous-corner body at 100,100,
-  64 px and up), `headroom-small.svg` (16-32 px: wider meter, no scale marks), `tray.svg` (@2x, 36 px) and
+- Masters in `assets/icon/` (concept "Tide", docs/design.md "App icon": the body is the tank, lit liquid to 65%,
+  dark glass above it is the headroom; accent hue 251): `headroom.svg` (1024 canvas, 824 continuous-corner body at
+  100,100, 64 px and up), `headroom-small.svg` (16-32 px: thicker surface line and rim), `tray.svg` (@2x, 36 px) and
   `tray-1x.svg` (@1x, 18 px, drawn on the pixel grid): the tray glyph, the T1 meter, a macOS template image
   (black + alpha).
 - `scripts/icon-render.sh` (macOS; resvg, ImageMagick 7 `magick`, iconutil; a missing resvg or magick runs through

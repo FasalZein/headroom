@@ -21,6 +21,10 @@ Mockups: [`docs/design/mockups.html`](design/mockups.html). Open it in a browser
 - Screen / menu bar default -> the first 2 providers the user adds are pinned (round 4, 2026-12-06)
 - States / popup states and copy -> approved as in the mockup (round 3, 2026-12-06)
 - Primitives / tokens, type, spacing, radii, component states -> approved as in the primitives sheet (round 3, 2026-12-06)
+- Component / app icon finish -> obsidian glass: near-black squircle, lit rim, light from below (owner references, icon session 2026-12-06)
+- Component / app icon motif -> Tide: the body is the tank, the dark room above the liquid is the headroom (icon round 1, 2026-12-06)
+- Component / app icon colour -> Azure, accent hue 251 (icon round 1, 2026-12-06)
+- Component / app icon surface, level, liquid, limit line -> Meniscus, 65%, Deep, no limit line (icon round 2, 2026-12-06)
 
 ## Tokens
 
@@ -214,6 +218,15 @@ Motion shows feedback and state only.
 - Numbers: "% used" everywhere; the tray shows % used, never % left.
 - Countdowns: "22m", "1h 48m", "3d 22h"; clock times 24 h ("Thu 09:00") following the system's 12/24 h setting; dates "Dec 19" / "Dec 19, 2026" via the system locale.
 - Exact strings: "N limits over 80%" (threshold follows the setting), "All limits under 80%", "Next refill: <Provider> <Account> <window> in <countdown>", "Updated 1m ago", "Updating…", "Checking N accounts…", "Login expired 3h ago", "Sign in", "Use credit", "Reset now", "Resetting…", "Use reset credit", "Add account", "Add another account", "Refills and renewals, next 7 days", "All limits", "Renewals".
+
+## App icon
+
+Concept **Tide**: the icon body is the tank. Lit Azure liquid fills it to 65%; the near-black glass above the surface is the headroom. The surface is a white line with a soft glow that curves up where it meets the walls (meniscus). Masters: `assets/icon/headroom.svg` (64 px and up) and `assets/icon/headroom-small.svg` (16–32 px: thicker surface line and rim); `scripts/icon-render.sh` makes every raster.
+
+- Grid: 1024 canvas, 824 continuous-corner body at 100,100. Its own drop shadow (y 12, blur 14, black 38%; y 2, blur 2, 25%).
+- Body: `#1c1f26` → `#0d0f13` → `#08090c` top to bottom. Liquid ("Deep"): `#c4e1ff` at the surface → `#5ca3ec` → `#1b77c8` → `#0a3f7d` → `#071a33`, lit again at the floor (`#0b3a72` plus a `#c4e1ff` floor glow). Rim: 4.5 px inside the body, white 75% at the top, `#c4e1ff` where the liquid meets the wall and at the floor.
+- Every light stays inside the body. macOS 26 and later put an icon with pixels outside its rounded rectangle on a grey plate; a legacy .icns on the 824 grid shows without the plate and is remasked to the system's rounder corner (tested through NSWorkspace on macOS 27.0).
+- The tray glyph is separate and unchanged (Layout, Tray).
 
 ## Open for the build
 
