@@ -1,0 +1,291 @@
+//! The popup, Dashboard and Settings windows: view functions, view settings (order, thresholds, appearance) and opening each window.
+
+use super::*;
+
+pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
+    let (dark, vibrancy) = appearance(cx.system_dark());
+    hairline::focus_ring(cx, &hairline::Ink::of(dark));
+    let shown = s.snapshot.as_ref().map(|snap| {
+        let shown = in_user_order(view::without_hidden(snap, &s.hidden));
+        match &s.focus {
+            Some(id) => view::focused_first(shown, id),
+            None => shown,
+        }
+    });
+    let mut model = model_of(s, shown.as_ref());
+    reset_spend::decorate(&mut model);
+    let actions = view::Actions {
+        refresh: || start_round(Trigger::RefreshNow),
+        sign_in,
+        dashboard: open_dashboard,
+        // The Settings window is a separate ticket; until it lands the button closes the popup
+        // and says so in the log.
+        settings: open_settings,
+        add_account: open_add_account,
+        credit: CREDIT,
+        escape: reset_spend::escape,
+    };
+    view::popup::<Popup>(
+        &model,
+        s.sign_in.as_deref(),
+        &hairline::Ink::of(dark),
+        vibrancy,
+        view::list_cap(),
+        &actions,
+    )
+}
+
+/// The Reset Credit panel's actions, in the popup and in the Dashboard drawer.
+pub(super) const CREDIT: view::CreditActions = view::CreditActions {
+    use_credit: reset_spend::use_credit,
+    cancel: reset_spend::cancel,
+    confirm: reset_spend::confirm,
+    retry: reset_spend::retry,
+    select: reset_spend::select,
+};
+
+/// The Dashboard window's view: the same model as the popup (no notification focus), plus metrics.
+pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
+    let (dark, _) = appearance(cx.system_dark());
+    hairline::focus_ring(cx, &hairline::Ink::of(dark));
+    let shown = s
+        .snapshot
+        .as_ref()
+        .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
+    let mut model = model_of(s, shown.as_ref());
+    // The drawer shows the same Reset Credit panel as the popup (one stored spend per Account).
+    reset_spend::decorate(&mut model);
+    let input = dashboard::Input {
+        model: &model,
+        shown: shown.as_ref(),
+        renewals: &s.renewals,
+        schedules: &s.schedules,
+        now: now(),
+        today: view::today(),
+        h24: headroom::clock::uses_24h(),
+        history: &s.history,
+        selected: s.dash_selected.as_ref().map(|(a, i)| (a.as_str(), *i)),
+        range: s.dash_range,
+    };
+    let actions = dashboard::Actions {
+        refresh: || start_round(Trigger::RefreshNow),
+        sign_in,
+        select: |sel| ctx().app.update(move |s, _| s.dash_selected = sel),
+        set_range: |r| ctx().app.update(move |s, _| s.dash_range = r),
+        add_account: open_add_account,
+        credit: CREDIT,
+        escape: reset_spend::escape,
+    };
+    dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
+}
+
+/// The open Dashboard window, cleared when it closes.
+pub(super) static DASHBOARD: Mutex<Option<rune::WindowHandle>> = Mutex::new(None);
+
+/// Opens the Dashboard (popup button, tray menu), or brings the open one to the front.
+pub(super) fn open_dashboard() {
+    let mut open = lock(&DASHBOARD);
+    if let Some(h) = open.as_ref() {
+        h.focus();
+        return;
+    }
+    let spec = rune::SharedWindowSpec::new("dashboard", "Headroom", dashboard::SIZE, dashboard_view)
+        .min_size(dashboard::MIN_SIZE)
+        // A standard titled window (the app's popup uses none).
+        .chrome(rune::Chrome {
+            full_size_content: false,
+            ..Default::default()
+        })
+        .on_close(|_, _| *lock(&DASHBOARD) = None);
+    let h = ctx().app.open_shared_window(spec);
+    h.focus();
+    eprintln!("headroom: Dashboard opened");
+    *open = Some(h);
+    drop(open);
+    start_round(Trigger::PopupOpen);
+}
+
+/// The popup's model for the shown Snapshot; the Dashboard draws the same one.
+pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
+    let retry_at = |id: &str| s.retry_at.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
+    let broken_since = |id: &str| s.broken_since.iter().find(|(a, _)| a == id).map(|(_, t)| *t);
+    // Provider sections in the order of their first Account in the user's order, then the rest.
+    let mut order: Vec<ProviderId> = Vec::new();
+    for p in shown
+        .iter()
+        .flat_map(|snap| snap.accounts.iter().map(|a| a.provider))
+        .chain(PROVIDERS)
+    {
+        if !order.contains(&p) {
+            order.push(p);
+        }
+    }
+    view::model(&view::Input {
+        snapshot: shown,
+        last_ok: &s.last_ok,
+        retry_at: &retry_at,
+        broken_since: &broken_since,
+        reading: s.reading > 0,
+        interval_secs: s.interval.as_secs(),
+        order: &order,
+        now: now(),
+        renewals: &s.renewals,
+        today: view::today(),
+        h24: headroom::clock::uses_24h(),
+        sign_in: &SIGN_IN,
+        thresholds: *lock(&THRESHOLDS),
+    })
+}
+
+/// The user's Account order (Settings drag; state store), read at launch and after each change.
+pub(super) static ACCOUNT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The user's warn and critical thresholds (Settings → Alerts), read at launch and after each change.
+pub(super) static THRESHOLDS: Mutex<headroom_core::AlertThresholds> =
+    Mutex::new(headroom_core::AlertThresholds::DEFAULT);
+
+/// The chosen appearance (settings): 0 System, 1 Light, 2 Dark.
+pub(super) static APPEARANCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Reads the Account order and the appearance from the store into the statics the views read.
+pub(super) fn load_view_settings(store: &Store) {
+    match store.accounts() {
+        Ok(a) => *lock(&ACCOUNT_ORDER) = a.into_iter().map(|a| a.id.to_string()).collect(),
+        Err(e) => eprintln!("headroom: {e}"),
+    }
+    match store.settings() {
+        Ok(s) => {
+            *lock(&THRESHOLDS) = headroom_core::AlertThresholds::from_percents(&s.thresholds)
+                .unwrap_or(headroom_core::AlertThresholds::DEFAULT);
+            let v = match s.appearance {
+                headroom_core::Appearance::System => 0,
+                headroom_core::Appearance::Light => 1,
+                headroom_core::Appearance::Dark => 2,
+            };
+            APPEARANCE.store(v, std::sync::atomic::Ordering::Relaxed);
+        }
+        Err(e) => eprintln!("headroom: {e}"),
+    }
+}
+
+/// The Snapshot's Accounts in the user's order; Accounts the order does not name keep theirs, last.
+pub(super) fn in_user_order(mut snap: Snapshot) -> Snapshot {
+    let order = lock(&ACCOUNT_ORDER);
+    snap.accounts
+        .sort_by_key(|a| order.iter().position(|id| *id == a.id).unwrap_or(usize::MAX));
+    snap
+}
+
+/// Light or dark, and whether the popup sits over macOS vibrancy. Test-endpoint builds take
+/// HEADROOM_APPEARANCE=light|dark (opaque, for screenshots of both modes on one machine).
+pub(super) fn appearance(system_dark: bool) -> (bool, bool) {
+    #[cfg(feature = "test-endpoints")]
+    match std::env::var("HEADROOM_APPEARANCE").as_deref() {
+        Ok("dark") => return (true, false),
+        Ok("light") => return (false, false),
+        _ => {}
+    }
+    let chosen = match APPEARANCE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => headroom_core::Appearance::Light,
+        2 => headroom_core::Appearance::Dark,
+        _ => headroom_core::Appearance::System,
+    };
+    let dark = chosen.is_dark(system_dark);
+    // The popover material follows the system appearance: a forced other one draws opaque.
+    (dark, cfg!(target_os = "macos") && dark == system_dark)
+}
+
+/// Test-endpoints builds: HEADROOM_TEST_KEEP_POPUP=1 keeps the popup open when it loses focus, so
+/// an e2e run that clicks inside it survives other windows (or a locked screen) taking focus.
+pub(super) fn keep_popup_open() -> bool {
+    #[cfg(feature = "test-endpoints")]
+    if std::env::var("HEADROOM_TEST_KEEP_POPUP").is_ok_and(|v| v == "1") {
+        return true;
+    }
+    false
+}
+
+/// Opens the popup. `token`: the activation token the tray host forwarded with the click
+/// (`ProvideXdgActivationToken`), so the window manager lets the popup take focus.
+pub(super) fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32, token: Option<String>) {
+    app.update(|s, _| s.popup_focus = PopupFocus::Opened);
+    match rect {
+        Some(rect) => {
+            let icon = place::Rect::from_xywh(rect);
+            let displays: Vec<(place::Rect, f32)> = rune::displays()
+                .iter()
+                .map(|d| {
+                    let r = place::Rect {
+                        x: d.position.0,
+                        y: d.position.1,
+                        w: i32::try_from(d.size.0).unwrap_or(i32::MAX),
+                        h: i32::try_from(d.size.1).unwrap_or(i32::MAX),
+                    };
+                    (r, d.scale as f32)
+                })
+                .collect();
+            let bounds: Vec<place::Rect> = displays.iter().map(|(r, _)| *r).collect();
+            let px = |points: f32, scale: f32| (points * scale).round() as i32;
+            match place::display_of(icon, &bounds) {
+                Some(display) => {
+                    let scale = displays.iter().find(|(r, _)| *r == display).map_or(scale, |(_, s)| *s);
+                    let p = place::near_icon(
+                        icon,
+                        display,
+                        (px(POPUP_WIDTH, scale), px(POPUP_HEIGHT, scale)),
+                        px(4.0, scale),
+                    );
+                    // Content-fit resizes keep the edge next to the icon fixed.
+                    let anchor = match p.side {
+                        place::Side::Below => ResizeAnchor::Top,
+                        place::Side::Above => ResizeAnchor::Bottom,
+                    };
+                    app.update(move |_, tx| tx.set_resize_anchor(anchor));
+                    eprintln!("headroom: popup {:?} of the tray icon on display {display:?}", p.side);
+                    app.set_position(p.origin);
+                }
+                None => {
+                    eprintln!(
+                        "headroom: no display holds the tray icon ({} displays known)",
+                        bounds.len()
+                    );
+                    app.set_position(place::below_icon(icon, px(POPUP_WIDTH, scale), px(4.0, scale)));
+                }
+            }
+        }
+        None => app.place(
+            DisplayTarget::Primary,
+            OverlayPlacement::Edge {
+                edge: ScreenEdge::Top,
+                margin: 8.0,
+                align: Align::End,
+                inset: 8.0,
+            },
+        ),
+    }
+    eprintln!(
+        "headroom: popup opened, tray rect {rect:?}, activation token {}",
+        if token.is_some() { "forwarded" } else { "none" }
+    );
+    match token {
+        Some(token) => app.activate(token),
+        None => {
+            app.open();
+            // No token: ask for focus too (X11 _NET_ACTIVE_WINDOW); a blur before focus keeps it open.
+            app.focus();
+        }
+    }
+    start_round(Trigger::PopupOpen);
+}
+
+/// Opens the Settings window (tray menu Settings…, the popup's Settings button).
+pub(super) fn open_settings() {
+    ctx().app.update(|_, tx| settings::open(tx, settings::Tab::Accounts));
+}
+
+/// Opens Settings with the Add account sheet (the no-accounts state's button).
+pub(super) fn open_add_account() {
+    ctx()
+        .app
+        .update(|_, tx| settings::open_with(tx, settings::Tab::Accounts, true));
+}

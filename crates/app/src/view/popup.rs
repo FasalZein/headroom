@@ -1,0 +1,278 @@
+//! The popup's elements: header, notices, Account sections, first-fetch skeleton and the whole popup.
+
+use super::*;
+
+pub(super) fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink, actions: &Actions) -> El {
+    let (title, sub) = match &m.header {
+        Header::FirstFetch => (FIRST_FETCH.to_owned(), FIRST_FETCH_SUB.to_owned()),
+        Header::NoAccounts => (NO_ACCOUNTS.to_owned(), NO_ACCOUNTS_SUB.to_owned()),
+        Header::Offline { since } => (
+            "Offline".to_owned(),
+            match since {
+                Some(t) => format!("Showing values from {t}. Retrying {}.", every(m.interval_secs)),
+                None => format!("No saved values yet. Retrying {}.", every(m.interval_secs)),
+            },
+        ),
+        Header::Limits { over, next_refill } => (
+            match over {
+                0 => all_under(m.thresholds),
+                1 => format!("1 limit over {}%", m.thresholds.warn()),
+                n => format!("{n} limits over {}%", m.thresholds.warn()),
+            },
+            next_refill.clone().unwrap_or_default(),
+        ),
+    };
+    let refresh = if matches!(m.header, Header::Offline { .. }) {
+        hairline::button_sm("refresh", "Retry now", ink)
+    } else {
+        hairline::icon_button("refresh", "↻", "Refresh now", ink)
+    };
+    let mut text_col = col()
+        .key("summary")
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
+        .child(label(title, ty::SUMMARY, ink.ink).key("summary-title"));
+    if !sub.is_empty() {
+        text_col = text_col.child(label(sub, ty::BODY, ink.muted).key("summary-sub").wrap());
+    }
+    if let Some(s) = sign_in {
+        text_col = text_col.child(label(s.to_owned(), ty::SMALL, ink.fill_t).key("sign-in").wrap());
+    }
+    if m.header == Header::NoAccounts {
+        text_col = text_col.child(row().pt(8.0).child(close_after::<S>(
+            add_account_button("add-account", ink),
+            actions.add_account,
+        )));
+    }
+    row()
+        .key("header")
+        .w_full()
+        .px(space::INSET)
+        .pt(14.0)
+        .pb(12.0)
+        .gap(space::ITEM)
+        .child(text_col)
+        .child(press::<S>(refresh, actions.refresh))
+}
+
+pub(super) fn notice_el<S: 'static>(key: &str, n: &Notice, ink: &Ink, actions: &Actions) -> El {
+    let r = row()
+        .key(key.to_owned())
+        .w_full()
+        .gap(space::ITEM)
+        .items_center()
+        .py(2.0);
+    match n {
+        Notice::LoginExpired { ago, fix, sign_in } => {
+            let line = match ago {
+                Some(ago) => format!("⚠ Login expired {ago}. {fix}"),
+                None => format!("⚠ Login expired. {fix}"),
+            };
+            let r = r.child(label(line, ty::SMALL, ink.crit_t).grow(1.0).shrink().wrap());
+            match *sign_in {
+                Some(p) => {
+                    let f = actions.sign_in;
+                    r.child(
+                        hairline::button_sm(&format!("{key}-sign-in"), "Sign in", ink).on_press_tx(
+                            move |_: &mut S, tx: &mut Tx| {
+                                tx.close_window();
+                                f(p);
+                            },
+                        ),
+                    )
+                }
+                None => r,
+            }
+        }
+        Notice::Error { text, try_again } => {
+            let r = r.child(label(text.clone(), ty::SMALL, ink.crit_t).grow(1.0).shrink().wrap());
+            if *try_again {
+                r.child(press::<S>(
+                    hairline::button_sm(&format!("{key}-retry"), "Try again", ink),
+                    actions.refresh,
+                ))
+            } else {
+                r
+            }
+        }
+    }
+}
+
+pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actions) -> El {
+    let k = &a.id;
+    let mut name = row()
+        .grow(1.0)
+        .shrink()
+        .gap(6.0)
+        .items_center()
+        .child(label(a.label.clone(), ty::NAME, ink.ink).single_line().truncate());
+    let detail = match &a.plan {
+        Some(plan) => format!("{plan} · {}", a.source),
+        None => a.source.to_owned(),
+    };
+    name = name.child(
+        label(detail, ty::SMALL, ink.muted)
+            .key(format!("acct-{k}-detail"))
+            .single_line(),
+    );
+    let mut c = col().key(format!("acct-{k}")).w_full().gap(0.0).child(
+        row()
+            .key(format!("acct-{k}-head"))
+            .w_full()
+            .h(22.0)
+            .items_center()
+            .gap(space::ITEM)
+            .child(name)
+            .children(a.renews.clone().map(|r| {
+                label(r, ty::SMALL, ink.muted)
+                    .key(format!("acct-{k}-renews"))
+                    .single_line()
+            })),
+    );
+    if let Some(n) = &a.notice {
+        c = c.child(notice_el::<S>(&format!("acct-{k}-notice"), n, ink, actions));
+    }
+    for (i, l) in a.limits.iter().enumerate() {
+        c = c.child(hairline::limit_row(&format!("acct-{k}-w{i}"), l, ink));
+    }
+    if a.notice.is_none() && a.limits.is_empty() && a.balances.is_empty() {
+        c = c.child(label(NO_WINDOWS, ty::SMALL, ink.muted).key(format!("acct-{k}-none")));
+    }
+    for (i, b) in a.balances.iter().enumerate() {
+        c = c.child(
+            label(b.clone(), ty::SMALL, ink.muted)
+                .key(format!("acct-{k}-b{i}"))
+                .h(22.0)
+                .opacity(if a.notice.is_some() { hairline::STALE } else { 1.0 }),
+        );
+    }
+    if a.reset_credits.is_some() || a.spend.is_some() {
+        c = c.child(credit_el::<S>(a, a.reset_credits, "Use credit", ink, &actions.credit));
+    }
+    c
+}
+
+pub(super) fn first_fetch_el(ink: &Ink) -> El {
+    let mut c = col().key("skeleton").w_full().px(space::INSET).py(12.0).gap(6.0);
+    for i in 0..3 {
+        c = c.child(
+            row()
+                .key(format!("skel-{i}"))
+                .w_full()
+                .h(space::LIMIT_ROW_H)
+                .items_center()
+                .gap(space::ROW_GAP)
+                .child(hairline::skeleton(&format!("skel-{i}-l"), 60.0, 10.0, ink))
+                .child(row().grow(1.0).h(4.0).radius(2.0).fill(ink.track))
+                .child(hairline::skeleton(&format!("skel-{i}-p"), 28.0, 10.0, ink))
+                .child(hairline::skeleton(&format!("skel-{i}-r"), 52.0, 10.0, ink)),
+        );
+    }
+    c
+}
+
+/// The whole popup. `vibrancy`: the popup sits over the macOS popover material (`pop` fill);
+/// otherwise it is opaque `bg`. The Provider list scrolls past `max_list_h`; header and footer
+/// stay put.
+pub fn popup<S: 'static>(
+    m: &Model,
+    sign_in: Option<&str>,
+    ink: &Ink,
+    vibrancy: bool,
+    max_list_h: f32,
+    actions: &Actions,
+) -> El {
+    let mut root = col()
+        .key("popup")
+        .w_full()
+        .radius(space::RADIUS_POPUP)
+        .border(0.5, ink.hair)
+        // Opens with a fade (Rune makes it instant under Reduce Motion); closes with none.
+        .transition(Transition::opacity());
+    root = if vibrancy {
+        root.system_material(SystemMaterial::Popover).fill(ink.pop)
+    } else {
+        root.fill(ink.bg)
+    };
+    root = root
+        .on_escape({
+            let escape = actions.escape;
+            // The Accounts whose panel is on screen and can be cancelled.
+            let shown: Vec<String> = m
+                .sections
+                .iter()
+                .flat_map(|s| &s.accounts)
+                .filter(|a| {
+                    a.spend
+                        .as_ref()
+                        .is_some_and(|s| !matches!(s, SpendView::Resetting { .. } | SpendView::Held { .. }))
+                })
+                .map(|a| a.id.clone())
+                .collect();
+            move |_: &mut S, tx: &mut Tx| {
+                if !escape(&shown) {
+                    tx.close_window();
+                }
+            }
+        })
+        .child(header_el::<S>(m, sign_in, ink, actions));
+    if m.header == Header::FirstFetch {
+        root = root
+            .child(hairline::hairline("hair-top", ink))
+            .child(first_fetch_el(ink));
+    }
+    let mut list = col()
+        .key("providers")
+        .w_full()
+        .max_h(max_list_h)
+        .scroll(ScrollSpec::default());
+    for s in &m.sections {
+        list = list.child(hairline::hairline(&format!("hair-{}", s.provider.key()), ink));
+        let mut sec = col()
+            .key(format!("prov-{}", s.provider.key()))
+            .w_full()
+            .px(space::INSET)
+            .pt(12.0)
+            .pb(12.0)
+            .gap(space::ITEM)
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(hairline::monogram(s.provider.name(), ink))
+                    .child(
+                        label(s.provider.name(), ty::PROVIDER, ink.ink).key(format!("prov-{}-name", s.provider.key())),
+                    ),
+            );
+        for (i, a) in s.accounts.iter().enumerate() {
+            if i > 0 {
+                sec = sec.child(hairline::hairline(&format!("hair-{}", a.id), ink));
+            }
+            sec = sec.child(account_el::<S>(a, ink, actions));
+        }
+        list = list.child(sec);
+    }
+    root.child(list).child(hairline::hairline("hair-foot", ink)).child(
+        row()
+            .key("footer")
+            .w_full()
+            .px(space::INSET)
+            .py(10.0)
+            .items_center()
+            .gap(space::ITEM)
+            .child(
+                label(m.footer.clone(), ty::SMALL, ink.muted)
+                    .key("footer-updated")
+                    .grow(1.0),
+            )
+            .child(close_after::<S>(
+                hairline::button_sm("dashboard", "Dashboard", ink),
+                actions.dashboard,
+            ))
+            .child(close_after::<S>(
+                hairline::button_sm("settings", "Settings", ink),
+                actions.settings,
+            )),
+    )
+}
