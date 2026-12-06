@@ -112,8 +112,8 @@ ubuntu-latest for every push and pull request.
   A read that panics finishes as an unexpected response (`catch_unwind`), never stuck in Reading. `tightest` is the tray's Usage Window selection.
 - App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
-  read). Tray items come from settings at launch (`tray_mode`, `pinned`); changing them needs a restart until the
-  Settings window lands. With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
+  read). Tray items come from settings (`tray_mode`, `pinned`); `settings_changed()` rebuilds them and applies the refresh
+  interval at once when the Settings window saves (no restart). With no Account stored yet, one Tightest item shows (docs/design.md "No accounts: one meter item").
 - Notifications: core `notify` (one fn per rule; `Notifier::observe` → `Alert`s with a `LedgerKey`; `notify_each`
   marks each in the store's notification ledger and posts it before marking the next), app `notices.rs` (rune-notify
   post after every published read; a click opens the popup with that Account first). At launch the Notifier is rebuilt
@@ -133,6 +133,22 @@ ubuntu-latest for every push and pull request.
   posts reach UNUserNotificationCenter but no banner shows until the owner allows it in System Settings.
   Windows/Linux evidence: `gh workflow run notify-evidence.yml` (crates/app/examples/notify_probe.rs; Linux under
   dunst on Xvfb).
+- Settings window (#22, #23): `crates/app/src/settings.rs`, its own Rune window opened with `rune::open_window`
+  (key `settings`) from the tray menu Settings… or the popup's Settings button; one `AppHandle` kept in a static, so a
+  second open shows the same window. Every change saves to the store at once and calls main.rs `settings_changed()`
+  (interval, tray items, then a RefreshNow round so hidden Accounts, labels, thresholds and Renewal Dates reach the
+  popup, tray, notifications and feed); `publish` calls `settings::refresh` so the list follows reads and sign-ins.
+  The tray menu is Open Headroom · Settings… · Refresh now · Quit (the Add account items moved into the sheet).
+  Validation: core `AlertThresholds` (1 ≤ warn < critical ≤ 100) and `lead_days` (0–366), Hegel properties in
+  crates/core/tests/alerts_properties.rs. Hidden Accounts are left out of the Usage Feed too (publish filters first).
+  Launch at login: `rune::set_login_item` (in-memory with `RUNE_LOGIN_ITEM=memory`; never run live yet).
+  Test builds: `HEADROOM_TEST_SETTINGS=accounts|alerts|general|add` opens Settings at launch.
+  `scripts/e2e-settings-macos.sh <out-dir> [page…]`: each page light + dark from a seeded store.
+  `scripts/settings-driver.sh` (sourced; `HR_PID`, `HR_OUT`) + `scripts/window-bounds.swift`: click/type/shot by
+  window-relative points. Other workers' Headroom windows can sit over the default Settings position and take the
+  clicks: move ours first (System Events `set position of window 1` of the pid's process). A click on a
+  non-key window can be eaten as the focus click: click the title bar (600, 8) first. A real keychain write from an
+  unsigned debug build can raise a SecurityAgent prompt that blocks the sign-in thread: use `RUNE_CREDENTIALS=memory`.
 - `scripts/fake-codex-server.py <port> <dir>`: fake Codex usage endpoint driven by `<dir>/control.json` (status, used,
   retry_after, shape, reset_at) that logs every request to `<dir>/requests.log`.
 - `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute

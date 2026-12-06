@@ -14,6 +14,7 @@ mod device_sign_in;
 mod grok_sign_in;
 mod notices;
 mod place;
+mod settings;
 mod view;
 
 use std::sync::{Mutex, OnceLock};
@@ -148,6 +149,11 @@ fn poll(s: &mut Popup, _: f64, tx: &mut Tx) -> bool {
         for font in hairline::FONTS {
             eprintln!("headroom: font families {:?}", tx.add_font(font));
         }
+        // Test builds: HEADROOM_TEST_SETTINGS=accounts|alerts|general|add opens Settings at launch.
+        #[cfg(feature = "test-endpoints")]
+        if let Ok(page) = std::env::var("HEADROOM_TEST_SETTINGS") {
+            settings::open_page(tx, &page);
+        }
     }
     let now = Instant::now();
     let due = match s.next_due {
@@ -219,7 +225,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         dashboard: open_dashboard,
         // The Settings window is a separate ticket; until it lands the button closes the popup
         // and says so in the log.
-        settings: || eprintln!("headroom: Settings requested; the Settings window is not built yet"),
+        settings: open_settings,
     };
     view::popup::<Popup>(
         &model,
@@ -313,6 +319,8 @@ fn sign_in(p: ProviderId) {
         ProviderId::Cursor => sign_in_cursor(),
         ProviderId::Copilot => sign_in_copilot(),
         ProviderId::Grok => grok_sign_in::sign_in_grok(),
+        ProviderId::Devin => add_devin_account(),
+        p if device_sign_in::ITEMS.iter().any(|(_, q)| *q == p) => device_sign_in::sign_in(p),
         other => eprintln!("headroom: {}: no in-app sign-in", other.name()),
     }
 }
@@ -640,6 +648,11 @@ fn start_round(trigger: Trigger) {
         let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
         let (amp, muse) = (device_sign_in::amp(), device_sign_in::muse());
         let signed_openrouter = OpenRouterProvider::with_env_key(None);
+        #[cfg(feature = "test-endpoints")]
+        let signed_openrouter = match std::env::var("HEADROOM_OPENROUTER_BASE_URL") {
+            Ok(url) => signed_openrouter.with_base_url(url),
+            Err(_) => signed_openrouter,
+        };
         let readers = headroom::signed_in::Readers {
             claude: &claude,
             cursor: &cursor,
@@ -685,9 +698,13 @@ fn publish(built: Built) {
             status_word(&a.status)
         );
     }
-    write_feed(&snapshot);
     let mut hidden = Vec::new();
     let mut renewals = Vec::new();
+    if let Some(store) = lock(&c.store).as_ref() {
+        hidden = hidden_ids(store);
+    }
+    // Hidden Accounts stay out of the Usage Feed as out of the popup and the tray.
+    write_feed(&view::without_hidden(&snapshot, &hidden));
     if let Some(store) = lock(&c.store).as_ref() {
         match store.record_read(&snapshot) {
             Ok(()) => eprintln!("headroom: stored Snapshot taken at {}", snapshot.taken_at.0),
@@ -724,6 +741,7 @@ fn publish(built: Built) {
         s.broken_since = broken_since;
         s.renewals = renewals;
     });
+    settings::refresh(None);
 }
 
 /// The tray text for one item: the tightest Usage Window's percent used among the shown Accounts
@@ -1005,66 +1023,10 @@ fn main() {
     {
         unreachable!("CTX is set once, in main");
     }
-    for (i, target) in targets.into_iter().enumerate() {
-        let id = match target {
-            TrayTarget::Provider(p) => format!("{BUNDLE_ID}.{}", p.key()),
-            TrayTarget::Tightest => format!("{BUNDLE_ID}.tightest"),
-        };
-        let spec = TraySpec::new(id, "Headroom", tray_icon())
-            .tooltip(match target {
-                TrayTarget::Provider(p) => format!("Headroom · {}", p.name()),
-                TrayTarget::Tightest => "Headroom · tightest limit".into(),
-            })
-            .menu(
-                [
-                    TrayItem::action("open", "Open Headroom"),
-                    TrayItem::action("refresh", "Refresh now"),
-                    TrayItem::action("dashboard", "Open Dashboard"),
-                    TrayItem::Separator,
-                    TrayItem::action("add-claude", "Add account: Claude"),
-                    TrayItem::action("add:codex", "Add account: Codex"),
-                    TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
-                    TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
-                    TrayItem::action("add:grok", "Add account: Grok"),
-                    TrayItem::action("add:devin", "Add account: Devin"),
-                ]
-                .into_iter()
-                .chain(device_sign_in::ITEMS.map(|(id, p)| TrayItem::action(id, format!("Add account: {}", p.name()))))
-                .chain([TrayItem::Separator, TrayItem::action("quit", "Quit")])
-                .collect(),
-            );
-        let tray = Tray::new(spec, move |event| {
-            let c = ctx();
-            match event {
-                TrayEvent::Menu(id) if id == "quit" => c.app.quit(),
-                TrayEvent::Menu(id) if id == "refresh" => start_round(Trigger::RefreshNow),
-                TrayEvent::Menu(id) if id == "dashboard" => open_dashboard(),
-                TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
-                TrayEvent::Menu(id) if id == "add:copilot" => sign_in_copilot(),
-                TrayEvent::Menu(id) if id == "add:grok" => grok_sign_in::sign_in_grok(),
-                TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(),
-                TrayEvent::Menu(id) if id == "add:codex" => add_codex_account(),
-                TrayEvent::Menu(id) if id == "add:devin" => add_devin_account(),
-                TrayEvent::Menu(id) if let Some((_, p)) = device_sign_in::ITEMS.iter().find(|(i, _)| *i == id) => {
-                    device_sign_in::sign_in(*p)
-                }
-                TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
-                    let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
-                    open_popup(&c.app, rect, scale);
-                }
-                _ => {}
-            }
-        });
-        match tray {
-            Ok(tray) => {
-                eprintln!("headroom: tray item {target:?} shown, rect {:?}", tray.rect());
-                // Until the first read: no fresh reading (docs/design.md, First fetch).
-                tray.set_title("–");
-                lock(&ctx().trays).push((target, tray));
-            }
-            Err(e) => eprintln!("headroom: tray unavailable: {e}"),
-        }
-    }
+    SCALE
+        .set(scale)
+        .unwrap_or_else(|_| unreachable!("SCALE is set once, in main"));
+    build_trays(targets);
     notices::install(move |id| {
         let c = ctx();
         c.app.update(move |s, _| s.focus = Some(id));
@@ -1110,6 +1072,135 @@ fn tray_targets(settings: &headroom_core::Settings, store: Option<&Store>) -> Ve
             pinned.into_iter().map(TrayTarget::Provider).collect()
         }
     }
+}
+
+/// The primary display scale, read once at launch.
+static SCALE: OnceLock<f32> = OnceLock::new();
+
+fn scale() -> f32 {
+    SCALE.get().copied().unwrap_or(1.0)
+}
+
+/// Creates one tray item per target (Pinned providers or Tightest limit), replacing any shown.
+fn build_trays(targets: Vec<TrayTarget>) {
+    lock(&ctx().trays).clear();
+    for (i, target) in targets.into_iter().enumerate() {
+        let id = match target {
+            TrayTarget::Provider(p) => format!("{BUNDLE_ID}.{}", p.key()),
+            TrayTarget::Tightest => format!("{BUNDLE_ID}.tightest"),
+        };
+        let spec = TraySpec::new(id, "Headroom", tray_icon())
+            .tooltip(match target {
+                TrayTarget::Provider(p) => format!("Headroom · {}", p.name()),
+                TrayTarget::Tightest => "Headroom · tightest limit".into(),
+            })
+            .menu(
+                [
+                    TrayItem::action("open", "Open Headroom"),
+                    TrayItem::action("dashboard", "Open Dashboard"),
+                    TrayItem::action("settings", "Settings…"),
+                    TrayItem::action("refresh", "Refresh now"),
+                    TrayItem::Separator,
+                    TrayItem::action("quit", "Quit"),
+                ]
+                .into_iter()
+                .collect(),
+            );
+        let tray = Tray::new(spec, move |event| {
+            let c = ctx();
+            match event {
+                TrayEvent::Menu(id) if id == "quit" => c.app.quit(),
+                TrayEvent::Menu(id) if id == "refresh" => start_round(Trigger::RefreshNow),
+                TrayEvent::Menu(id) if id == "dashboard" => open_dashboard(),
+                TrayEvent::Menu(id) if id == "settings" => open_settings(),
+                TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
+                    let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
+                    open_popup(&c.app, rect, scale());
+                }
+                _ => {}
+            }
+        });
+        match tray {
+            Ok(tray) => {
+                eprintln!("headroom: tray item {target:?} shown, rect {:?}", tray.rect());
+                // Until the first read: no fresh reading (docs/design.md, First fetch).
+                tray.set_title("–");
+                lock(&ctx().trays).push((target, tray));
+            }
+            Err(e) => eprintln!("headroom: tray unavailable: {e}"),
+        }
+    }
+}
+
+/// Opens the Settings window (tray menu Settings…, the popup's Settings button).
+fn open_settings() {
+    ctx().app.update(|_, tx| settings::open(tx, settings::Tab::Accounts));
+}
+
+/// After the Settings window saved a change: applies the refresh interval and the tray mode at
+/// once (no restart) and publishes again, so hidden Accounts, labels, thresholds and Renewal
+/// Dates reach the popup, the tray text, notifications and the Usage Feed.
+fn settings_changed() {
+    let c = ctx();
+    let settings = match lock(&c.store).as_ref().map(Store::settings) {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => return eprintln!("headroom: {e}"),
+        None => return,
+    };
+    let interval = Duration::from_secs(u64::from(settings.refresh_interval.secs()));
+    c.app.update(move |s, tx| {
+        if s.interval != interval {
+            eprintln!("headroom: refresh every {}s", interval.as_secs());
+            s.interval = interval;
+            s.next_due = Some(Instant::now() + interval);
+            tx.wake_after(interval);
+        }
+    });
+    let targets = tray_targets(&settings, lock(&c.store).as_ref());
+    let shown: Vec<TrayTarget> = lock(&c.trays).iter().map(|(t, _)| *t).collect();
+    if shown != targets {
+        eprintln!("headroom: tray mode {:?}, items {targets:?}", settings.tray_mode);
+        build_trays(targets);
+    }
+    start_round(Trigger::RefreshNow);
+}
+
+/// Settings → Add account → an API-key Provider: reads usage once with the key, then keeps it in
+/// the keychain and the Account in the state store (core `sign_in_with_api_key`).
+fn sign_in_api_key(p: ProviderId, key: headroom_core::Secret) {
+    std::thread::spawn(move || {
+        let (openrouter, ollama, zai) = (
+            openrouter(),
+            headroom_providers::OllamaProvider::new(),
+            headroom_providers::ZaiProvider::new(),
+        );
+        let provider: &dyn headroom_core::ApiKeyProvider = match p {
+            ProviderId::OpenRouter => &openrouter,
+            ProviderId::Ollama => &ollama,
+            ProviderId::Zai => &zai,
+            other => return eprintln!("headroom: {}: no API-key sign-in", other.name()),
+        };
+        let result = match lock(&ctx().store).as_ref() {
+            Some(store) => headroom_core::sign_in_with_api_key(
+                provider,
+                key,
+                &DirectTransport::new(),
+                &system_store(),
+                store,
+                now(),
+            )
+            .map(|s| s.account.id.to_string())
+            .map_err(|e| e.to_string()),
+            None => Err("no state store".into()),
+        };
+        let line = match result {
+            Ok(id) => format!("Added {id}"),
+            Err(e) => e,
+        };
+        eprintln!("headroom: {line}");
+        settings::refresh(Some(line));
+        start_round(Trigger::RefreshNow);
+    });
 }
 
 #[cfg(test)]

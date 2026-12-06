@@ -4,6 +4,7 @@
 //! Usage Feed (spec, "Workspace and crates").
 
 pub mod account;
+pub mod alerts;
 pub mod http;
 pub mod notify;
 pub mod provider;
@@ -20,6 +21,7 @@ pub mod token_refresh;
 pub mod usage;
 
 pub use account::{AccountId, AccountRecord};
+pub use alerts::{AlertThresholds, lead_days};
 pub use http::{HttpRequest, HttpResponse, HttpTransport, RecordedTransport, TransportError};
 pub use provider::{
     ApiKeyProvider, DetectedAccount, DetectionError, KeyIdentity, KeyRead, Provider, ProviderError, ProviderId,
