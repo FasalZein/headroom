@@ -10,6 +10,19 @@ bin=${CARGO_TARGET_DIR:-target}/debug/headroom
 tmp=$(mktemp -d)
 printf '[{"t":0.3,"type":"key","name":"Tab"},{"t":0.5,"type":"key","name":"Tab"},{"t":0.7,"type":"key","name":"Tab"}]' >"$tmp/tab.json"
 printf '[{"t":0.3,"type":"key","name":"Escape"}]' >"$tmp/esc.json"
+# Four Tabs reach the popup's first Provider header (refresh, tab-0, tab-1, prov-…), then Shift+F10.
+printf '[{"t":0.3,"type":"key","name":"Tab"},{"t":0.4,"type":"key","name":"Tab"},{"t":0.5,"type":"key","name":"Tab"},{"t":0.6,"type":"key","name":"Tab"},{"t":0.8,"type":"key","name":"F10","shift":true}]' >"$tmp/menu-popup.json"
+# Five Tabs reach the Dashboard's first limit row (3 ranges, Refresh, row), then the Menu key.
+printf '[{"t":0.3,"type":"key","name":"Tab"},{"t":0.4,"type":"key","name":"Tab"},{"t":0.5,"type":"key","name":"Tab"},{"t":0.6,"type":"key","name":"Tab"},{"t":0.7,"type":"key","name":"Tab"},{"t":0.9,"type":"key","name":"ContextMenu"}]' >"$tmp/menu-dash.json"
+menu_open() { # <tree> <item title>: the keyboard opened a pop-up menu holding the item
+  python3 - "$1" "$2" <<'EOF' || { echo "FAIL: no menu with $2 in $1"; exit 1; }
+import json, sys
+m = json.load(open(sys.argv[1])).get("popupMenu") or {}
+titles = [i.get("title") for i in m.get("items", [])]
+print("menu:", titles)
+sys.exit(0 if m.get("open") and sys.argv[2] in titles else 1)
+EOF
+}
 run() { # <env assignment> <script> <tree>
   env -u OPENROUTER_API_KEY -u OPENAI_API_KEY -u ANTHROPIC_API_KEY HOME="$tmp/home" RUNE_DIRS_ROOT="$tmp/root" \
     RUNE_CREDENTIALS=memory RUNE_LOGIN_ITEM=memory RUNE_PERF_WARN=0 "$1" \
@@ -44,5 +57,9 @@ run HEADROOM_SNAP_POPUP=priority "$tmp/tab.json" "$out/popup.json"
 need "$out/popup.json" refresh tab-0 tab-1 dashboard settings footer-more
 run HEADROOM_SNAP_DASHBOARD=table "$tmp/tab.json" "$out/dashboard.json"
 need "$out/dashboard.json" dash-range-0 dash-refresh
+run HEADROOM_SNAP_POPUP=default "$tmp/menu-popup.json" "$out/popup-menu-key.json"
+menu_open "$out/popup-menu-key.json" "Unify accounts"
+run HEADROOM_SNAP_DASHBOARD=table "$tmp/menu-dash.json" "$out/dashboard-menu-key.json"
+menu_open "$out/dashboard-menu-key.json" "Hide"
 /bin/rm -rf "$tmp"
 echo "keyboard: ok"

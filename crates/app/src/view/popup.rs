@@ -137,8 +137,11 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                     .key(format!("acct-{k}-pinned"))
                     .single_line()
             }))
-            // Secondary click: the account menu (interact::account_menu); in-window on Linux
-            // (hairline::fallback_menu).
+            // Secondary click, or the Menu key / Shift+F10 while the header has focus (a Tab stop):
+            // the account menu (interact::account_menu); in-window on Linux (hairline::fallback_menu).
+            .focusable(true)
+            .role("group")
+            .label(format!("{}, actions: Shift+F10", a.label))
             .on_secondary_press(move |_: &mut S, at, tx| {
                 eprintln!("headroom: account menu open");
                 let entries = headroom::interact::account_menu(menu);
@@ -297,6 +300,10 @@ pub fn popup<S: 'static>(
                     .key(format!("prov-{}-head", s.provider.key()))
                     .gap(6.0)
                     .items_center()
+                    // A Tab stop: the Menu key / Shift+F10 opens the provider menu.
+                    .focusable(true)
+                    .role("group")
+                    .label(format!("{}, actions: Shift+F10", s.provider.name()))
                     .on_secondary_press(move |_: &mut S, at, tx| {
                         eprintln!("headroom: provider menu open {}", provider.key());
                         let entries = headroom::interact::provider_menu(provider, &prefs);

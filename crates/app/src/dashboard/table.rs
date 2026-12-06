@@ -587,7 +587,11 @@ mod stale_tests {
             let mut rt = rune::Runtime::new(st, view, (width, 600.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
             let has = |k: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(k) && !e.exiting);
-            assert_eq!(has("dash-acct-codex:a-w0-pace-words"), !narrow, "{width} drawer {selected}");
+            assert_eq!(
+                has("dash-acct-codex:a-w0-pace-words"),
+                !narrow,
+                "{width} drawer {selected}"
+            );
             assert!(has("dash-acct-codex:a-w0-reset") && has("dash-acct-codex:a-w0-label"));
         }
     }
