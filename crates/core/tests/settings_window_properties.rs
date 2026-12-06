@@ -57,7 +57,8 @@ fn pins_keep_at_most_three_in_pin_order(tc: TestCase) {
         } else {
             let got = store.set_pinned(&id, on).expect("pin");
             match (on, model.contains(&id)) {
-                (true, false) if model.len() >= headroom_core::MAX_PINNED => {
+                // docs/spec.md: "Up to 3 Accounts are pinned" (the documented cap, not the constant).
+                (true, false) if model.len() >= 3 => {
                     assert_eq!(got, Err(PinRefused::Full), "{model:?} + {id}")
                 }
                 (true, false) => {

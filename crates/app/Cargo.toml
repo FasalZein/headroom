@@ -28,6 +28,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+# Time Format Auto: the user's Windows time pattern (HKCU Control Panel\International sTimeFormat), safe API.
+windows-registry = "0.6.1"
+
 [dev-dependencies]
 hegeltest.workspace = true
 base64.workspace = true

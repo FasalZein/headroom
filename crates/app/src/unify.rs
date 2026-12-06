@@ -123,7 +123,6 @@ pub fn unify(accounts: &[CardAccount], now: UnixTime) -> Option<UnifiedCard> {
         })
         .collect();
     let mut plans: Vec<&String> = accounts.iter().filter_map(|a| a.plan.as_ref()).collect();
-    plans.dedup();
     plans.sort();
     plans.dedup();
     let credit_owners: Vec<(String, u32)> = accounts
