@@ -51,6 +51,8 @@ const SEG_W: f32 = 72.0;
 const REFRESH_W: f32 = 100.0;
 const CHART_W: f32 = DRAWER_W - 2.0 * SECTION;
 const CHART_H: f32 = 140.0;
+/// The burn chart's y-axis label gutter.
+const Y_GUTTER: f32 = 34.0;
 const LANE_NAME_W: f32 = 150.0;
 /// Rows listed per rail metric.
 const RAIL_ROWS: usize = 5;
@@ -76,6 +78,18 @@ pub struct Input<'a> {
     pub pinned: &'a [String],
     /// Providers with an in-app sign-in (the Account menu's Sign in again).
     pub sign_in: &'a [ProviderId],
+    /// Merged Accounts' credit owners: (merged id, each owner as its own AccountView, decorated
+    /// with its spend state). The drawer shows one Reset Credit panel per owner.
+    pub credit_owners: &'a [(String, Vec<AccountView>)],
+}
+
+/// The Accounts whose Reset Credit panels the drawer for `id` shows: the owners of a merged
+/// Account, else the Account itself.
+pub fn credit_accounts<'a>(input: &'a Input, a: &'a AccountView) -> Vec<&'a AccountView> {
+    match input.credit_owners.iter().find(|(m, _)| *m == a.id) {
+        Some((_, owners)) => owners.iter().collect(),
+        None => vec![a],
+    }
 }
 
 pub struct Actions {
@@ -202,12 +216,17 @@ pub fn window<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
                 .flat_map(|s| &s.accounts)
                 .find(|a| a.id == id)
         })
-        .filter(|a| {
-            a.spend
-                .as_ref()
-                .is_some_and(|s| !matches!(s, SpendView::Resetting { .. } | SpendView::Held { .. }))
+        .map(|a| {
+            credit_accounts(input, a)
+                .into_iter()
+                .filter(|a| {
+                    a.spend
+                        .as_ref()
+                        .is_some_and(|s| !matches!(s, SpendView::Resetting { .. } | SpendView::Held { .. }))
+                })
+                .map(|a| a.id.clone())
+                .collect()
         })
-        .map(|a| vec![a.id.clone()])
         .unwrap_or_default();
     let back = input.selected.map(|(id, i)| row_key(id, i));
     col()

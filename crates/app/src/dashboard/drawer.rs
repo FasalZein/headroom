@@ -66,18 +66,33 @@ pub(super) fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &In
         );
     };
     let start = reset.0 - dur as i64;
-    let x = |t: i64| ((t - start) as f32 / dur as f32).clamp(0.0, 1.0) * CHART_W;
+    // The plot sits right of a gutter for the y-axis labels (mockup: 100% · 80% · 50% · 0%).
+    const PW: f32 = CHART_W - Y_GUTTER;
+    let x = |t: i64| ((t - start) as f32 / dur as f32).clamp(0.0, 1.0) * PW;
     let y = |p: f64| CHART_H - (p.clamp(0.0, 100.0) as f32 / 100.0) * CHART_H;
     let t = input.model.thresholds;
     let level = Level::of(w.percent_used.value(), t);
     let color = ink.bar(level);
-    let mut c = row().key("dash-burn").w(CHART_W).h(CHART_H);
+    let mut c = row().key("dash-burn").w(PW).h(CHART_H);
     for p in [0.0, 50.0, 100.0] {
-        c = c.child(at(row().w(CHART_W).h(1.0).fill(ink.hair), 0.0, y(p)));
+        c = c.child(at(row().w(PW).h(1.0).fill(ink.hair), 0.0, y(p)));
+    }
+    let mut axis = col().key("dash-burn-y").w(Y_GUTTER).h(CHART_H);
+    let mut ticks = vec![0.0, 50.0, 100.0, f64::from(t.warn())];
+    ticks.dedup();
+    for p in ticks {
+        axis = axis.child(at(
+            label(format!("{}%", p.round()), ty::MICRO, ink.muted)
+                .w(Y_GUTTER - 6.0)
+                .align(Align::End)
+                .single_line(),
+            0.0,
+            (y(p) - 6.0).clamp(-6.0, CHART_H - 8.0),
+        ));
     }
     for (k, p) in [f64::from(t.warn()), f64::from(t.critical())].into_iter().enumerate() {
         let mut xs = 0.0;
-        while xs < CHART_W {
+        while xs < PW {
             c = c.child(at(
                 row()
                     .key(format!("dash-burn-th{k}-{xs}"))
@@ -90,14 +105,7 @@ pub(super) fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &In
             xs += 8.0;
         }
     }
-    c = c.children(dots(
-        "dash-burn-even",
-        (0.0, CHART_H),
-        (CHART_W, 0.0),
-        6.0,
-        1.5,
-        ink.muted,
-    ));
+    c = c.children(dots("dash-burn-even", (0.0, CHART_H), (PW, 0.0), 6.0, 1.5, ink.muted));
     let mut pts: Vec<(f32, f32)> = samples(input, account, &w.id)
         .iter()
         .filter(|s| s.0 >= start && s.0 <= input.now.0)
@@ -116,6 +124,30 @@ pub(super) fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &In
             8.0,
         ));
     }
+    // The shaded area under the used line: 2 pt columns from the line down to 0%.
+    let mut xs = 0.0f32;
+    while xs <= now.0 {
+        let top = pts.windows(2).find(|p| p[0].0 <= xs && xs <= p[1].0).map(|p| {
+            let f = if p[1].0 > p[0].0 {
+                (xs - p[0].0) / (p[1].0 - p[0].0)
+            } else {
+                1.0
+            };
+            p[0].1 + (p[1].1 - p[0].1) * f
+        });
+        if let Some(top) = top.filter(|t| *t < CHART_H) {
+            c = c.child(at(
+                row()
+                    .key(format!("dash-burn-area-{xs}"))
+                    .w(2.0)
+                    .h(CHART_H - top)
+                    .fill(color.alpha(0.12)),
+                xs,
+                top,
+            ));
+        }
+        xs += 2.0;
+    }
     for (k, pair) in pts.windows(2).enumerate() {
         c = c.children(dots(&format!("dash-burn-used{k}"), pair[0], pair[1], 1.5, 2.0, color));
     }
@@ -124,23 +156,27 @@ pub(super) fn burn_chart(input: &Input, account: &str, w: &UsageWindow, ink: &In
             Projection::RunsOut { at } => (x(at), y(100.0)),
             Projection::Lasts => {
                 let elapsed = (input.now.0 - start).max(1) as f64;
-                (CHART_W, y(w.percent_used.value() * dur as f64 / elapsed))
+                (PW, y(w.percent_used.value() * dur as f64 / elapsed))
             }
         };
         c = c.children(dots("dash-burn-proj", now, end, 5.0, 2.0, color));
     }
-    c = c.child(at(row().w(1.0).h(CHART_H).fill(ink.ink), now.0, 0.0)).child(at(
-        label("Now", ty::MICRO, ink.ink),
-        (now.0 + 4.0).min(CHART_W - 24.0),
+    c = c.child(at(row().w(1.0).h(CHART_H).fill(ink.muted), now.0, 0.0));
+    // "Now" sits above the plot, centred on the now line, so no line crosses it.
+    let now_label = row().key("dash-burn-now").w(PW).h(14.0).child(at(
+        label("Now", ty::MICRO, ink.ink).single_line(),
+        (now.0 - 10.0).clamp(0.0, PW - 22.0),
         0.0,
     ));
     col()
         .w(CHART_W)
         .gap(4.0)
-        .child(c)
+        .child(row().w(CHART_W).child(row().w(Y_GUTTER)).child(now_label))
+        .child(row().w(CHART_W).child(axis).child(c))
         .child(
             row()
                 .w(CHART_W)
+                .pl(Y_GUTTER)
                 .child(label(day_at(start), ty::MICRO, ink.muted).grow(1.0))
                 .child(label(format!("Refills {}", day_at(reset.0)), ty::MICRO, ink.muted)),
         )
@@ -235,6 +271,34 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
                         .truncate(),
                 ),
         );
+    // Reset Credit panels (docs/design.md, Row detail): the popup's panel, the same stored spend
+    // and confirm rules (crates/app/src/reset_spend.rs); a merged row shows one per owning
+    // Account, named. While a panel is open (credit list, confirm step, sending, an answer) it
+    // sits right under the figure, so the confirm step is in view at any drawer height; closed,
+    // its collapsed row sits after the facts as in the mockup.
+    let owners = credit_accounts(input, a);
+    let named = owners.len() > 1 || owners.first().is_some_and(|o| o.id != a.id);
+    let panels: Vec<El> = owners
+        .iter()
+        .filter(|o| o.can_spend && (o.reset_credits.is_some() || o.spend.is_some()))
+        .map(|o| {
+            let p = crate::view::credit_el::<S>(o, o.reset_credits, ink, &actions.credit);
+            if named {
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(label(o.label.clone(), ty::SMALL, ink.muted).single_line())
+                    .child(p)
+            } else {
+                p
+            }
+        })
+        .collect();
+    let open = owners.iter().any(|o| o.spend.is_some());
+    let mut panels = Some(panels);
+    if open {
+        c = c.children(panels.take().unwrap_or_default());
+    }
     let w = window_of(input, account, i);
     if let Some(w) = w {
         if let (Some(r), Some(d)) = (w.resets_at, w.duration_secs)
@@ -281,10 +345,8 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
         a.reset_credits.map_or_else(|| "0".into(), |n| n.to_string()),
     ));
     c = c.child(facts);
-    // "Use reset credit" when the Account has credits (docs/design.md, Row detail): the popup's
-    // panel, the same stored spend and confirm rules (crates/app/src/reset_spend.rs).
-    if a.can_spend && (a.reset_credits.is_some() || a.spend.is_some()) {
-        c = c.child(crate::view::credit_el::<S>(a, a.reset_credits, ink, &actions.credit));
+    if let Some(p) = panels {
+        c = c.children(p);
     }
     Some(c)
 }

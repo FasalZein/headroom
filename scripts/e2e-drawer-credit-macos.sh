@@ -9,7 +9,8 @@
 # 7. Row → expand → second row's Use → Reset now → one spend naming that row's credit (credit_0:
 # the fake's credits expire soonest-first in reverse id order), the stored pending spend cleared,
 # the Account read again. Nothing scrolls the drawer by hand: at the default window size the
-# confirm step opens below the window's bottom edge, and the app must scroll it into view.
+# collapsed row sits near the bottom edge, so an open panel moves right under the drawer's figure
+# (dashboard/drawer.rs) and the confirm step shows without scrolling.
 # Screenshots per step into <out-dir>.
 #   scripts/e2e-drawer-credit-macos.sh <out-dir>
 set -euo pipefail
@@ -59,7 +60,7 @@ click() {  # click <x> <y>: Dashboard window points (title bar 32 pt); a title-b
 escape() { front; "$bin/key" "$HR_PID" 53; sleep 1; }
 posts() { grep -c ' POST ' "$tmp/srv/requests.log" 2>/dev/null || true; }
 primary() { python3 scripts/find-button.py "$out/$1.png" primary >/dev/null 2>&1; }
-ROW=332; TOGGLE="800 720"
+ROW=332
 # Points in the Dashboard window: the drawer's right padding (no row under it: no hover fill) and the
 # column inside the drawer's right-aligned buttons, below the window header.
 PAD_X=1170; BTN_X=1150; BTN_MIN_Y=120
@@ -70,9 +71,17 @@ press_shot() { # <kind> <png name>: finds the button in the screenshot and click
   read -r id x y w h < <(win)
   front; "$bin/click" "$((x + xy[0]))" "$((y + xy[1]))"; sleep 1.5
 }
-expand() { # clicks the collapsed row, moves the pointer off it onto the drawer's chart (its hover fill reads as a button)
-  local id x y w h
-  click $TOGGLE; read -r id x y w h < <(win); "$bin/move" "$((x + 950))" "$((y + 470))"; sleep 0.8
+lists() { grep -c 'rate-limit-reset-credits' "$tmp/srv/requests.log" 2>/dev/null || true; }
+expand() { # clicks the collapsed row (its height moves with the drawer's layout: tries a few points,
+  # done once the credits are read), then moves the pointer into the drawer's right padding (a
+  # hover fill reads as a button)
+  local id x y w h before ty
+  before=$(lists)
+  for ty in 720 735 750 705; do
+    click 800 "$ty"
+    [ "$(lists)" -gt "$before" ] && break
+  done
+  read -r id x y w h < <(win); "$bin/move" "$((x + PAD_X))" "$((y + 300))"; sleep 0.8
 }
 # 1. The 5-hour row opens the drawer with the collapsed "2 reset credits ▸" row (no Use yet).
 click 300 $ROW; shot 01-drawer

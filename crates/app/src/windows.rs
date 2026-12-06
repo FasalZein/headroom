@@ -60,17 +60,53 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let prefs = *lock(&PREFS);
     let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
     // Privacy Mode and Unify Accounts apply before the model, so every part of the window agrees.
-    let shown = s.snapshot.as_ref().map(|snap| {
-        dashboard::displayed(
-            &in_user_order(view::without_hidden(snap, &s.hidden)),
-            &prefs,
-            &pinned,
-            now(),
-        )
-    });
+    let listed = s
+        .snapshot
+        .as_ref()
+        .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
+    let shown = listed
+        .as_ref()
+        .map(|snap| dashboard::displayed(snap, &prefs, &pinned, now()));
     let mut model = model_of(s, shown.as_ref());
     // The drawer shows the same Reset Credit panel as the popup (one stored spend per Account).
     reset_spend::decorate(&mut model);
+    // A merged row's credits: one panel per owning Account, under that Account's id, so Use
+    // spends the owner's credit (unify credit_owners) with the popup's spend state and rules.
+    let owners = listed
+        .as_ref()
+        .map(|snap| dashboard::credit_owners(snap, &prefs, now()))
+        .unwrap_or_default();
+    let mut proxies: Vec<(String, Vec<view::AccountView>)> = Vec::new();
+    for (merged, list) in owners {
+        let Some((provider, base)) = model
+            .sections
+            .iter()
+            .flat_map(|sec| sec.accounts.iter().map(move |a| (sec.provider, a)))
+            .find(|(_, a)| a.id == merged)
+        else {
+            continue;
+        };
+        let accounts = list
+            .iter()
+            .map(|(id, n)| {
+                let label = listed
+                    .as_ref()
+                    .and_then(|snap| snap.accounts.iter().find(|a| &a.id == id))
+                    .map_or_else(String::new, |a| headroom::interact::shown_name(&a.label, &prefs));
+                view::AccountView {
+                    id: id.clone(),
+                    label,
+                    reset_credits: Some(*n),
+                    spend: None,
+                    ..base.clone()
+                }
+            })
+            .collect();
+        let mut part = model.clone();
+        part.sections = vec![view::Section { provider, accounts }];
+        reset_spend::decorate(&mut part);
+        proxies.push((merged, part.sections.remove(0).accounts));
+    }
     let input = dashboard::Input {
         model: &model,
         shown: shown.as_ref(),
@@ -83,6 +119,7 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         prefs,
         pinned: &pinned,
         sign_in: &SIGN_IN,
+        credit_owners: &proxies,
     };
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),

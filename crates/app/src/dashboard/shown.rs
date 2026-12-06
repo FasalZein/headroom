@@ -16,22 +16,7 @@ pub fn unified_id(provider: headroom_core::ProviderId) -> String {
 /// The Snapshot the Dashboard draws: merged where Unify is on (Accounts whose read failed stay
 /// on their own, so a login problem still shows), names masked while Privacy Mode is on.
 pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: UnixTime) -> Snapshot {
-    let read: Vec<CardAccount> = s
-        .accounts
-        .iter()
-        .filter_map(|a| match &a.status {
-            AccountStatus::Ok(r) => Some(CardAccount {
-                id: a.id.clone(),
-                provider: a.provider,
-                label: a.label.clone(),
-                plan: r.subscription.clone(),
-                windows: r.windows.clone(),
-                reset_credits: r.reset_credits,
-                pinned: pinned.contains(&a.id),
-            }),
-            _ => None,
-        })
-        .collect();
+    let read = card_accounts(s, pinned);
     // A merged Account stands where its first member stood; the other members are left out.
     let mut merged: Vec<(String, AccountSnapshot)> = Vec::new();
     let mut absorbed: Vec<String> = Vec::new();
@@ -77,6 +62,38 @@ pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: Uni
         taken_at: s.taken_at,
         accounts,
     }
+}
+
+/// For each merged Account: (its id, each member Account with Reset Credits and its count). The
+/// drawer offers each owner's credits under the owner's name, so Use spends that Account's credit
+/// (`unify::UnifiedCard::credit_owners`).
+pub fn credit_owners(s: &Snapshot, prefs: &DisplayPrefs, now: UnixTime) -> Vec<(String, Vec<(String, u32)>)> {
+    unify::cards(&card_accounts(s, &[]), prefs.unify, now)
+        .into_iter()
+        .filter_map(|c| match c {
+            Card::Unified(c) => Some((unified_id(c.provider), c.credit_owners)),
+            Card::Single(_) => None,
+        })
+        .collect()
+}
+
+/// The read Accounts as `unify::cards` takes them.
+fn card_accounts(s: &Snapshot, pinned: &[String]) -> Vec<CardAccount> {
+    s.accounts
+        .iter()
+        .filter_map(|a| match &a.status {
+            AccountStatus::Ok(r) => Some(CardAccount {
+                id: a.id.clone(),
+                provider: a.provider,
+                label: a.label.clone(),
+                plan: r.subscription.clone(),
+                windows: r.windows.clone(),
+                reset_credits: r.reset_credits,
+                pinned: pinned.contains(&a.id),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -155,6 +172,7 @@ mod tests {
             ..DisplayPrefs::default()
         };
         let out = displayed(&s, &prefs, &[], UnixTime(NOW));
+        let owners = credit_owners(&s, &prefs, UnixTime(NOW));
         for a in &out.accounts {
             if prefs.privacy_mode {
                 assert_eq!(a.label, MASK, "{a:?}");
@@ -192,6 +210,26 @@ mod tests {
                 let mut got = ids(&after[0]);
                 got.sort();
                 assert_eq!(got, want);
+                // Each Account with Reset Credits owns its count; the merged row shows their sum.
+                let want_owners: Vec<(String, u32)> = before
+                    .iter()
+                    .filter_map(|a| match &a.status {
+                        AccountStatus::Ok(r) => r.reset_credits.map(|n| (a.id.clone(), n)),
+                        _ => None,
+                    })
+                    .collect();
+                let got_owners = owners
+                    .iter()
+                    .find(|(id, _)| *id == unified_id(p))
+                    .map(|(_, o)| o.clone())
+                    .unwrap_or_default();
+                assert_eq!(got_owners, want_owners, "{p:?} credit owners");
+                let merged_credits = match &after[0].status {
+                    AccountStatus::Ok(r) => r.reset_credits,
+                    _ => None,
+                };
+                let sum: u32 = want_owners.iter().map(|(_, n)| n).sum();
+                assert_eq!(merged_credits, (!want_owners.is_empty()).then_some(sum));
             } else {
                 assert_eq!(
                     after.iter().map(|a| &a.id).collect::<Vec<_>>(),
