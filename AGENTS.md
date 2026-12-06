@@ -128,7 +128,7 @@ ubuntu-latest for every push and pull request.
     (popup elements), `view/credit.rs` (`credit_el`, popup + Dashboard drawer), `view/shared.rs` (what popup and
     Dashboard share: `press`/`press_id`/`close_after`, `button_primary`, `add_account_button`, the first-fetch,
     no-accounts, no-windows and all-under copy).
-- App wiring (crates/app/src/main.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
+- App wiring (crates/app/src/main.rs; `publish` in round.rs, trays in tray.rs): one `Ctx` static (app handle, store, engine, trays). The interval timer is
   `AppSpec::poll` + `Tx::wake_after`; `AppHandle::wake()` before `app.run()` makes the first poll run (the launch
   read). Tray items come from settings (`tray_mode`, `pinned`); `settings_changed()` rebuilds them and applies the refresh
   interval at once when the Settings window saves (no restart); `publish` runs `sync_trays` too (on the UI thread:
@@ -156,7 +156,7 @@ ubuntu-latest for every push and pull request.
   posts reach UNUserNotificationCenter but no banner shows until the owner allows it in System Settings.
   Windows/Linux evidence: `gh workflow run notify-evidence.yml` (crates/app/examples/notify_probe.rs; Linux under
   dunst on Xvfb).
-- Settings window (#22, #23): `crates/app/src/settings.rs`, its own Rune window opened with `rune::open_window`
+- Settings window (#22, #23): `crates/app/src/settings.rs` + `settings/` (one module per tab, the Add account sheet), its own Rune window opened with `rune::open_window`
   (key `settings`) from the tray menu Settings… or the popup's Settings button; one `AppHandle` kept in a static, so a
   second open shows the same window. Every change saves to the store at once and calls main.rs `settings_changed()`
   (interval, tray items, then a RefreshNow round so hidden Accounts, labels, thresholds and Renewal Dates reach the
@@ -166,12 +166,12 @@ ubuntu-latest for every push and pull request.
   crates/core/tests/alerts_properties.rs. Hidden Accounts are left out of the Usage Feed too (publish filters first).
   Launch at login: `rune::set_login_item` (in-memory with `RUNE_LOGIN_ITEM=memory`; never run live yet).
   Test builds: `HEADROOM_TEST_SETTINGS=accounts|alerts|general|add` opens Settings at launch.
-  Since 2026-12-06 (second pass): schema 6 (migration 6) adds `settings.appearance` (system|light|dark; `appearance()` in main.rs
+  Since 2026-12-06 (second pass): schema 6 (migration 6) adds `settings.appearance` (system|light|dark; `appearance()` in windows.rs
   applies it to popup, Dashboard and Settings; test builds' HEADROOM_APPEARANCE still overrides it) and
   `accounts.position` (drag order; `Store::accounts` returns position order, unordered ones last by id; the popup
   and Dashboard sort through `in_user_order`). Pinned chips use `PinnedProviders::toggle` (Full → "Unpin one
   first", LastOne refused). The Renewal Date editor is rune-headless's DatePicker (workspace dep `rune-headless`,
-  same rev) styled with Hairline tokens, plus the typed field. Sign-in progress lines go through main.rs
+  same rev) styled with Hairline tokens, plus the typed field. Sign-in progress lines go through add_account.rs
   `sign_in_line` to the popup and the sheet (device codes show in both). API-key sign-in uses core
   `sign_in_with_api_key_then`: read and keychain write without the store lock. Refresh choices 1, 2, 5, 15, 30 min.
   `scripts/e2e-settings-actions-macos.sh <out-dir>`: the whole action flow with store/feed/ledger checks
@@ -219,17 +219,17 @@ ubuntu-latest for every push and pull request.
   colour roles light/dark, `ty` type roles, `space` steps, `Limit` + `limit_row`/`usage_bar` (the one limit row:
   label 88 · bar · % 34 · reset 70), `button_sm`, `hairline`, `skeleton`) and `headroom::limits` (pure: `Level`
   80/95 thresholds, `Pace`, `elapsed_share`, `countdown`, `reset_label`; Hegel properties in the module). The popup
-  is `crates/app/src/view.rs`: `model()` (pure) then `popup()`. Figures use JetBrains Mono v2.304 (crates/app/fonts,
+  is `crates/app/src/view.rs` + `view/`: `model()` (pure, view/model.rs) then `popup()` (view/popup.rs). Figures use JetBrains Mono v2.304 (crates/app/fonts,
   OFL; `hairline::FONTS`, registered with `Tx::add_font` on the first poll; `Family::Named("JetBrains Mono")`).
   Provider marks are neutral monograms (`hairline::monogram`), no brand logos. `headroom::clock::uses_24h()`: macOS
   AppleICUForce24/12HourTime, else the AppleLocale region (`rg=` override first). The popup's Sign in runs the tray
-  menu's sign-in (`main.rs` `sign_in`). Test-endpoints builds take `HEADROOM_APPEARANCE=light|dark` (opaque popup).
+  menu's sign-in (`add_account.rs` `sign_in`). Test-endpoints builds take `HEADROOM_APPEARANCE=light|dark` (opaque popup).
 - Refresh `Lifecycle::LoginBroken { since }` is set by `step` when the 401/403 read finishes (`Engine::login_broken_since`).
 - `scripts/e2e-popup-macos.sh <out-dir> [state ...]`: designed popup states in light and dark against the fake Codex
   server (control.json `delay`, `primary_reset_in`), captured with `screencapture -l <window id>` (scripts/window-id.swift)
   so other windows cannot cover the popup; then Escape and outside-click (scripts/click.swift) close checks. A popup
   open reads again only when the last read is over 30 s old (`POPUP_FRESH_SECS`): reopening sooner shows the old values.
-- Dashboard (#24, `crates/app/src/dashboard.rs`): a second window opened with Rune
+- Dashboard (#24, `crates/app/src/dashboard.rs` + `dashboard/`): a second window opened with Rune
   `AppHandle::open_shared_window(SharedWindowSpec)`; it shares the popup's state `Popup`, so every `app.update` (each
   published read) redraws it. It draws `view::model()` (the popup's model, without notification focus) plus
   `headroom::metrics` (by_status, ranked, next_resets, next_renewals; Hegel properties) and `headroom::calendar`
@@ -267,7 +267,7 @@ ubuntu-latest for every push and pull request.
   crates/providers/tests/fixtures/spend/herdr.json (requests, outcomes with `settled`, credit and per-kind grant choice).
   Differs from herdr on purpose: Headroom omits an empty ChatGPT-Account-Id header and sends its own User-Agent. App:
   `crates/app/src/reset_spend.rs` (panel state, worker thread, `resolve`: signed in > Proxy Hub > Detected; a broken hub
-  setting only matters to hub Accounts; main.rs `spend_hooks` copies store rows and reads the hub key from the keychain
+  setting only matters to hub Accounts; round.rs `spend_hooks` copies store rows and reads the hub key from the keychain
   after the store lock is dropped, never holding it across a network call or keychain read). Escape cancels the newest
   open panel among the Accounts on screen before it closes the popup. Never run a spend against a real endpoint in tests.
 - `scripts/e2e-reset-credit-macos.sh <out-dir>`: Reset Credit flow against the fake Codex server (`credits`, `consume`
