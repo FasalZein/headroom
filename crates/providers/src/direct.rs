@@ -24,10 +24,27 @@ impl DirectTransport {
         }
     }
 
-    /// For update downloads (ADR 0005): a 10-minute timeout and bodies up to 512 MB.
+    /// For the update check (ADR 0005): redirects are not followed, the updater follows them itself after it has
+    /// checked each target's host.
+    pub fn for_update_checks() -> Self {
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .into();
+        Self {
+            agent,
+            max_body: 10 * 1024 * 1024,
+        }
+    }
+
+    /// For update downloads (ADR 0005): a 10-minute timeout, bodies up to 512 MB, redirects not followed (the
+    /// updater checks each target's host first).
     pub fn for_downloads() -> Self {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(600)))
             .build()
             .into();

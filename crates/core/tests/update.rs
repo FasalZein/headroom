@@ -2,8 +2,8 @@
 //! the real GitHub), the SHA256SUMS + minisign check, and the update lifecycle.
 
 use headroom_core::update::{
-    Asset, Blocker, Channel, CheckOutcome, Effect, Event, Gen, Install, Offer, OfferFiles, TrustKey, UpdateError,
-    UpdateState, Updater, Version, build_version, check, download, msi_version, verify,
+    Asset, Blocker, Channel, CheckOutcome, Effect, Event, Gen, Hosts, Install, Offer, OfferFiles, Source, TrustKey,
+    UpdateError, UpdateState, Updater, Version, build_version, check, check_zip, download, msi_version, verify,
 };
 use headroom_core::{HttpResponse, RecordedTransport};
 use hegel::TestCase;
@@ -66,11 +66,19 @@ fn newer_release_is_offered_and_its_download_verifies() {
         release("v0.1.0", false, false, FILES),
     ]);
     let k = key("test.pub");
-    let o = check(&http, API, &v("0.1.0"), Channel::Stable, None, Install::MacApp, &k)
-        .unwrap()
-        .expect("offer");
+    let o = check(
+        &http,
+        &Source::test(API),
+        &v("0.1.0"),
+        Channel::Stable,
+        None,
+        Install::MacApp,
+        &k,
+    )
+    .unwrap()
+    .expect("offer");
     assert_eq!((o.version.to_string(), o.blocker), ("0.2.0".to_owned(), None));
-    let verified = download(&http, o.files.as_ref().unwrap(), &k)
+    let verified = download(&http, o.files.as_ref().unwrap(), &k, Hosts::TestServer)
         .unwrap()
         .verify(&k)
         .unwrap();
@@ -88,9 +96,17 @@ fn channel_draft_and_skip_rules() {
     ];
     let k = key("test.pub");
     let pick = |cur: &str, ch, skip: Option<Version>| {
-        check(&server(&list), API, &v(cur), ch, skip.as_ref(), Install::MacApp, &k)
-            .unwrap()
-            .map(|o| o.version.to_string())
+        check(
+            &server(&list),
+            &Source::test(API),
+            &v(cur),
+            ch,
+            skip.as_ref(),
+            Install::MacApp,
+            &k,
+        )
+        .unwrap()
+        .map(|o| o.version.to_string())
     };
     assert_eq!(pick("0.1.0", Channel::Stable, None).as_deref(), Some("0.2.0"));
     assert_eq!(pick("0.1.0", Channel::Beta, None).as_deref(), Some("0.3.0-beta.1"));
@@ -105,7 +121,7 @@ fn placeholder_key_notifies_but_refuses_to_install() {
     let http = server(&[release("v0.2.0", false, false, FILES)]);
     let o = check(
         &http,
-        API,
+        &Source::test(API),
         &v("0.1.0"),
         Channel::Stable,
         None,
@@ -116,7 +132,13 @@ fn placeholder_key_notifies_but_refuses_to_install() {
     .expect("offer");
     assert_eq!(o.blocker, Some(Blocker::PlaceholderKey));
     assert_eq!(
-        download(&http, o.files.as_ref().unwrap(), &TrustKey::Placeholder).unwrap_err(),
+        download(
+            &http,
+            o.files.as_ref().unwrap(),
+            &TrustKey::Placeholder,
+            Hosts::TestServer
+        )
+        .unwrap_err(),
         UpdateError::PlaceholderKey
     );
     assert_eq!(http.requests(), vec![API.to_owned()]);
@@ -133,7 +155,7 @@ fn tarball_and_unsigned_release_are_blocked() {
     let k = key("test.pub");
     let tar = check(
         &server(&[release("v0.2.0", false, false, FILES)]),
-        API,
+        &Source::test(API),
         &v("0.1.0"),
         Channel::Stable,
         None,
@@ -145,7 +167,7 @@ fn tarball_and_unsigned_release_are_blocked() {
     assert_eq!(tar.blocker, Some(Blocker::ManualInstall));
     let unsigned = check(
         &server(&[release("v0.2.0", false, false, &[ASSET, "SHA256SUMS"])]),
-        API,
+        &Source::test(API),
         &v("0.1.0"),
         Channel::Stable,
         None,
@@ -155,6 +177,194 @@ fn tarball_and_unsigned_release_are_blocked() {
     .unwrap()
     .unwrap();
     assert_eq!(unsigned.blocker, Some(Blocker::MissingAsset));
+}
+
+fn gh_release(asset_host: &str) -> String {
+    let n = |f: &str| {
+        format!(
+            r#"{{"name":"{f}","browser_download_url":"https://{asset_host}/FasalZein/headroom/releases/download/v0.2.0/{f}"}}"#
+        )
+    };
+    format!(
+        r#"[{{"tag_name":"v0.2.0","html_url":"https://{asset_host}/notes","draft":false,"prerelease":false,"assets":[{},{},{}]}}]"#,
+        n(ASSET),
+        n("SHA256SUMS"),
+        n("SHA256SUMS.minisig")
+    )
+}
+
+const GH_API: &str = "https://api.github.com/repos/FasalZein/headroom/releases?per_page=30";
+
+// First review P2 (URL policy): in production the release list may point only at GitHub's hosts: an asset or
+// release page elsewhere is no installable asset, and a release list or download on another host, or reached by
+// a redirect to one, is refused before any request there; a redirect to GitHub's download host is followed.
+#[test]
+fn update_requests_stay_on_github_hosts() {
+    let k = key("test.pub");
+    let run = |http: &RecordedTransport| {
+        check(
+            http,
+            &Source::github(),
+            &v("0.1.0"),
+            Channel::Stable,
+            None,
+            Install::MacApp,
+            &k,
+        )
+    };
+    let evil = RecordedTransport::new().respond(GH_API, HttpResponse::json(200, gh_release("evil.example")));
+    let o = run(&evil).unwrap().expect("offer");
+    assert_eq!((o.files.is_none(), o.blocker), (true, Some(Blocker::MissingAsset)));
+    assert_eq!(o.notes_url, "https://github.com/FasalZein/headroom/releases");
+    assert!(
+        check(
+            &evil,
+            &Source {
+                releases_url: "http://api.github.com/x".into(),
+                hosts: Hosts::GitHub
+            },
+            &v("0.1.0"),
+            Channel::Stable,
+            None,
+            Install::MacApp,
+            &k
+        )
+        .is_err()
+    );
+
+    let base = "https://github.com/FasalZein/headroom/releases/download/v0.2.0";
+    let redirect = |to: &str| HttpResponse {
+        status: 302,
+        headers: vec![("location".into(), to.into())],
+        body: Vec::new(),
+    };
+    let good = RecordedTransport::new()
+        .respond(GH_API, HttpResponse::json(200, gh_release("github.com")))
+        .respond(
+            format!("{base}/SHA256SUMS"),
+            HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: fixture("SHA256SUMS"),
+            },
+        )
+        .respond(
+            format!("{base}/SHA256SUMS.minisig"),
+            HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: fixture("SHA256SUMS.minisig"),
+            },
+        )
+        .respond(
+            format!("{base}/{ASSET}"),
+            redirect("https://objects.githubusercontent.com/a"),
+        )
+        .respond(
+            "https://objects.githubusercontent.com/a",
+            HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: fixture(ASSET),
+            },
+        );
+    let o = run(&good).unwrap().expect("offer");
+    assert_eq!(o.blocker, None);
+    let d = download(&good, o.files.as_ref().unwrap(), &k, Hosts::GitHub).expect("download over a GitHub redirect");
+    assert_eq!(d.verify(&k).expect("verifies").bytes(), &fixture(ASSET)[..]);
+
+    let bad = RecordedTransport::new()
+        .respond(format!("{base}/SHA256SUMS"), redirect("https://evil.example/sums"))
+        .respond(
+            "https://evil.example/sums",
+            HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: fixture("SHA256SUMS"),
+            },
+        );
+    assert!(matches!(
+        download(&bad, o.files.as_ref().unwrap(), &k, Hosts::GitHub),
+        Err(UpdateError::Fetch(_))
+    ));
+    assert!(
+        !bad.requests().iter().any(|u| u.contains("evil")),
+        "requested {:?}",
+        bad.requests()
+    );
+}
+
+/// A zip's central directory and end record (what [`check_zip`] reads), entries (name, unix mode).
+fn zip_of(entries: &[(&str, u32)]) -> Vec<u8> {
+    let mut cd = Vec::new();
+    for (name, mode) in entries {
+        let mut e = vec![0x50, 0x4b, 0x01, 0x02];
+        e.resize(46, 0);
+        e[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        e[38..42].copy_from_slice(&(mode << 16).to_le_bytes());
+        e.extend_from_slice(name.as_bytes());
+        cd.extend(e);
+    }
+    let mut end = vec![0x50, 0x4b, 0x05, 0x06];
+    end.resize(22, 0);
+    end[10..12].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+    end[12..16].copy_from_slice(&(cd.len() as u32).to_le_bytes());
+    cd.extend(end);
+    cd
+}
+
+// First review P2 (archive containment): an entry outside Headroom.app (absolute, "..", backslash, another top
+// folder) or any symlink refuses the archive before it is unpacked; ditto's own layout passes. Independent oracle.
+#[hegel::test(test_cases = 1000)]
+fn macos_zip_entries_stay_inside_the_app(tc: TestCase) {
+    let parts = [
+        "Headroom.app",
+        "Contents",
+        "MacOS",
+        "Headroom",
+        "..",
+        ".",
+        "__MACOSX",
+        "",
+        "a\\b",
+        "/etc",
+    ];
+    let mut entries: Vec<(String, u32)> = Vec::new();
+    for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(5)) {
+        let ids = tc.draw(
+            gs::vecs(gs::integers::<usize>().max_value(parts.len() - 1))
+                .min_size(1)
+                .max_size(4),
+        );
+        let mut name: Vec<&str> = ids.iter().map(|&i| parts[i]).collect();
+        if tc.draw(gs::booleans()) {
+            name.insert(0, "Headroom.app");
+        }
+        let mode = tc.draw(gs::sampled_from(vec![0o100644u32, 0o100755, 0o040755, 0o120777]));
+        entries.push((name.join("/"), mode));
+    }
+    let ok = |(n, m): &(String, u32)| {
+        let top = n.split('/').next() == Some("Headroom.app") || n.split('/').next() == Some("__MACOSX");
+        top && n.contains('/') && !n.contains('\\') && !n.split('/').any(|c| c == "..") && m & 0o170000 != 0o120000
+    };
+    let want = entries.iter().all(ok);
+    let refs: Vec<(&str, u32)> = entries.iter().map(|(n, m)| (n.as_str(), *m)).collect();
+    assert_eq!(check_zip(&zip_of(&refs)).is_ok(), want, "{entries:?}");
+}
+
+// First review P2: a real ditto-made archive passes, and bytes that are no zip do not.
+#[test]
+fn ditto_layout_passes_and_garbage_fails() {
+    assert!(
+        check_zip(&zip_of(&[
+            ("Headroom.app/", 0o040755),
+            ("Headroom.app/Contents/MacOS/Headroom", 0o100755),
+            ("__MACOSX/._Headroom.app", 0o100644)
+        ]))
+        .is_ok()
+    );
+    assert!(check_zip(b"not a zip").is_err());
+    assert!(check_zip(&zip_of(&[])).is_err());
 }
 
 // Requirement: refuse on any mismatch: a changed asset, a changed SHA256SUMS, a signature by another key, an asset

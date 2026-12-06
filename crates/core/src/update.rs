@@ -179,6 +179,117 @@ impl Install {
     }
 }
 
+/// Which hosts update requests may reach. Production: GitHub's API, its release pages and its download hosts, over
+/// HTTPS only, redirects included. A test build pointed at a fake release server allows that server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hosts {
+    GitHub,
+    /// The explicit test release server (test-endpoints builds only).
+    TestServer,
+}
+
+/// Where the release list comes from, and which hosts its files may be on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub releases_url: String,
+    pub hosts: Hosts,
+}
+
+impl Source {
+    /// GitHub's release list of Headroom.
+    pub fn github() -> Source {
+        Source {
+            releases_url: RELEASES_URL.to_owned(),
+            hosts: Hosts::GitHub,
+        }
+    }
+    /// A test release server at `url` (test-endpoints builds only).
+    pub fn test(url: &str) -> Source {
+        Source {
+            releases_url: url.to_owned(),
+            hosts: Hosts::TestServer,
+        }
+    }
+}
+
+/// The hosts GitHub serves the release list, the release pages and the release assets from.
+pub const GITHUB_HOSTS: [&str; 4] = [
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+impl Hosts {
+    /// Whether `url` may be requested (or opened, for release notes).
+    pub fn allows(self, url: &str) -> bool {
+        match self {
+            Hosts::TestServer => true,
+            Hosts::GitHub => {
+                let Some(rest) = url.strip_prefix("https://") else {
+                    return false;
+                };
+                let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+                GITHUB_HOSTS.contains(&host)
+            }
+        }
+    }
+}
+
+/// The largest SHA256SUMS or signature file read (they are a few lines).
+pub const MAX_METADATA_BYTES: usize = 64 * 1024;
+
+/// Checks a macOS update .zip before anything unpacks it: every entry lies inside `Headroom.app/` (or ditto's
+/// `__MACOSX/` metadata), with no absolute path, no `..` component, no backslash and no symlink, and the archive
+/// is a plain (not ZIP64) one whose central directory parses.
+pub fn check_zip(bytes: &[u8]) -> Result<(), String> {
+    let u16_at = |i: usize| -> Result<usize, String> {
+        bytes
+            .get(i..i + 2)
+            .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+            .ok_or_else(|| "the archive is cut short".to_owned())
+    };
+    let u32_at = |i: usize| -> Result<usize, String> {
+        bytes
+            .get(i..i + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+            .ok_or_else(|| "the archive is cut short".to_owned())
+    };
+    let lowest = bytes.len().saturating_sub(22 + 65535);
+    let eocd = (lowest..bytes.len().saturating_sub(21))
+        .rev()
+        .find(|&i| bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .ok_or("not a zip archive (no end of central directory)")?;
+    let (count, offset) = (u16_at(eocd + 10)?, u32_at(eocd + 16)?);
+    if count == 0xffff || offset == 0xffff_ffff {
+        return Err("ZIP64 archives are not accepted".to_owned());
+    }
+    if count == 0 {
+        return Err("the archive is empty".to_owned());
+    }
+    let mut at = offset;
+    for _ in 0..count {
+        if bytes.get(at..at + 4) != Some(&[0x50, 0x4b, 0x01, 0x02][..]) {
+            return Err(format!("bad central directory entry at {at}"));
+        }
+        let (name_len, extra, comment) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?);
+        let mode = (u32_at(at + 38)? >> 16) as u32;
+        let raw = bytes
+            .get(at + 46..at + 46 + name_len)
+            .ok_or("the archive is cut short")?;
+        let name = std::str::from_utf8(raw).map_err(|_| "an entry name is not UTF-8".to_owned())?;
+        let inside = name.starts_with("Headroom.app/") || name.starts_with("__MACOSX/");
+        if !inside || name.contains('\\') || name.split('/').any(|c| c == "..") {
+            return Err(format!("entry {name:?} lies outside Headroom.app"));
+        }
+        if mode & 0o170000 == 0o120000 {
+            return Err(format!("entry {name:?} is a symlink"));
+        }
+        at += 46 + name_len + extra + comment;
+    }
+    Ok(())
+}
+
 /// One downloadable file of a release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asset {
@@ -413,8 +524,9 @@ pub fn newest<'a>(
 }
 
 /// The offer for `release` on this install.
-pub fn offer(release: &Release, install: Install, key: &TrustKey) -> Offer {
-    let find = |n: &str| release.assets.iter().find(|a| a.name == n);
+pub fn offer(release: &Release, install: Install, key: &TrustKey, hosts: Hosts) -> Offer {
+    // An asset on a host the updater may not reach is no asset.
+    let find = |n: &str| release.assets.iter().find(|a| a.name == n && hosts.allows(&a.url));
     let files = match (
         find(&install.asset_name(&release.version)),
         find("SHA256SUMS"),
@@ -438,40 +550,76 @@ pub fn offer(release: &Release, install: Install, key: &TrustKey) -> Offer {
     };
     Offer {
         version: release.version.clone(),
-        notes_url: release.notes_url.clone(),
+        notes_url: if hosts.allows(&release.notes_url) {
+            release.notes_url.clone()
+        } else {
+            "https://github.com/FasalZein/headroom/releases".to_owned()
+        },
         files,
         blocker,
     }
 }
 
-fn get(http: &dyn HttpTransport, url: &str) -> Result<Vec<u8>, UpdateError> {
-    get_as(http, url, "Headroom-updater")
+/// GETs `url`, following up to 5 redirects by hand (the transport must not follow them): every URL, the first and
+/// each redirect target, must be one `hosts` allows.
+fn get(http: &dyn HttpTransport, url: &str, agent: &str, hosts: Hosts) -> Result<Vec<u8>, UpdateError> {
+    let mut url = url.to_owned();
+    for _ in 0..=5 {
+        if !hosts.allows(&url) {
+            return Err(UpdateError::Fetch(format!("{url} is not a GitHub release address")));
+        }
+        let req = HttpRequest::get(&url)
+            .header("User-Agent", agent)
+            .header("Accept", "application/vnd.github+json, */*");
+        let resp = http.send(&req).map_err(|e| UpdateError::Fetch(e.to_string()))?;
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+            let loc = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k == "location")
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| UpdateError::Fetch(format!("{url} redirected without a Location")))?;
+            url = if loc.starts_with('/') {
+                let origin_end = url.find("://").map_or(0, |i| i + 3);
+                let host_end = url[origin_end..].find('/').map_or(url.len(), |i| origin_end + i);
+                format!("{}{loc}", &url[..host_end])
+            } else {
+                loc
+            };
+            continue;
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(UpdateError::Fetch(format!("{url} answered HTTP {}", resp.status)));
+        }
+        return Ok(resp.body);
+    }
+    Err(UpdateError::Fetch(format!("too many redirects for {url}")))
 }
 
-fn get_as(http: &dyn HttpTransport, url: &str, agent: &str) -> Result<Vec<u8>, UpdateError> {
-    let req = HttpRequest::get(url)
-        .header("User-Agent", agent)
-        .header("Accept", "application/vnd.github+json, */*");
-    let resp = http.send(&req).map_err(|e| UpdateError::Fetch(e.to_string()))?;
-    if !(200..300).contains(&resp.status) {
-        return Err(UpdateError::Fetch(format!("{url} answered HTTP {}", resp.status)));
+fn get_metadata(http: &dyn HttpTransport, url: &str, hosts: Hosts) -> Result<Vec<u8>, UpdateError> {
+    let body = get(http, url, "Headroom-updater", hosts)?;
+    if body.len() > MAX_METADATA_BYTES {
+        return Err(UpdateError::Fetch(format!(
+            "{url} is larger than {MAX_METADATA_BYTES} bytes"
+        )));
     }
-    Ok(resp.body)
+    Ok(body)
 }
 
 /// One check: the release list at `releases_url`, then the offer for this install, if any.
 pub fn check(
     http: &dyn HttpTransport,
-    releases_url: &str,
+    source: &Source,
     current: &Version,
     channel: Channel,
     skipped: Option<&Version>,
     install: Install,
     key: &TrustKey,
 ) -> Result<Option<Offer>, UpdateError> {
+    let (releases_url, hosts) = (source.releases_url.as_str(), source.hosts);
     // The User-Agent names the running version (the e2e release server reads it after a relaunch).
-    let releases = parse_releases(&get_as(http, releases_url, &format!("Headroom-updater/{current}"))?)?;
-    Ok(newest(&releases, current, channel, skipped).map(|r| offer(r, install, key)))
+    let releases = parse_releases(&get(http, releases_url, &format!("Headroom-updater/{current}"), hosts)?)?;
+    Ok(newest(&releases, current, channel, skipped).map(|r| offer(r, install, key, hosts)))
 }
 
 /// Downloaded but not yet verified files of an offer.
@@ -491,15 +639,20 @@ impl Downloaded {
 }
 
 /// Downloads the offer's SHA256SUMS, its signature and the asset. Refuses at once with the placeholder key.
-pub fn download(http: &dyn HttpTransport, files: &OfferFiles, key: &TrustKey) -> Result<Downloaded, UpdateError> {
+pub fn download(
+    http: &dyn HttpTransport,
+    files: &OfferFiles,
+    key: &TrustKey,
+    hosts: Hosts,
+) -> Result<Downloaded, UpdateError> {
     if matches!(key, TrustKey::Placeholder) {
         return Err(UpdateError::PlaceholderKey);
     }
     Ok(Downloaded {
-        sums: get(http, &files.sums_url)?,
-        signature: get(http, &files.signature_url)?,
+        sums: get_metadata(http, &files.sums_url, hosts)?,
+        signature: get_metadata(http, &files.signature_url, hosts)?,
         name: files.asset.name.clone(),
-        bytes: get(http, &files.asset.url)?,
+        bytes: get(http, &files.asset.url, "Headroom-updater", hosts)?,
     })
 }
 

@@ -77,7 +77,7 @@ pub fn start() {
         }
     };
     let packaged = packaged();
-    APPIMAGE_ID.get_or_init(|| std::env::var_os("APPIMAGE").and_then(|p| ident(Path::new(&p)).ok()));
+    APPIMAGE_ID.get_or_init(|| appimage().and_then(|p| ident(&p).ok()));
     if cfg!(windows) {
         remove_old_stages();
     }
@@ -211,12 +211,21 @@ fn key() -> TrustKey {
     TrustKey::embedded()
 }
 
-fn releases_url() -> String {
+/// The hosts update requests may reach: GitHub's, or the explicit test release server.
+fn hosts() -> update::Hosts {
+    #[cfg(feature = "test-endpoints")]
+    if std::env::var_os("HEADROOM_TEST_RELEASES_URL").is_some() {
+        return update::Hosts::TestServer;
+    }
+    update::Hosts::GitHub
+}
+
+fn source() -> update::Source {
     #[cfg(feature = "test-endpoints")]
     if let Ok(u) = std::env::var("HEADROOM_TEST_RELEASES_URL") {
-        return u;
+        return update::Source::test(&u);
     }
-    update::RELEASES_URL.to_owned()
+    update::Source::github()
 }
 
 /// This binary's version: the release tag's version when the build had one (pre-release suffix included).
@@ -239,11 +248,33 @@ fn this_install() -> Option<Install> {
             .join("Programs")
             .join("Headroom");
         exe.starts_with(programs).then_some(Install::WindowsMsi)
-    } else if std::env::var_os("APPIMAGE").is_some() {
+    } else if appimage().is_some() {
         Some(Install::LinuxAppImage { arch: arch() })
     } else {
         Some(Install::LinuxTarball { arch: arch() })
     }
+}
+
+/// The AppImage this process runs from: `APPIMAGE` and `APPDIR` (set by the AppImage runtime) name a file with the
+/// AppImage magic (`AI\x02` at offset 8) and a folder this executable lies in. An `APPIMAGE` inherited by a
+/// tarball install (started from inside an AppImage's session) does not count.
+pub(crate) fn appimage_of(appimage: Option<&OsStr>, appdir: Option<&OsStr>, exe: &Path) -> Option<PathBuf> {
+    let path = PathBuf::from(appimage?);
+    let appdir = Path::new(appdir?).canonicalize().ok()?;
+    let mut magic = [0u8; 11];
+    std::fs::File::open(&path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .ok()?;
+    (path.is_absolute() && magic[8..] == *b"AI\x02" && exe.starts_with(&appdir)).then_some(path)
+}
+
+fn appimage() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    appimage_of(
+        std::env::var_os("APPIMAGE").as_deref(),
+        std::env::var_os("APPDIR").as_deref(),
+        &exe,
+    )
 }
 
 /// The Headroom.app around a macOS executable (…/Headroom.app/Contents/MacOS/headroom).
@@ -284,8 +315,8 @@ fn run(effect: Effect) {
                     });
                 };
                 let found = update::check(
-                    &DirectTransport::new(),
-                    &releases_url(),
+                    &DirectTransport::for_update_checks(),
+                    &source(),
                     &current(),
                     channel,
                     skipped.as_ref(),
@@ -302,7 +333,7 @@ fn run(effect: Effect) {
         Effect::StartDownload { generation, offer } => {
             std::thread::spawn(move || {
                 let r = match &offer.files {
-                    Some(f) => update::download(&DirectTransport::for_downloads(), f, &key()),
+                    Some(f) => update::download(&DirectTransport::for_downloads(), f, &key(), hosts()),
                     None => Err(update::UpdateError::NotListed(offer.version.to_string())),
                 };
                 let result = r
@@ -469,6 +500,7 @@ fn update_log() -> PathBuf {
 
 /// Unpacks the verified .zip into a new private stage next to the app: `<stage>/unpacked/Headroom.app`, a real bundle.
 pub(crate) fn stage_mac(parent: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    update::check_zip(bytes).map_err(|e| format!("{name}: {e}"))?;
     let (stage, ()) = with_stage(parent, |stage| {
         let zip = stage.join(name);
         write_new(&zip, bytes, 0o600)?;
@@ -529,13 +561,28 @@ fn install(v: &Verified, install: Install) -> Result<(), String> {
             })
         }
         Install::LinuxAppImage { .. } => {
-            let path = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("APPIMAGE is not set")?);
+            let path = appimage().ok_or("Headroom is not running from an AppImage")?;
+            let dir = path.parent().ok_or("the AppImage has no folder")?;
+            // The relaunch waits for this process to exit (one Headroom at a time): a helper copied out of the
+            // AppImage (its mount or extraction goes away with this process) starts the new file then.
+            let (stage, helper) = with_stage(dir, |stage| {
+                let helper = stage.join("headroom-update");
+                std::fs::copy(&exe, &helper).map_err(|e| format!("copy the update helper: {e}"))?;
+                Ok(helper)
+            })?;
             let launched = APPIMAGE_ID.get().cloned().flatten();
-            replace_file(&path, v.bytes(), launched.as_deref())?;
-            std::process::Command::new(&path)
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("installed, but the relaunch failed: {e}"))
+            let r = replace_file(&path, v.bytes(), launched.as_deref()).and_then(|()| {
+                let args: [OsString; 3] = [
+                    "run".into(),
+                    path.clone().into_os_string(),
+                    stage.clone().into_os_string(),
+                ];
+                spawn_helper(&helper, &args).map_err(|e| format!("installed, but the relaunch failed: {e}"))
+            });
+            if r.is_err() {
+                let _ = std::fs::remove_dir_all(&stage);
+            }
+            r
         }
         Install::LinuxTarball { .. } => Err("a .tar.gz install is updated by hand".to_owned()),
     }
@@ -669,6 +716,16 @@ pub fn helper_main(args: &[OsString]) -> i32 {
                         .map_err(|e| format!("run open: {e}"))
                         .and_then(|s| if s.success() { Ok(()) } else { Err(format!("open: {s}")) })
                 })
+            }
+            ("run", [path, stage]) => {
+                let (path, stage) = (Path::new(path), Path::new(stage));
+                // The stage holds only this helper's copy (unlinking a running program is fine on Linux).
+                helper_stage(path, stage)?;
+                let _ = std::fs::remove_dir_all(stage);
+                std::process::Command::new(path)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("installed, but the relaunch failed: {e}"))
             }
             ("msi", [msi, sha, exe]) => {
                 let sha = sha.to_str().ok_or("bad digest argument")?;
@@ -996,6 +1053,57 @@ mod tests {
         let dir = temp("headroom-unpack");
         assert!(stage_mac(&dir, "Headroom-9.9.9-macos-universal.zip", b"not a zip").is_err());
         assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 0, "a stage is left");
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    // Second review (AppImage recognition): only a file with the AppImage magic, named by APPIMAGE, while this
+    // executable lies in APPDIR, is an AppImage install; an APPIMAGE inherited by a tarball install is not.
+    #[test]
+    fn appimage_needs_magic_and_appdir() {
+        let dir = temp("headroom-appimage");
+        let file = dir.join("Headroom.AppImage");
+        let mut bytes = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
+        bytes.extend([0u8; 32]);
+        std::fs::write(&file, &bytes).expect("appimage");
+        let appdir = dir.join("mount");
+        std::fs::create_dir_all(appdir.join("usr/bin")).expect("appdir");
+        let appdir = appdir.canonicalize().expect("canon");
+        let inside = appdir.join("usr/bin/headroom");
+        let (f, a) = (Some(file.as_os_str()), Some(appdir.as_os_str()));
+        assert_eq!(appimage_of(f, a, &inside), Some(file.clone()));
+        assert_eq!(
+            appimage_of(f, a, Path::new("/opt/headroom/headroom")),
+            None,
+            "tarball with inherited APPIMAGE"
+        );
+        assert_eq!(appimage_of(f, None, &inside), None);
+        std::fs::write(dir.join("plain"), [0u8; 64]).expect("plain");
+        assert_eq!(
+            appimage_of(Some(dir.join("plain").as_os_str()), a, &inside),
+            None,
+            "no magic"
+        );
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    // First review P2 (archive containment): a zip with an entry outside Headroom.app is refused before any stage
+    // or unpack happens.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn escaping_zip_is_refused_before_staging() {
+        let dir = temp("headroom-zipslip");
+        let mut z = vec![0x50, 0x4b, 0x01, 0x02];
+        z.resize(46, 0);
+        z[28] = 10;
+        z.extend_from_slice(b"../evil.sh");
+        let mut end = vec![0x50, 0x4b, 0x05, 0x06];
+        end.resize(22, 0);
+        end[10] = 1;
+        end[12] = 56;
+        z.extend(end);
+        let e = stage_mac(&dir, "Headroom-9.9.9-macos-universal.zip", &z).expect_err("refused");
+        assert!(e.contains("outside Headroom.app"), "{e}");
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 0, "a stage was made");
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
