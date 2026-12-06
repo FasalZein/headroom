@@ -1,9 +1,10 @@
 //! Spending a Reset Credit (ticket #27): the requests herdr's usage-limits mod sends
 //! (providers/claude.js and codex.js `spend`, lib/resets.js outcome tables), as pure request
-//! builders and answer mappers plus the reads that pick the Reset Credit. The lifecycle (confirm,
-//! retry with the same key) is headroom_core::spend; nothing here runs without it.
+//! builders and answer mappers plus the reads that list the Reset Credits per kind (one Offer per
+//! kind, chosen as herdr's chooseGrant / chooseCredit). The lifecycle (confirm, the stored key reused
+//! on retry) is headroom_core::spend; nothing here runs without it.
 
-use headroom_core::spend::{Answer, SpendKey, SpendTarget};
+use headroom_core::spend::{Answer, CreditKind, Offer, Pending};
 use headroom_core::{HttpRequest, HttpResponse, HttpTransport, Secret, UnixTime};
 use serde_json::{Value, json};
 
@@ -90,36 +91,108 @@ pub mod claude {
             .then(|| org.to_owned())
     }
 
-    /// The grant to spend from a usage body's cedar_ember block (herdr chooseGrant over every
-    /// kind): usable now, not paused, resets left, not ended; next_grant_id first, else the one
-    /// that ends first.
-    pub fn choose_grant(usage: &Value, now: UnixTime) -> Option<String> {
+    /// A grant's kind (herdr claudeKind): gives_back_weekly → Fable, else its type, else the windows
+    /// it clears (five_hour and seven_day → Full).
+    pub fn grant_kind(g: &Value) -> Option<CreditKind> {
+        if g.get("gives_back_weekly") == Some(&Value::Bool(true)) {
+            return Some(CreditKind::Fable);
+        }
+        match g.get("type").and_then(Value::as_str) {
+            Some("session") => return Some(CreditKind::Session),
+            Some("weekly") => return Some(CreditKind::Weekly),
+            Some("full") => return Some(CreditKind::Full),
+            _ => {}
+        }
+        let clears: Vec<&str> = g.get("clears")?.as_array()?.iter().filter_map(Value::as_str).collect();
+        let five = clears.iter().any(|c| c.starts_with("five_hour"));
+        let seven = clears.iter().any(|c| c.starts_with("seven_day"));
+        match (five, seven) {
+            (true, true) => Some(CreditKind::Full),
+            (true, false) => Some(CreditKind::Session),
+            (false, true) => Some(CreditKind::Weekly),
+            _ => None,
+        }
+    }
+
+    struct Grant {
+        id: String,
+        kind: CreditKind,
+        left: f64,
+        ends: i64,
+        usable: bool,
+    }
+
+    fn live_grants(usage: &Value, now: UnixTime) -> Option<(Vec<Grant>, Option<String>)> {
         let cedar = usage.get("cedar_ember")?;
         if cedar.get("eligible") != Some(&Value::Bool(true)) {
             return None;
         }
-        let mut fits: Vec<(i64, String)> = cedar
+        let grants = cedar
             .get("grants")?
             .as_array()?
             .iter()
-            .filter(|g| g.get("usable_now") == Some(&Value::Bool(true)) && g.get("paused") != Some(&Value::Bool(true)))
-            .filter(|g| g.get("resets_left").and_then(Value::as_f64).unwrap_or(0.0) >= 1.0)
             .filter_map(|g| {
-                let id = g.get("id")?.as_str()?;
-                let ends = epoch(g.get("ends_at"))?;
-                (ends > now.0 && valid(id, 40, false)).then(|| (ends, id.to_owned()))
+                Some(Grant {
+                    id: g.get("id")?.as_str()?.to_owned(),
+                    kind: grant_kind(g)?,
+                    left: g.get("resets_left").and_then(Value::as_f64).unwrap_or(0.0),
+                    ends: epoch(g.get("ends_at"))?,
+                    usable: g.get("usable_now") == Some(&Value::Bool(true))
+                        && g.get("paused") != Some(&Value::Bool(true)),
+                })
             })
+            .filter(|g| g.left >= 1.0 && g.ends > now.0)
             .collect();
-        let next = cedar.get("next_grant_id").and_then(Value::as_str);
-        if let Some(n) = next.filter(|n| fits.iter().any(|(_, id)| id == n)) {
-            return Some(n.to_owned());
-        }
-        fits.sort();
-        fits.into_iter().next().map(|(_, id)| id)
+        Some((
+            grants,
+            cedar.get("next_grant_id").and_then(Value::as_str).map(str::to_owned),
+        ))
     }
 
-    /// Reads the profile (organization) and usage (grants) to find the Reset Credit to spend.
-    pub fn prepare(base: &str, token: &Secret, http: &dyn HttpTransport, now: UnixTime) -> Result<SpendTarget, Answer> {
+    /// The grant of `kind` to spend (herdr chooseGrant): usable now, not paused, resets left, not
+    /// ended; next_grant_id first, else the one that ends first.
+    pub fn choose_grant(usage: &Value, kind: CreditKind, now: UnixTime) -> Option<String> {
+        let (grants, next) = live_grants(usage, now)?;
+        let mut fits: Vec<&Grant> = grants
+            .iter()
+            .filter(|g| g.kind == kind && g.usable && valid(&g.id, 40, false))
+            .collect();
+        if let Some(n) = next.filter(|n| fits.iter().any(|g| &g.id == n)) {
+            return Some(n);
+        }
+        fits.sort_by_key(|g| g.ends);
+        fits.first().map(|g| g.id.clone())
+    }
+
+    /// One Offer per kind that has a grant to spend, in herdr's kind order, with that kind's count
+    /// (resets left on its live grants, herdr resetKinds) and the chosen grant's end.
+    pub fn offers(usage: &Value, org: &str, now: UnixTime) -> Vec<Offer> {
+        let Some((grants, _)) = live_grants(usage, now) else {
+            return Vec::new();
+        };
+        CreditKind::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let credit = choose_grant(usage, kind, now)?;
+                let ends_at = grants.iter().find(|g| g.id == credit).map(|g| g.ends);
+                let count = grants
+                    .iter()
+                    .filter(|g| g.kind == kind)
+                    .map(|g| g.left.floor() as u32)
+                    .sum();
+                Some(Offer {
+                    kind,
+                    org: Some(org.to_owned()),
+                    credit,
+                    count,
+                    ends_at,
+                })
+            })
+            .collect()
+    }
+
+    /// Reads the profile (organization) and usage (grants): the Account's Offers. Reads only.
+    pub fn list(base: &str, token: &Secret, http: &dyn HttpTransport, now: UnixTime) -> Result<Vec<Offer>, Answer> {
         let profile = get_json(
             http,
             &headers(HttpRequest::get(format!("{base}/api/oauth/profile")), token),
@@ -133,20 +206,13 @@ pub mod claude {
                 token,
             ),
         )?;
-        let credit =
-            choose_grant(&usage, now).ok_or_else(|| Answer::Refused("no Reset Credit is usable now".into()))?;
-        Ok(SpendTarget { org: Some(org), credit })
+        Ok(offers(&usage, &org, now))
     }
 
     /// POST organizations/{org}/reset_rate_limits {program: cedar_ember, grant_id, request_id}.
-    pub fn spend_request(
-        base: &str,
-        token: &Secret,
-        target: &SpendTarget,
-        key: &SpendKey,
-    ) -> Result<HttpRequest, String> {
-        let org = target.org.as_deref().ok_or("a Claude spend needs the organization")?;
-        let body = json!({"program": "cedar_ember", "grant_id": target.credit, "request_id": key.as_str()});
+    pub fn spend_request(base: &str, token: &Secret, p: &Pending) -> Result<HttpRequest, String> {
+        let org = p.offer.org.as_deref().ok_or("a Claude spend needs the organization")?;
+        let body = json!({"program": "cedar_ember", "grant_id": p.offer.credit, "request_id": p.key.as_str()});
         Ok(headers(
             HttpRequest::post(
                 format!("{base}/api/organizations/{org}/reset_rate_limits"),
@@ -175,8 +241,8 @@ pub mod claude {
         })
     }
 
-    pub fn spend(base: &str, token: &Secret, target: &SpendTarget, key: &SpendKey, http: &dyn HttpTransport) -> Answer {
-        match spend_request(base, token, target, key) {
+    pub fn spend(base: &str, token: &Secret, p: &Pending, http: &dyn HttpTransport) -> Answer {
+        match spend_request(base, token, p) {
             Err(e) => Answer::Refused(e),
             Ok(r) => match send(http, &r) {
                 Ok(resp) => outcome(resp.status, &resp.body, map_answer),
@@ -202,31 +268,37 @@ pub mod codex {
         }
     }
 
+    fn live(doc: &Value, now: UnixTime) -> Option<Vec<(i64, String)>> {
+        Some(
+            doc.get("credits")?
+                .as_array()?
+                .iter()
+                .filter(|c| c.get("status").is_none_or(|s| s.is_null() || s == "available"))
+                .filter_map(|c| {
+                    let id = c.get("id")?.as_str()?;
+                    let ends = epoch(c.get("expires_at")).unwrap_or(i64::MAX);
+                    (ends > now.0 && valid(id, 80, true)).then(|| (ends, id.to_owned()))
+                })
+                .collect(),
+        )
+    }
+
     /// The credit to spend from a wham/rate-limit-reset-credits body (herdr codexCreditsOf +
     /// chooseCredit): available, not expired, the one that expires first.
     pub fn choose_credit(doc: &Value, now: UnixTime) -> Option<String> {
-        let mut fits: Vec<(i64, String)> = doc
-            .get("credits")?
-            .as_array()?
-            .iter()
-            .filter(|c| c.get("status").is_none_or(|s| s.is_null() || s == "available"))
-            .filter_map(|c| {
-                let id = c.get("id")?.as_str()?;
-                let ends = epoch(c.get("expires_at")).unwrap_or(i64::MAX);
-                (ends > now.0 && valid(id, 80, true)).then(|| (ends, id.to_owned()))
-            })
-            .collect();
+        let mut fits = live(doc, now)?;
         fits.sort();
         fits.into_iter().next().map(|(_, id)| id)
     }
 
-    pub fn prepare(
+    /// Codex credits are one kind (Full: the 5-hour and weekly limits). Reads only.
+    pub fn list(
         base: &str,
         token: &Secret,
         account: Option<&str>,
         http: &dyn HttpTransport,
         now: UnixTime,
-    ) -> Result<SpendTarget, Answer> {
+    ) -> Result<Vec<Offer>, Answer> {
         let doc = get_json(
             http,
             &headers(
@@ -235,19 +307,24 @@ pub mod codex {
                 account,
             ),
         )?;
-        let credit = choose_credit(&doc, now).ok_or_else(|| Answer::Refused("no Reset Credit is available".into()))?;
-        Ok(SpendTarget { org: None, credit })
+        let count = live(&doc, now).map_or(0, |l| l.len() as u32);
+        Ok(choose_credit(&doc, now)
+            .map(|credit| Offer {
+                kind: CreditKind::Full,
+                org: None,
+                ends_at: live(&doc, now)
+                    .and_then(|l| l.into_iter().find(|(_, id)| *id == credit).map(|(e, _)| e))
+                    .filter(|e| *e != i64::MAX),
+                credit,
+                count,
+            })
+            .into_iter()
+            .collect())
     }
 
     /// POST wham/rate-limit-reset-credits/consume {credit_id, redeem_request_id}.
-    pub fn spend_request(
-        base: &str,
-        token: &Secret,
-        account: Option<&str>,
-        target: &SpendTarget,
-        key: &SpendKey,
-    ) -> HttpRequest {
-        let body = json!({"credit_id": target.credit, "redeem_request_id": key.as_str()});
+    pub fn spend_request(base: &str, token: &Secret, account: Option<&str>, p: &Pending) -> HttpRequest {
+        let body = json!({"credit_id": p.offer.credit, "redeem_request_id": p.key.as_str()});
         headers(
             HttpRequest::post(
                 format!("{base}/backend-api/wham/rate-limit-reset-credits/consume"),
@@ -269,15 +346,8 @@ pub mod codex {
         })
     }
 
-    pub fn spend(
-        base: &str,
-        token: &Secret,
-        account: Option<&str>,
-        target: &SpendTarget,
-        key: &SpendKey,
-        http: &dyn HttpTransport,
-    ) -> Answer {
-        match send(http, &spend_request(base, token, account, target, key)) {
+    pub fn spend(base: &str, token: &Secret, account: Option<&str>, p: &Pending, http: &dyn HttpTransport) -> Answer {
+        match send(http, &spend_request(base, token, account, p)) {
             Ok(resp) => outcome(resp.status, &resp.body, map_answer),
             Err(a) => a,
         }

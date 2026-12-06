@@ -126,6 +126,11 @@ impl ClaudeProvider {
         format!("{}{USAGE_PATH}", self.base_url)
     }
 
+    /// The API origin (`https://api.anthropic.com`, or a test server): Reset Credit spends go there.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn profile_url(&self) -> String {
         format!("{}{PROFILE_PATH}", self.base_url)
     }

@@ -2,7 +2,7 @@
 //! Codex credit choice against herdr's usage-limits mod on the same inputs
 //! (fixtures/spend/herdr.json from scripts/herdr-spend-reference.mjs).
 
-use headroom_core::spend::{Answer, SpendKey, SpendTarget};
+use headroom_core::spend::{Answer, CreditKind, Offer, Pending, SpendKey};
 use headroom_core::{HttpRequest, HttpResponse, HttpTransport, Secret, TransportError, UnixTime};
 use headroom_providers::spend::{self, CLAUDE_BASE_URL, CODEX_BASE_URL};
 use serde_json::Value;
@@ -27,18 +27,22 @@ fn spend_requests_match_herdr() {
     for case in reference()["requests"].as_array().unwrap() {
         let key = SpendKey::new(case["key"].as_str().unwrap()).unwrap();
         let credit = case["credit"].as_str().unwrap().to_owned();
+        let pending = |org: Option<String>| Pending {
+            key: key.clone(),
+            offer: Offer {
+                kind: CreditKind::Full,
+                org,
+                credit: credit.clone(),
+                count: 1,
+                ends_at: None,
+            },
+        };
         let req = match case["provider"].as_str().unwrap() {
             "claude" => {
-                let target = SpendTarget {
-                    org: Some(case["org"].as_str().unwrap().into()),
-                    credit,
-                };
-                spend::claude::spend_request(CLAUDE_BASE_URL, &token, &target, &key).unwrap()
+                let p = pending(Some(case["org"].as_str().unwrap().into()));
+                spend::claude::spend_request(CLAUDE_BASE_URL, &token, &p).unwrap()
             }
-            _ => {
-                let target = SpendTarget { org: None, credit };
-                spend::codex::spend_request(CODEX_BASE_URL, &token, case["account"].as_str(), &target, &key)
-            }
+            _ => spend::codex::spend_request(CODEX_BASE_URL, &token, case["account"].as_str(), &pending(None)),
         };
         assert!(matches!(req.method, headroom_core::http::Method::Post), "{case}");
         assert_eq!(req.url, case["url"].as_str().unwrap());
@@ -88,21 +92,19 @@ fn spend_answers_match_herdr() {
             HttpResponse::json(case["status"].as_u64().unwrap() as u16, body),
             Mutex::new(0),
         );
+        let p = |org: Option<&str>| Pending {
+            key: key.clone(),
+            offer: Offer {
+                kind: CreditKind::Full,
+                org: org.map(Into::into),
+                credit: "g".into(),
+                count: 1,
+                ends_at: None,
+            },
+        };
         let answer = match case["provider"].as_str().unwrap() {
-            "claude" => {
-                let t = SpendTarget {
-                    org: Some("o".into()),
-                    credit: "g".into(),
-                };
-                spend::claude::spend("http://x", &token, &t, &key, &http)
-            }
-            _ => {
-                let t = SpendTarget {
-                    org: None,
-                    credit: "c".into(),
-                };
-                spend::codex::spend("http://x", &token, None, &t, &key, &http)
-            }
+            "claude" => spend::claude::spend("http://x", &token, &p(Some("o")), &http),
+            _ => spend::codex::spend("http://x", &token, None, &p(None), &http),
         };
         let want = match case["result"].as_str().unwrap() {
             r @ ("used" | "noanswer") => r,
@@ -123,5 +125,34 @@ fn codex_credit_choice_matches_herdr() {
             case["chosen"].as_str(),
             "{case}"
         );
+    }
+}
+
+// Requirement (spec line 237, review P1 #3): the Claude grant spent for a kind is the one herdr's
+// chooseGrant picks for that kind, and each Offer's count is herdr's per-kind count; a kind with no
+// usable grant gets no Offer.
+#[test]
+fn claude_grant_choice_per_kind_matches_herdr() {
+    for case in reference()["grants"].as_array().unwrap() {
+        let now = UnixTime(case["now"].as_i64().unwrap());
+        let usage = serde_json::json!({ "cedar_ember": case["cedar"] });
+        let offers = spend::claude::offers(&usage, "org", now);
+        for kind in CreditKind::ALL {
+            let want = case["chosen"][kind.key()].as_str();
+            assert_eq!(
+                spend::claude::choose_grant(&usage, kind, now).as_deref(),
+                want,
+                "{kind:?} in {case}"
+            );
+            let offer = offers.iter().find(|o| o.kind == kind);
+            assert_eq!(offer.map(|o| o.credit.as_str()), want, "{kind:?} offer in {case}");
+            if let Some(o) = offer {
+                assert_eq!(
+                    Some(o.count as u64),
+                    case["counts"][kind.key()].as_u64(),
+                    "{kind:?} count in {case}"
+                );
+            }
+        }
     }
 }

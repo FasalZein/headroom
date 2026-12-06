@@ -49,6 +49,11 @@ impl CodexProvider {
         self
     }
 
+    /// The origin (`https://chatgpt.com`, or a test server): Reset Credit spends go there.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn usage_url(&self) -> String {
         format!("{}{USAGE_PATH}", self.base_url)
     }

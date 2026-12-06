@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # End-to-end flow for spending a Reset Credit from the popup (#27) on macOS, against the fake Codex
 # server only (never a real spend endpoint): the credit row, the confirm panel, Cancel (nothing
-# sent), Reset now with a first answer held past the 20 s transport timeout (Failed), Try again
-# (the same redeem_request_id; the fake spends a key once), Done with the Account read again, and a
-# refusal. Captures the popup window per state in light and dark (HEADROOM_APPEARANCE).
+# sent), Escape (cancels the panel), Reset now with a first answer held past the 20 s transport
+# timeout (Failed), Cancel (the stored spend stays: Try again, no Use credit), a restart (the stored
+# spend comes back), Try again (the same redeem_request_id; the fake spends a key once), Done with the
+# Account read again and the stored spend cleared, and a refusal. Captures the popup window per state in light and dark (HEADROOM_APPEARANCE).
 #
-#   scripts/e2e-reset-credit-macos.sh <out-dir>
+#   scripts/e2e-reset-credit-macos.sh <out-dir>     (CODEX_MODES= runs only the Claude part)
 #
 # Buttons are found in a capture of the popup (scripts/find-button.py) and clicked (click.swift):
 # Rune exposes no Accessibility tree to System Events at the pinned rev. HOME is
@@ -22,6 +23,7 @@ bin=$tmp/bin
 mkdir -p "$bin"
 swiftc -O -o "$bin/window-id" scripts/window-id.swift 2>/dev/null
 swiftc -O -o "$bin/click" scripts/click.swift 2>/dev/null
+swiftc -O -o "$bin/key" scripts/key.swift 2>/dev/null
 port=$((20000 + RANDOM % 20000))
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$tmp"; }
@@ -44,7 +46,7 @@ pids+=($!)
 app=
 start() { # <mode>
   HOME="$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" HEADROOM_APPEARANCE="$1" \
-    HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$tmp/root-$RANDOM" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
+    HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="${ROOT:-$tmp/root-$RANDOM}" ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!
   pids+=("$app")
   sleep 3
@@ -113,29 +115,93 @@ stop() { kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; }
 spend_posts() { grep -c 'POST' "$tmp/srv/requests.log" 2>/dev/null || true; }
 credit_reads() { grep -c 'rate-limit-reset-credits ' "$tmp/srv/requests.log" 2>/dev/null || true; }
 
-for mode in light dark; do
-  # Cancel sends nothing.
+usage_after_last_post() { # a wham/usage read after the last spend request (the Account read again)
+  awk '/POST/ {p = NR} /wham\/usage/ {u = NR} END {exit !(p && u > p)}' "$tmp/srv/requests.log"
+}
+escape() { # a click on the header text first gives the popup key focus (other runs may hold it)
+  local w
+  w=($("$bin/window-id" "$app" --origin))
+  "$bin/click" "$(( w[1] + 60 ))" "$(( w[2] + 20 ))"; sleep 0.3
+  "$bin/key" "$app" 53; sleep 0.8
+}
+
+for mode in ${CODEX_MODES-light dark}; do
+  export ROOT="$tmp/root-$mode"
+  # Escape cancels the panel (the popup stays open) and sends nothing.
   control '{"status":200,"used":91,"weekly":40,"credits":2,"consume":["delay:25","ok"]}'
   start "$mode"; open_popup
   shoot "$out/credit-row-$mode.png"
   press_until use primary; shoot "$out/confirm-$mode.png"
-  press_until cancel use; shoot "$out/cancelled-$mode.png"
-  [ "$(spend_posts)" = 0 ] && [ "$(credit_reads)" = 0 ] || fail "Cancel sent a request: $(cat "$tmp/srv/requests.log")"
-  echo "e2e: $mode cancel: 0 spend requests, 0 credit reads"
-  # Reset now: the first answer is held past the transport timeout, Try again reuses the key.
+  escape; shoot "$out/escaped-$mode.png"
+  python3 scripts/find-button.py "$out/escaped-$mode.png" use >/dev/null || fail "Escape did not cancel the panel"
+  press_until use primary; press_until cancel use; shoot "$out/cancelled-$mode.png"
+  # Use credit lists the credits (a GET, reads only) to name the one it would spend; no POST.
+  [ "$(spend_posts)" = 0 ] || fail "Cancel or Escape sent a spend: $(cat "$tmp/srv/requests.log")"
+  echo "e2e: $mode cancel and Escape: 0 spend requests ($(credit_reads) credit list reads)"
+  # Reset now: the first answer is held past the transport timeout (Failed). Cancel keeps the
+  # stored spend: the row offers Try again, not Use credit.
   press_until use primary; press primary 1.5; shoot "$out/resetting-$mode.png"
   sleep 22; shoot "$out/failed-$mode.png"
+  press cancel 2; shoot "$out/held-$mode.png"
+  python3 scripts/find-button.py "$out/held-$mode.png" use >/dev/null 2>&1 && fail "Use credit offered while a spend may have gone through"
+  python3 scripts/find-button.py "$out/held-$mode.png" primary >/dev/null || fail "no Try again after Cancel on a failed spend"
+  # Quit and start again: the stored spend comes back and Try again sends the same key.
+  stop; sleep 1; start "$mode"; open_popup 2
+  shoot "$out/held-after-restart-$mode.png"
   press_until primary ok 4; sleep 2; shoot "$out/done-$mode.png"
   echo "e2e: $mode spend requests:"; cat "$tmp/srv/spends.log"
   keys=$(python3 -c 'import json,sys; print(len({json.loads(l)["body"]["redeem_request_id"] for l in open(sys.argv[1])}))' "$tmp/srv/spends.log")
-  [ "$(spend_posts)" = 2 ] && [ "$keys" = 1 ] || fail "expected 2 POSTs with 1 key, got $(spend_posts) with $keys"
+  [ "$(spend_posts)" = 2 ] && [ "$keys" = 1 ] || fail "expected 2 POSTs with 1 key across Cancel and a restart, got $(spend_posts) with $keys"
   grep -q '"answer": "again"' "$tmp/srv/spends.log" || fail "the retry was not recognised as the same spend"
+  usage_after_last_post || fail "the Account was not read again after the spend"
+  echo "e2e: $mode usage read again after the spend"
+  db="$ROOT/data/io.github.fasalzein.headroom/state.sqlite3"
+  [ "$(sqlite3 "$db" 'SELECT count(*) FROM pending_spend')" = 0 ] || fail "the pending spend was not cleared after done"
   stop
   # Refused.
+  export ROOT="$tmp/root-$mode-refused"
   control '{"status":200,"used":91,"weekly":40,"credits":1,"consume":["refuse"]}'
   start "$mode"; open_popup
   press_until use primary; press_until primary ok 3; shoot "$out/refused-$mode.png"
   [ "$(spend_posts)" = 1 ] || fail "refused: expected 1 POST, got $(spend_posts)"
+  stop
+done
+
+# Claude (fake Claude API): two kinds, the panel names the chosen one, and that grant is spent.
+cport=$((port + 1))
+mkdir -p "$tmp/csrv" "$tmp/claude" "$tmp/nocodex"
+printf '{"claudeAiOauth":{"accessToken":"not-a-real-token","expiresAt":%s}}' "$(( (now + 86400) * 1000 ))" > "$tmp/claude/.credentials.json"
+printf '{"oauthAccount":{"emailAddress":"e2e@example.com","accountUuid":"acct-claude-e2e"}}' > "$tmp/claude/.claude.json"
+python3 scripts/fake-claude-server.py "$cport" "$tmp/csrv" &
+pids+=($!)
+for mode in light dark; do
+  export ROOT="$tmp/root-claude-$mode"
+  HOME="$tmp/home" CODEX_HOME="$tmp/nocodex" CLAUDE_CONFIG_DIR="$tmp/claude" HEADROOM_CLAUDE_BASE_URL="http://127.0.0.1:$cport" \
+    HEADROOM_APPEARANCE="$mode" HEADROOM_TEST_KEEP_POPUP=1 RUNE_PERF_WARN=0 RUNE_DIRS_ROOT="$ROOT" \
+    ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
+  app=$!; pids+=("$app"); sleep 3
+  open_popup
+  press_until use primary; shoot "$out/claude-confirm-$mode.png"
+  if [ "$mode" = light ]; then
+    # Pick the second kind (weekly) and spend it.
+    w=($("$bin/window-id" "$app" --origin)); screencapture -x -o -l "${w[0]}" "$tmp/chip.png"
+    xy=($(python3 scripts/find-button.py "$tmp/chip.png" chip2)) || fail "no weekly chip"
+    "$bin/click" "$(( w[1] + xy[0] ))" "$(( w[2] + xy[1] ))"; sleep 0.8
+    shoot "$out/claude-confirm-weekly-$mode.png"
+    press_until primary ok 3; sleep 2; shoot "$out/claude-done-$mode.png"
+    cat "$tmp/csrv/spends.log"
+    python3 - "$tmp/csrv/spends.log" <<'PY' || fail "the Claude spend did not spend the chosen weekly grant"
+import json, sys
+s = [json.loads(l) for l in open(sys.argv[1])]
+assert len(s) == 1, s
+b = s[0]["body"]
+assert b["program"] == "cedar_ember" and b["grant_id"] == "g_weekly" and b["request_id"], b
+assert s[0]["path"].endswith("/reset_rate_limits") and s[0]["answer"] == "reset", s
+PY
+    awk '/POST/ {p = NR} /oauth\/usage/ {u = NR} END {exit !(p && u > p)}' "$tmp/csrv/requests.log" \
+      || fail "the Claude Account was not read again after the spend"
+    echo "e2e: claude spent g_weekly once and read the Account again"
+  fi
   stop
 done
 cp "$tmp/app.log" "$out/app.log"

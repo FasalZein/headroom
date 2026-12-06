@@ -67,6 +67,17 @@ const MIGRATIONS: &[&str] = &[
         id INTEGER PRIMARY KEY CHECK (id = 1),
         url TEXT NOT NULL
     );",
+    // 5: a Reset Credit spend whose request may have been sent, one per Account (ticket #27):
+    // written before the request, deleted on the Provider's final answer.
+    "CREATE TABLE pending_spend (
+        account_id TEXT PRIMARY KEY,
+        spend_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        org TEXT,
+        credit TEXT NOT NULL,
+        credit_count INTEGER NOT NULL,
+        ends_at INTEGER
+    );",
 ];
 
 /// The schema version this build writes.
@@ -479,6 +490,86 @@ impl Store {
                     recurrence: Recurrence::from_key(&rec).ok_or_else(|| bad("renewal_dates.recurrence", &rec))?,
                 },
             });
+        }
+        Ok(out)
+    }
+
+    // Reset Credit spends
+
+    /// Stores the Account's pending spend before its request is sent; an existing one is kept
+    /// (it is the same spend: the lifecycle reuses it until a final answer).
+    pub fn put_pending_spend(&self, account: &AccountId, p: &crate::spend::Pending) -> Result<(), StoreError> {
+        let o = &p.offer;
+        self.conn
+            .execute(
+                "INSERT INTO pending_spend (account_id, spend_key, kind, org, credit, credit_count, ends_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (account_id) DO NOTHING",
+                params![
+                    account.as_str(),
+                    p.key.as_str(),
+                    o.kind.key(),
+                    o.org,
+                    o.credit,
+                    o.count,
+                    o.ends_at
+                ],
+            )
+            .map_err(sql("store pending spend"))?;
+        match self.pending_spends()?.into_iter().find(|(a, _)| a == account) {
+            Some((_, stored)) if stored == *p => Ok(()),
+            Some((_, stored)) => Err(bad(
+                "pending_spend.spend_key",
+                format!("{account} already holds the pending spend {:?}", stored.key),
+            )),
+            None => Err(bad("pending_spend.account_id", format!("{account} was not stored"))),
+        }
+    }
+
+    /// Deletes the Account's pending spend (a final Provider answer).
+    pub fn clear_pending_spend(&self, account: &AccountId) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM pending_spend WHERE account_id = ?1", [account.as_str()])
+            .map_err(sql("clear pending spend"))?;
+        Ok(())
+    }
+
+    /// Every stored pending spend, by Account id.
+    pub fn pending_spends(&self) -> Result<Vec<(AccountId, crate::spend::Pending)>, StoreError> {
+        use crate::spend::{CreditKind, Offer, Pending, SpendKey};
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id, spend_key, kind, org, credit, credit_count, ends_at FROM pending_spend ORDER BY account_id")
+            .map_err(sql("list pending spends"))?;
+        type Row = (String, String, String, Option<String>, String, u32, Option<i64>);
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })
+            .map_err(sql("list pending spends"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, key, kind, org, credit, count, ends_at): Row = row.map_err(sql("list pending spends"))?;
+            out.push((
+                AccountId::new(id),
+                Pending {
+                    key: SpendKey::new(key.clone()).map_err(|_| bad("pending_spend.spend_key", &key))?,
+                    offer: Offer {
+                        kind: CreditKind::from_key(&kind).ok_or_else(|| bad("pending_spend.kind", &kind))?,
+                        org,
+                        credit,
+                        count,
+                        ends_at,
+                    },
+                },
+            ));
         }
         Ok(out)
     }

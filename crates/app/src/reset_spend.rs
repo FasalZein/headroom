@@ -1,16 +1,17 @@
 //! Spending a Reset Credit from the popup (ticket #27): the inline confirm panel's state per
-//! Account and the worker that runs headroom_core::spend's lifecycle. The idempotency key is put
-//! into the Account's state (Confirmed) before any request leaves, and every retry takes it from
-//! there. Works for Detected, signed-in and Proxy Hub Accounts (`Route`).
+//! Account and the worker that runs headroom_core::spend's lifecycle. The worker stores each
+//! pending spend in the state store before its request and deletes it only on a final answer
+//! (`Hooks::store_pending` / `clear_pending`); pending spends found at launch come back through
+//! `restore`. Works for Detected, signed-in and Proxy Hub Accounts (`Route`).
 
 use std::sync::{Mutex, OnceLock};
 
-use headroom_core::proxy_hub::{HubTransport, HubUrl};
-use headroom_core::spend::{Answer, Effect, Spend, SpendEvent, SpendKey, SpendTarget, step};
-use headroom_core::{HttpTransport, ProviderId, Secret, UnixTime};
+use headroom_core::proxy_hub::{HubTransport, HubUrl, TOKEN_PLACEHOLDER};
+use headroom_core::spend::{Answer, CreditKind, Effect, Offer, Pending, Spend, SpendEvent, SpendKey, step};
+use headroom_core::{AccountRecord, HttpTransport, ProviderId, Secret, UnixTime};
 use headroom_providers::spend as provider_spend;
 
-use crate::view::{AccountView, Model, SpendView};
+use crate::view::{Model, SpendView};
 
 /// How requests reach the Provider for one Account.
 pub enum Route {
@@ -24,23 +25,38 @@ pub enum Route {
     },
 }
 
-/// What a spend needs to know about the Account at the time it runs.
-pub struct Login {
-    pub provider: ProviderId,
-    pub route: Route,
-    /// Codex: the ChatGPT-Account-Id header value.
-    pub chatgpt_account: Option<String>,
-    /// Provider origins (`https://api.anthropic.com`, `https://chatgpt.com`, or a test server).
-    pub base_url: String,
+/// The Provider calls of one Account, chosen once in `resolve`.
+pub enum Spender {
+    Claude {
+        base_url: String,
+    },
+    /// `account`: the ChatGPT-Account-Id header value.
+    Codex {
+        base_url: String,
+        account: Option<String>,
+    },
 }
 
-/// What the app supplies: a re-render, a read of every Account, and the Account's login.
+/// What a spend needs to know about the Account at the time it runs.
+pub struct Login {
+    pub spender: Spender,
+    pub route: Route,
+}
+
+/// What the app supplies.
 pub struct Hooks {
-    pub changed: fn(),
+    /// Re-render; `Some(key)` also moves keyboard focus to that element once it shows.
+    pub changed: fn(Option<String>),
+    /// Reads every Account again (credits and windows).
     pub read_again: fn(),
     pub login: fn(&str) -> Result<Login, String>,
     pub http: fn() -> Box<dyn HttpTransport>,
     pub now: fn() -> UnixTime,
+    /// The Account's stored pending spend.
+    pub stored: fn(&str) -> Result<Option<Pending>, String>,
+    /// Writes the pending spend to the state store; an error means nothing is sent.
+    pub store_pending: fn(&str, &Pending) -> Result<(), String>,
+    pub clear_pending: fn(&str) -> Result<(), String>,
 }
 
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
@@ -66,8 +82,7 @@ fn lock() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     SPENDS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Applies one event to the Account's spend through `step`, the only write path, and returns
-/// the effect to run. An Account with no spend takes only `use_credit`.
+/// Applies one event to the Account's spend through `step`, the only write path.
 fn apply(id: &str, event: SpendEvent) -> Effect {
     let mut all = lock();
     let pos = all.iter().position(|e| e.id == id);
@@ -87,39 +102,92 @@ fn apply(id: &str, event: SpendEvent) -> Effect {
     effect
 }
 
-/// "Use credit": opens the confirm panel. Nothing is sent.
-pub fn use_credit(id: &str) {
-    let mut all = lock();
-    if !all.iter().any(|e| e.id == id) {
-        all.push(Entry {
-            id: id.to_owned(),
-            state: Spend::Armed,
-        });
+fn state(id: &str) -> Option<Spend> {
+    lock().iter().find(|e| e.id == id).map(|e| e.state.clone())
+}
+
+/// At launch: every pending spend the state store holds shows as "may have gone through".
+pub fn restore(pending: Vec<(String, Pending)>) {
+    for (id, p) in pending {
+        eprintln!("headroom: pending Reset Credit spend on {id} (key {})", p.key.as_str());
+        apply(&id, SpendEvent::Restored(p));
     }
-    drop(all);
-    (hooks().changed)();
 }
 
-/// Cancel, Escape or OK on a finished spend.
-pub fn cancel(id: &str) {
-    apply(id, SpendEvent::Cancel);
-    (hooks().changed)();
+/// A pending spend in the store wins over the panel (a second app run, or a restore that failed).
+fn restore_stored(id: &str) {
+    match (hooks().stored)(id) {
+        Ok(Some(p)) => {
+            apply(id, SpendEvent::Restored(p));
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("headroom: {e}"),
+    }
 }
 
-/// Reset now: fixes a fresh key in the Account's state, then looks up the Reset Credit.
-pub fn confirm(id: &str) {
-    let effect = apply(id, SpendEvent::Confirm(SpendKey::fresh()));
+/// "Use credit": lists the Account's Reset Credits (reads only), then opens the confirm panel.
+pub fn use_credit(id: &str) {
+    restore_stored(id);
+    let effect = apply(id, SpendEvent::UseCredit);
     run(id, effect);
 }
 
-/// Try again on a failed spend: the same key (and Reset Credit, once one was chosen).
+/// Picks another kind of Reset Credit in the open panel.
+pub fn select(id: &str, i: usize) {
+    apply(id, SpendEvent::Select(i));
+    (hooks().changed)(None);
+}
+
+/// Cancel, Escape or OK. A spend that may have gone through stays stored.
+pub fn cancel(id: &str) {
+    let effect = apply(id, SpendEvent::Cancel);
+    run(id, effect);
+}
+
+/// Escape in the popup: cancels the open panel. False when no panel takes it (the popup closes).
+pub fn escape() -> bool {
+    let open = lock()
+        .iter()
+        .find(|e| !matches!(e.state, Spend::Spending { .. } | Spend::Held { .. }))
+        .map(|e| e.id.clone());
+    match open {
+        Some(id) => {
+            cancel(&id);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Reset now: a stored pending spend is sent again; otherwise a fresh key for the chosen credit.
+pub fn confirm(id: &str) {
+    restore_stored(id);
+    let effect = apply(
+        id,
+        SpendEvent::Confirm {
+            fresh: SpendKey::fresh(),
+        },
+    );
+    run(id, effect);
+}
+
+/// Try again: the stored key and credit.
 pub fn retry(id: &str) {
     let effect = apply(id, SpendEvent::Retry);
     run(id, effect);
 }
 
+fn focus_key(id: &str) -> Option<String> {
+    match state(id) {
+        Some(Spend::Armed { .. }) => Some(format!("acct-{id}-cancel")),
+        Some(Spend::Failed { .. } | Spend::Held { .. }) => Some(format!("acct-{id}-try-again")),
+        _ => None,
+    }
+}
+
 fn run(id: &str, effect: Effect) {
-    (hooks().changed)();
+    let h = hooks();
+    (h.changed)(None);
     if effect == Effect::None {
         return;
     }
@@ -129,107 +197,108 @@ fn run(id: &str, effect: Effect) {
         loop {
             let event = match &effect {
                 Effect::None => break,
-                Effect::Prepare => match prepare(&id) {
-                    Ok(target) => SpendEvent::Prepared(target),
-                    Err(a) => SpendEvent::Answer(a),
-                },
-                Effect::Send { key, target } => {
-                    eprintln!("headroom: spending a Reset Credit on {id} (key {})", key.as_str());
-                    SpendEvent::Answer(send(&id, target, key))
+                Effect::ReadAgain => {
+                    (h.read_again)();
+                    break;
                 }
+                Effect::Clear => {
+                    if let Err(e) = (h.clear_pending)(&id) {
+                        eprintln!("headroom: clearing the pending spend of {id}: {e}");
+                    }
+                    (h.read_again)();
+                    break;
+                }
+                Effect::List => SpendEvent::Listed(list(&id)),
+                Effect::Send(p) => SpendEvent::Answer(match (h.store_pending)(&id, p) {
+                    // Nothing was sent: Failed, and Try again stores and sends the same spend.
+                    Err(e) => Answer::NoAnswer(format!("not sent, the spend could not be stored ({e})")),
+                    Ok(()) => {
+                        eprintln!("headroom: spending a Reset Credit on {id} (key {})", p.key.as_str());
+                        send(&id, p)
+                    }
+                }),
             };
-            let done = matches!(event, SpendEvent::Answer(Answer::Done));
             effect = apply(&id, event);
-            (hooks().changed)();
-            if done {
-                (hooks().read_again)();
-            }
+            (h.changed)(focus_key(&id));
         }
     });
 }
 
-fn transport<'a>(login: &'a Login, inner: &'a dyn HttpTransport) -> (Secret, Box<dyn HttpTransport + 'a>) {
+/// The login's transport: the hub relay for a Proxy Hub Account, else `inner` itself.
+fn with_transport<T>(login: &Login, inner: &dyn HttpTransport, f: impl FnOnce(&Secret, &dyn HttpTransport) -> T) -> T {
     match &login.route {
-        Route::Direct { token } => (token.clone(), Box::new(Pass(inner))),
-        Route::Hub { url, key, auth_index } => (
-            Secret::new(headroom_core::proxy_hub::TOKEN_PLACEHOLDER),
-            Box::new(HubTransport {
+        Route::Direct { token } => f(token, inner),
+        Route::Hub { url, key, auth_index } => {
+            let hub = HubTransport {
                 hub: url,
                 key,
                 auth_index,
                 inner,
-            }),
-        ),
+            };
+            f(&Secret::new(TOKEN_PLACEHOLDER), &hub)
+        }
     }
 }
 
-struct Pass<'a>(&'a dyn HttpTransport);
-
-impl HttpTransport for Pass<'_> {
-    fn send(
-        &self,
-        r: &headroom_core::HttpRequest,
-    ) -> Result<headroom_core::HttpResponse, headroom_core::TransportError> {
-        self.0.send(r)
-    }
-}
-
-fn prepare(id: &str) -> Result<SpendTarget, Answer> {
+fn list(id: &str) -> Result<Vec<Offer>, Answer> {
     let h = hooks();
     let login = (h.login)(id).map_err(Answer::Refused)?;
     let inner = (h.http)();
-    let (token, http) = transport(&login, inner.as_ref());
-    match login.provider {
-        ProviderId::Claude => provider_spend::claude::prepare(&login.base_url, &token, http.as_ref(), (h.now)()),
-        ProviderId::Codex => provider_spend::codex::prepare(
-            &login.base_url,
-            &token,
-            login.chatgpt_account.as_deref(),
-            http.as_ref(),
-            (h.now)(),
-        ),
-        other => Err(Answer::Refused(format!("{} has no Reset Credits", other.name()))),
-    }
+    with_transport(&login, inner.as_ref(), |token, http| match &login.spender {
+        Spender::Claude { base_url } => provider_spend::claude::list(base_url, token, http, (h.now)()),
+        Spender::Codex { base_url, account } => {
+            provider_spend::codex::list(base_url, token, account.as_deref(), http, (h.now)())
+        }
+    })
 }
 
-fn send(id: &str, target: &SpendTarget, key: &SpendKey) -> Answer {
+fn send(id: &str, p: &Pending) -> Answer {
     let h = hooks();
     let login = match (h.login)(id) {
         Ok(l) => l,
-        // The key and target stay in Failed: Try again sends the same ones.
+        // Nothing was sent; the pending spend stays stored for Try again.
         Err(e) => return Answer::NoAnswer(e),
     };
     let inner = (h.http)();
-    let (token, http) = transport(&login, inner.as_ref());
-    match login.provider {
-        ProviderId::Claude => provider_spend::claude::spend(&login.base_url, &token, target, key, http.as_ref()),
-        ProviderId::Codex => provider_spend::codex::spend(
-            &login.base_url,
-            &token,
-            login.chatgpt_account.as_deref(),
-            target,
-            key,
-            http.as_ref(),
-        ),
-        other => Answer::Refused(format!("{} has no Reset Credits", other.name())),
+    with_transport(&login, inner.as_ref(), |token, http| match &login.spender {
+        Spender::Claude { base_url } => provider_spend::claude::spend(base_url, token, p, http),
+        Spender::Codex { base_url, account } => {
+            provider_spend::codex::spend(base_url, token, account.as_deref(), p, http)
+        }
+    })
+}
+
+/// The kind's name in the panel.
+pub fn kind_name(kind: CreditKind) -> &'static str {
+    match kind {
+        CreditKind::Session => "5-hour",
+        CreditKind::Weekly => "weekly",
+        CreditKind::Fable => "Fable",
+        CreditKind::Full => "full",
     }
 }
 
-/// The confirm question (docs/design.md, Reset credit).
-pub fn question(provider: ProviderId, a: &AccountView, credits: u32) -> String {
-    let spend = if credits <= 1 {
-        "Spend your last reset credit".to_owned()
+/// The confirm question (docs/design.md, Reset credit; spec line 237): the Account, the kind and
+/// the windows it refills, and the Reset Credit (its count of that kind and when it expires).
+pub fn question(provider: ProviderId, label: &str, o: &Offer) -> String {
+    let kind = kind_name(o.kind);
+    let spend = if o.count <= 1 {
+        format!("Spend your last {kind} reset credit")
     } else {
-        format!("Spend 1 of {credits} reset credits")
+        format!("Spend 1 of {} {kind} reset credits", o.count)
     };
-    let mut names: Vec<String> = a.limits.iter().map(|l| l.label.to_lowercase()).collect();
-    names.dedup();
-    let what = match names.len() {
-        0 => "limits".to_owned(),
-        1 => format!("{} limit", names[0]),
-        n => format!("{} and {} limits", names[..n - 1].join(", "), names[n - 1]),
+    let expires = o
+        .ends_at
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .map(|t| format!(" (expires {})", t.with_timezone(&chrono::Local).format("%b %-d")))
+        .unwrap_or_default();
+    let what = match o.kind {
+        CreditKind::Session => "5-hour limit",
+        CreditKind::Weekly => "weekly limit",
+        CreditKind::Fable => "weekly limit by what Fable used",
+        CreditKind::Full => "5-hour and weekly limits",
     };
-    format!("{spend} to refill {} {} {what} now?", provider.name(), a.label)
+    format!("{spend}{expires} to refill {} {label} {what} now?", provider.name())
 }
 
 /// Puts each Account's spend into the popup model.
@@ -241,13 +310,35 @@ pub fn decorate(model: &mut Model) {
             let Some(e) = all.iter().find(|e| e.id == a.id) else {
                 continue;
             };
-            let q = question(provider, a, a.reset_credits.unwrap_or(1));
+            let q = |o: &Offer| question(provider, &a.label, o);
             a.spend = Some(match &e.state {
-                Spend::Armed => SpendView::Armed { question: q },
-                Spend::Confirmed { .. } | Spend::Spending { .. } => SpendView::Resetting { question: q },
-                Spend::Failed { reason, .. } => SpendView::Failed {
-                    question: q,
-                    error: format!("The reset did not go through: {reason}. Try again sends the same request."),
+                Spend::Listing => SpendView::Listing,
+                Spend::Armed { offers, selected } => SpendView::Armed {
+                    question: q(&offers[*selected]),
+                    kinds: if offers.len() > 1 {
+                        offers.iter().map(|o| kind_name(o.kind).to_owned()).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    selected: *selected,
+                },
+                Spend::Spending { pending } => SpendView::Resetting {
+                    question: q(&pending.offer),
+                },
+                Spend::Failed { pending, reason } => SpendView::Failed {
+                    question: q(&pending.offer),
+                    error: format!(
+                        "Not confirmed ({reason}). The reset may have gone through; Try again sends the same request, so it cannot spend twice."
+                    ),
+                },
+                Spend::Held { pending } => SpendView::Held {
+                    text: format!(
+                        "A previous reset may have gone through ({} reset credit). Try again sends the same request, so it cannot spend twice.",
+                        kind_name(pending.offer.kind)
+                    ),
+                },
+                Spend::Unavailable { reason } => SpendView::Refused {
+                    text: format!("Can't use a reset credit: {reason}."),
                 },
                 Spend::Done => SpendView::Done {
                     text: "Reset credit spent. Limits refilled.".into(),
@@ -261,12 +352,16 @@ pub fn decorate(model: &mut Model) {
 }
 
 /// Finds how to reach the Provider for Account `id`, in the merge order (signed in > Proxy Hub >
-/// Detected). A signed-in token goes through the shared single-flight refresh first.
+/// Detected). The caller copies `records` and the hub setting out of the state store, so no
+/// store lock is held across the network calls here. A broken hub setting only matters to hub
+/// Accounts. A signed-in token goes through the shared single-flight refresh first.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     id: &str,
     claude: &headroom_providers::ClaudeProvider,
     codex: &headroom_providers::CodexProvider,
-    store: Option<&headroom_core::Store>,
+    records: &[AccountRecord],
+    hub: Result<Option<(HubUrl, Secret)>, String>,
     secrets: &dyn headroom_core::SecretStore,
     http: &dyn HttpTransport,
     now: UnixTime,
@@ -278,59 +373,54 @@ pub fn resolve(
         .split_once(':')
         .and_then(|(p, _)| ProviderId::from_key(p))
         .ok_or_else(|| format!("Account id {id:?} names no Provider"))?;
-    let base_url = match provider {
-        ProviderId::Claude => claude.usage_url().split("/api/").next().unwrap_or_default().to_owned(),
-        ProviderId::Codex => codex
-            .usage_url()
-            .split("/backend-api/")
-            .next()
-            .unwrap_or_default()
-            .to_owned(),
-        other => return Err(format!("{} has no Reset Credits", other.name())),
+    let spender = |account: Option<String>| match provider {
+        ProviderId::Claude => Ok(Spender::Claude {
+            base_url: claude.base_url().to_owned(),
+        }),
+        ProviderId::Codex => Ok(Spender::Codex {
+            base_url: codex.base_url().to_owned(),
+            account,
+        }),
+        other => Err(format!("{} has no Reset Credits", other.name())),
     };
-    let login = |route, chatgpt_account| Login {
-        provider,
-        route,
-        chatgpt_account,
-        base_url: base_url.clone(),
-    };
-    if let Some(store) = store {
-        let records = store.accounts().map_err(|e| e.to_string())?;
-        if let Some(record) = records
-            .iter()
-            .find(|r| r.id.as_str() == id && r.source == AccountSource::SignedIn)
-            && let Some(account) = SignedInAccount::new(record)
-        {
-            let refresh = |r: &headroom_core::TokenRecord| match provider {
-                ProviderId::Claude => oauth::refresh(&oauth::claude_client(), r, http, now),
-                _ => codex_sign_in::refresh(&codex_sign_in::codex_client(), r, http, now),
-            };
-            let token = headroom::signed_in::refresher()
-                .current(&account, secrets, now, &refresh)
-                .map_err(|e| format!("{e}; sign in again with Add account → {}", provider.name()))?;
-            return Ok(login(
-                Route::Direct {
-                    token: token.access_token,
-                },
-                token.provider_account_id,
-            ));
+    if let Some(record) = records
+        .iter()
+        .find(|r| r.id.as_str() == id && r.source == AccountSource::SignedIn)
+        && let Some(account) = SignedInAccount::new(record)
+    {
+        let refresh = |r: &headroom_core::TokenRecord| match provider {
+            ProviderId::Claude => oauth::refresh(&oauth::claude_client(), r, http, now),
+            _ => codex_sign_in::refresh(&codex_sign_in::codex_client(), r, http, now),
+        };
+        let token = headroom::signed_in::refresher()
+            .current(&account, secrets, now, &refresh)
+            .map_err(|e| format!("{e}; sign in again with Add account → {}", provider.name()))?;
+        return Ok(Login {
+            spender: spender(token.provider_account_id)?,
+            route: Route::Direct {
+                token: token.access_token,
+            },
+        });
+    }
+    match hub {
+        Ok(Some((url, key))) => {
+            if let Ok(listed) = proxy_hub::list_accounts(&url, &key, http)
+                && let Some(h) = listed
+                    .into_iter()
+                    .find(|h| h.id() == id && h.provider == provider && !h.disabled)
+            {
+                return Ok(Login {
+                    spender: spender(h.provider_account_id.clone())?,
+                    route: Route::Hub {
+                        url,
+                        key,
+                        auth_index: h.auth_index,
+                    },
+                });
+            }
         }
-        if let Some((url, key)) = proxy_hub::configured(store, secrets)?
-            && let Ok(listed) = proxy_hub::list_accounts(&url, &key, http)
-            && let Some(h) = listed
-                .into_iter()
-                .find(|h| h.id() == id && h.provider == provider && !h.disabled)
-        {
-            let chatgpt = h.provider_account_id.clone();
-            return Ok(login(
-                Route::Hub {
-                    url,
-                    key,
-                    auth_index: h.auth_index,
-                },
-                chatgpt,
-            ));
-        }
+        Ok(None) => {}
+        Err(e) => eprintln!("headroom: Proxy Hub setting unreadable, looking for {id} elsewhere: {e}"),
     }
     let detected = match provider {
         ProviderId::Claude => claude.detect(),
@@ -341,5 +431,8 @@ pub fn resolve(
         .into_iter()
         .find(|d| headroom_core::refresh::account_id(provider, d) == id)
         .ok_or_else(|| format!("the login of {id} is no longer on this machine"))?;
-    Ok(login(Route::Direct { token: d.access_token }, d.provider_account_id))
+    Ok(Login {
+        spender: spender(d.provider_account_id)?,
+        route: Route::Direct { token: d.access_token },
+    })
 }

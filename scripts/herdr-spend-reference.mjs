@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Differential reference for spending a Reset Credit (ticket #27): runs herdr's usage-limits spend
 // request builders (providers/claude.js and codex.js `spend`), its answer mapping (lib/resets.js
-// answerOutcome with claudeOutcome / codexOutcome) and its Codex credit choice (codexCreditsOf +
-// chooseCredit) on fixed inputs and writes crates/providers/tests/fixtures/spend/herdr.json. The
+// answerOutcome with claudeOutcome / codexOutcome), its Codex credit choice (codexCreditsOf +
+// chooseCredit) and its Claude grant choice per kind (claudeResetsOf + chooseGrant, resetKinds) on fixed inputs and writes crates/providers/tests/fixtures/spend/herdr.json. The
 // Rust test crates/providers/tests/spend_differential.rs compares Headroom's spend module with it.
 //
 //   node scripts/herdr-spend-reference.mjs [path/to/herdr/mods/usage-limits]
@@ -53,7 +53,26 @@ const creditBodies = [
 ];
 const credits = creditBodies.map((body) => ({ body, now, chosen: R.chooseCredit(R.codexCreditsOf(body), now) }));
 
+// Claude grants per kind (review P1): herdr claudeResetsOf + chooseGrant(kind) + resetKinds counts on
+// mixed-kind cedar_ember blocks.
+const g = (id, extra) => ({ id, resets_left: 1, usable_now: true, ends_at: "2027-03-01T00:00:00Z", ...extra });
+const cedars = [
+  { eligible: true, grants: [g("s1", { type: "session", ends_at: "2027-01-01T00:00:00Z" }), g("w1", { type: "weekly" }), g("f1", { gives_back_weekly: true, type: "weekly" }), g("a1", { type: "full" })] },
+  { eligible: true, next_grant_id: "s2", grants: [g("s1", { type: "session", ends_at: "2027-01-01T00:00:00Z" }), g("s2", { type: "session" }), g("w1", { clears: ["seven_day"] })] },
+  { eligible: true, grants: [g("x1", { clears: ["five_hour", "seven_day_opus"] }), g("x2", { clears: ["five_hour"] }), g("x3", { clears: ["other"] })] },
+  { eligible: true, grants: [g("p1", { type: "session", paused: true }), g("u1", { type: "session", usable_now: false }), g("s3", { type: "session", resets_left: 3 })] },
+  { eligible: true, grants: [g("old", { type: "weekly", ends_at: "2020-01-01T00:00:00Z" }), g("none", { type: "weekly", resets_left: 0 }), g("BAD ID", { type: "weekly" })] },
+  { eligible: true, next_grant_id: "w9", grants: [g("w8", { type: "weekly", ends_at: "2027-02-01T00:00:00Z" }), g("w9", { type: "weekly", usable_now: false })] },
+  { eligible: false, grants: [g("s1", { type: "session" })] },
+];
+const grants = cedars.map((cedar) => {
+  const r = R.claudeResetsOf(cedar, now);
+  const chosen = Object.fromEntries(R.KINDS.map((k) => [k, R.chooseGrant(r, k, now)]));
+  const counts = Object.fromEntries(R.resetKinds(r, now).map((k) => [k.kind, k.count]));
+  return { cedar, now, chosen, counts };
+});
+
 const dir = resolve(import.meta.dirname, "../crates/providers/tests/fixtures/spend");
 mkdirSync(dir, { recursive: true });
-writeFileSync(join(dir, "herdr.json"), JSON.stringify({ requests, outcomes, credits }, null, 2) + "\n");
-console.log(requests.length, "requests,", outcomes.length, "outcomes,", credits.length, "credit choices");
+writeFileSync(join(dir, "herdr.json"), JSON.stringify({ requests, outcomes, credits, grants }, null, 2) + "\n");
+console.log(requests.length, "requests,", outcomes.length, "outcomes,", credits.length, "credit choices,", grants.length, "grant sets");

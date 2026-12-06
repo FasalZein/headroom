@@ -76,7 +76,26 @@ def primary():
         x1 += 1
     return x0, x1, cy
 
-if what in ("primary", "cancel"):
+if what.startswith("chip"):
+    # chipN: the Nth kind chip in the primary button's row (a fill that differs from the panel's).
+    n = int(what[4:])
+    x0, x1, cy = primary()
+    y = cy - 16  # above the labels' glyphs, inside the 24 pt buttons
+    panel = px(44, y)  # the panel's left padding (16 pt inset + 6 pt, 2x)
+    runs, x = [], 48
+    while x < x0:
+        c = px(x, y)
+        if not near(c, panel, 3) and not blue(c) and near(px(x + 1, y), c, 3):
+            s = x
+            while x < x0 and near(px(x, y), c, 3):
+                x += 1
+            if x - s >= 30:
+                runs.append((s + x) // 2)
+        x += 1
+    if len(runs) < n + 1:
+        sys.exit(f"no chip {n} (runs {runs})")
+    print(runs[n - 1] // 2, cy // 2)
+elif what in ("primary", "cancel"):
     x0, x1, cy = primary()
     x = (x0 + x1) // 2 if what == "primary" else x0 - 16 - 58
     print(x // 2, cy // 2)
@@ -90,7 +109,7 @@ else:
         y0 = y
         while y < h and near(px(x, y), c, 2):
             y += 1
-        if 36 <= y - y0 <= 56 and not near(c, bg, 4):
+        if 36 <= y - y0 <= 56 and not near(c, bg, 4) and not blue(c):
             runs.append((y0 + y) // 2)
     if len(runs) < 2:
         sys.exit(f"no {what} button (runs {runs})")

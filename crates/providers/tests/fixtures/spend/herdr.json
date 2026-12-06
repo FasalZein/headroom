@@ -2100,5 +2100,274 @@
       "now": 1800000000,
       "chosen": null
     }
+  ],
+  "grants": [
+    {
+      "cedar": {
+        "eligible": true,
+        "grants": [
+          {
+            "id": "s1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-01-01T00:00:00Z",
+            "type": "session"
+          },
+          {
+            "id": "w1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "weekly"
+          },
+          {
+            "id": "f1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "gives_back_weekly": true,
+            "type": "weekly"
+          },
+          {
+            "id": "a1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "full"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": null,
+        "weekly": "w1",
+        "fable": "f1",
+        "full": "a1"
+      },
+      "counts": {
+        "weekly": 1,
+        "fable": 1,
+        "full": 1
+      }
+    },
+    {
+      "cedar": {
+        "eligible": true,
+        "next_grant_id": "s2",
+        "grants": [
+          {
+            "id": "s1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-01-01T00:00:00Z",
+            "type": "session"
+          },
+          {
+            "id": "s2",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "session"
+          },
+          {
+            "id": "w1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "clears": [
+              "seven_day"
+            ]
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": "s2",
+        "weekly": "w1",
+        "fable": null,
+        "full": null
+      },
+      "counts": {
+        "session": 1,
+        "weekly": 1
+      }
+    },
+    {
+      "cedar": {
+        "eligible": true,
+        "grants": [
+          {
+            "id": "x1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "clears": [
+              "five_hour",
+              "seven_day_opus"
+            ]
+          },
+          {
+            "id": "x2",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "clears": [
+              "five_hour"
+            ]
+          },
+          {
+            "id": "x3",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "clears": [
+              "other"
+            ]
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": "x2",
+        "weekly": null,
+        "fable": null,
+        "full": "x1"
+      },
+      "counts": {
+        "session": 1,
+        "full": 1
+      }
+    },
+    {
+      "cedar": {
+        "eligible": true,
+        "grants": [
+          {
+            "id": "p1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "session",
+            "paused": true
+          },
+          {
+            "id": "u1",
+            "resets_left": 1,
+            "usable_now": false,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "session"
+          },
+          {
+            "id": "s3",
+            "resets_left": 3,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "session"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": "s3",
+        "weekly": null,
+        "fable": null,
+        "full": null
+      },
+      "counts": {
+        "session": 5
+      }
+    },
+    {
+      "cedar": {
+        "eligible": true,
+        "grants": [
+          {
+            "id": "old",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2020-01-01T00:00:00Z",
+            "type": "weekly"
+          },
+          {
+            "id": "none",
+            "resets_left": 0,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "weekly"
+          },
+          {
+            "id": "BAD ID",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "weekly"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": null,
+        "weekly": null,
+        "fable": null,
+        "full": null
+      },
+      "counts": {
+        "weekly": 1
+      }
+    },
+    {
+      "cedar": {
+        "eligible": true,
+        "next_grant_id": "w9",
+        "grants": [
+          {
+            "id": "w8",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-02-01T00:00:00Z",
+            "type": "weekly"
+          },
+          {
+            "id": "w9",
+            "resets_left": 1,
+            "usable_now": false,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "weekly"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": null,
+        "weekly": "w8",
+        "fable": null,
+        "full": null
+      },
+      "counts": {
+        "weekly": 2
+      }
+    },
+    {
+      "cedar": {
+        "eligible": false,
+        "grants": [
+          {
+            "id": "s1",
+            "resets_left": 1,
+            "usable_now": true,
+            "ends_at": "2027-03-01T00:00:00Z",
+            "type": "session"
+          }
+        ]
+      },
+      "now": 1800000000,
+      "chosen": {
+        "session": null,
+        "weekly": null,
+        "fable": null,
+        "full": null
+      },
+      "counts": {}
+    }
   ]
 }

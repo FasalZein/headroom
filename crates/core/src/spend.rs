@@ -1,8 +1,13 @@
-//! Spending a Reset Credit (spec, "Reset Credits"; ticket #27). The spend lifecycle is one state
-//! type, [`Spend`], and one transition function, [`step`]. A spend's idempotency key
-//! ([`SpendKey`]: Claude `request_id`, Codex `redeem_request_id`) is fixed when the user
-//! confirms, held in the state before any request, and every retry sends the same key, so a retry
-//! that the Provider already applied cannot spend a second Reset Credit.
+//! Spending a Reset Credit (spec, "Reset Credits"; ticket #27). The spend lifecycle of one Account
+//! is one state type, [`Spend`], and one transition function, [`step`].
+//!
+//! The idempotency key ([`SpendKey`]: Claude `request_id`, Codex `redeem_request_id`) and the
+//! Reset Credit it spends form a [`Pending`] spend. `step` asks the caller to store it
+//! (`Effect::Send`) before the request and to clear it (`Effect::Clear`) only on a final Provider
+//! answer (done or refused), as herdr's lib/spend.js does. While one is stored, every request for the
+//! Account carries its key and credit: Cancel keeps it, a new Confirm reuses it and a restart
+//! restores it (`SpendEvent::Restored`), so a spend whose answer was lost can never be followed by a
+//! second spend under another key.
 
 use std::fmt;
 
@@ -49,148 +54,186 @@ impl fmt::Debug for SpendKey {
     }
 }
 
-/// What a spend request needs besides the key: the Provider's id for the Reset Credit (Claude
-/// grant id, Codex credit id) and, for Claude, the organization the grant belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpendTarget {
-    pub org: Option<String>,
-    pub credit: String,
+/// What a Reset Credit refills (herdr's kinds; Codex credits are `Full`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CreditKind {
+    /// The 5-hour (session) limit.
+    Session,
+    /// The weekly limit.
+    Weekly,
+    /// Gives back what the model-scoped weekly limit (Fable) used.
+    Fable,
+    /// The 5-hour and weekly limits.
+    Full,
 }
 
-/// How a spend request (or the reads that prepare it) ended.
+impl CreditKind {
+    pub const ALL: [CreditKind; 4] = [Self::Session, Self::Weekly, Self::Fable, Self::Full];
+
+    /// Stored string: never rename.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Weekly => "weekly",
+            Self::Fable => "fable",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+}
+
+/// One Reset Credit the Account can spend: its kind, the Provider's id for it (Claude grant id,
+/// Codex credit id), the Claude organization, how many of this kind are left and when it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub kind: CreditKind,
+    pub org: Option<String>,
+    pub credit: String,
+    pub count: u32,
+    pub ends_at: Option<i64>,
+}
+
+/// A spend whose request may have been sent: stored before the request, cleared on a final answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub key: SpendKey,
+    pub offer: Offer,
+}
+
+/// How a spend request (or the read that lists the Reset Credits) ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// The Provider applied the reset (or had already applied this key).
     Done,
     /// The Provider answered and will not reset (no credit, cooldown, login broken, …): final.
     Refused(String),
-    /// No usable answer (network, 429, 5xx, an unknown body): the spend may or may not have
-    /// happened; a retry with the same key is safe.
+    /// No usable answer (network, timeout, 429, 5xx, an unknown body): the spend may or may not
+    /// have happened; only a retry with the same key is safe.
     NoAnswer(String),
 }
 
-/// The spend lifecycle of one Account's Reset Credit. Cancelled is the absence of a spend.
+/// The spend lifecycle of one Account. No spend (`None` in [`step`]) shows "Use credit".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spend {
-    /// The confirm panel is open; nothing is sent.
-    Armed,
-    /// Confirmed: the key is fixed; the Reset Credit to spend is being looked up (reads only).
-    Confirmed {
-        key: SpendKey,
+    /// Reading which Reset Credits the Account has (reads only).
+    Listing,
+    /// The confirm panel is open on `offers[selected]`; nothing is sent.
+    Armed {
+        offers: Vec<Offer>,
+        selected: usize,
     },
-    /// The spend request with this key and target is in flight.
+    /// The listing read failed or found nothing to spend.
+    Unavailable {
+        reason: String,
+    },
+    /// The request for this pending spend is in flight (the pending spend is stored).
     Spending {
-        key: SpendKey,
-        target: SpendTarget,
+        pending: Pending,
     },
     Done,
     Refused {
         reason: String,
     },
-    /// No answer; Retry reuses `key` (and `target` once one was chosen).
+    /// No answer: the reset may have gone through. Try again sends the same request.
     Failed {
-        key: SpendKey,
-        target: Option<SpendTarget>,
+        pending: Pending,
         reason: String,
+    },
+    /// A stored pending spend with no request in flight (after Cancel on Failed, or after a
+    /// restart): "a previous reset may have gone through", with Try again.
+    Held {
+        pending: Pending,
     },
 }
 
 #[derive(Clone, Debug)]
 pub enum SpendEvent {
-    /// The user pressed Reset now; `key` is a fresh key, used only when the panel is Armed.
-    Confirm(SpendKey),
-    /// The user pressed Cancel or Escape. Ignored while a request may be in flight.
+    /// The user pressed Use credit.
+    UseCredit,
+    /// The Reset Credits the listing read found (or why it found none).
+    Listed(Result<Vec<Offer>, Answer>),
+    /// The user picked another kind in the confirm panel.
+    Select(usize),
+    /// The user pressed Reset now; `fresh` is used only when no pending spend is stored.
+    Confirm { fresh: SpendKey },
+    /// Cancel, Escape or OK.
     Cancel,
-    /// The Reset Credit to spend was found.
-    Prepared(SpendTarget),
+    /// The answer to the spend request.
     Answer(Answer),
-    /// The request (or its preparation) took too long.
-    Timeout,
-    /// The user pressed Try again on a failed spend.
+    /// Try again.
     Retry,
+    /// A pending spend found in the store (at launch).
+    Restored(Pending),
 }
 
 /// What the caller does after a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// Look up the Reset Credit to spend (reads only, never a spend).
-    Prepare,
-    /// Send the spend request with exactly this key and target.
-    Send {
-        key: SpendKey,
-        target: SpendTarget,
-    },
+    /// List the Account's Reset Credits (reads only, never a spend).
+    List,
+    /// Store `pending` for the Account, then send its spend request. Nothing is sent when the
+    /// store write fails.
+    Send(Pending),
+    /// A final answer: delete the Account's stored pending spend, then read the Account again.
+    Clear,
+    /// A failure that may have spent: read the Account again (its credits) and keep the pending.
+    ReadAgain,
 }
 
-/// The one transition function. `None` state = no spend (cancelled or dismissed).
+fn send(pending: Pending) -> (Option<Spend>, Effect) {
+    (
+        Some(Spend::Spending {
+            pending: pending.clone(),
+        }),
+        Effect::Send(pending),
+    )
+}
+
+/// The one transition function. `None` state = no spend in progress and none stored.
 pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) {
     use Spend::*;
     use SpendEvent as E;
-    let Some(state) = state else {
-        return (None, Effect::None);
-    };
     match (state, event) {
-        (Armed, E::Confirm(key)) => (Some(Confirmed { key }), Effect::Prepare),
-        (Armed | Done | Refused { .. } | Failed { .. }, E::Cancel) => (None, Effect::None),
-        (Confirmed { key }, E::Prepared(target)) => (
-            Some(Spending {
-                key: key.clone(),
-                target: target.clone(),
-            }),
-            Effect::Send { key, target },
-        ),
-        (Confirmed { key }, E::Answer(Answer::NoAnswer(reason))) => (
-            Some(Failed {
-                key,
-                target: None,
-                reason,
-            }),
-            Effect::None,
-        ),
-        (Confirmed { key }, E::Timeout) => (
-            Some(Failed {
-                key,
-                target: None,
-                reason: "timed out".into(),
-            }),
-            Effect::None,
-        ),
-        (Confirmed { .. } | Spending { .. }, E::Answer(Answer::Refused(reason))) => {
-            (Some(Refused { reason }), Effect::None)
+        // A stored pending spend wins over anything that has sent nothing.
+        (None | Some(Listing | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Restored(pending)) => {
+            (Some(Held { pending }), Effect::None)
         }
-        (Spending { .. }, E::Answer(Answer::Done)) => (Some(Done), Effect::None),
-        (Spending { key, target }, E::Answer(Answer::NoAnswer(reason))) => (
-            Some(Failed {
-                key,
-                target: Some(target),
-                reason,
+        (None | Some(Done | Refused { .. } | Unavailable { .. }), E::UseCredit) => (Some(Listing), Effect::List),
+        (Some(Listing), E::Listed(Ok(offers))) if !offers.is_empty() => {
+            (Some(Armed { offers, selected: 0 }), Effect::None)
+        }
+        (Some(Listing), E::Listed(Ok(_))) => (
+            Some(Unavailable {
+                reason: "no Reset Credit is usable now".into(),
             }),
             Effect::None,
         ),
-        (Spending { key, target }, E::Timeout) => (
-            Some(Failed {
-                key,
-                target: Some(target),
-                reason: "timed out".into(),
-            }),
-            Effect::None,
-        ),
-        (Failed { key, target: None, .. }, E::Retry) => (Some(Confirmed { key }), Effect::Prepare),
-        (
-            Failed {
-                key,
-                target: Some(target),
-                ..
-            },
-            E::Retry,
-        ) => (
-            Some(Spending {
-                key: key.clone(),
-                target: target.clone(),
-            }),
-            Effect::Send { key, target },
-        ),
-        (state, _) => (Some(state), Effect::None),
+        (Some(Listing), E::Listed(Err(Answer::Refused(reason) | Answer::NoAnswer(reason)))) => {
+            (Some(Unavailable { reason }), Effect::None)
+        }
+        (Some(Armed { offers, .. }), E::Select(i)) if i < offers.len() => {
+            (Some(Armed { offers, selected: i }), Effect::None)
+        }
+        (Some(Armed { mut offers, selected }), E::Confirm { fresh }) => send(Pending {
+            key: fresh,
+            offer: offers.swap_remove(selected),
+        }),
+        // Reset now or Try again on a stored pending spend: the same key and credit.
+        (Some(Held { pending }), E::Confirm { .. } | E::Retry) | (Some(Failed { pending, .. }), E::Retry) => {
+            send(pending)
+        }
+        (Some(Listing | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Cancel) => (None, Effect::None),
+        // Cancel on a spend that may have gone through keeps it stored and reads the credits again.
+        (Some(Failed { pending, .. }), E::Cancel) => (Some(Held { pending }), Effect::ReadAgain),
+        (Some(Spending { .. }), E::Answer(Answer::Done)) => (Some(Done), Effect::Clear),
+        (Some(Spending { .. }), E::Answer(Answer::Refused(reason))) => (Some(Refused { reason }), Effect::Clear),
+        (Some(Spending { pending }), E::Answer(Answer::NoAnswer(reason))) => {
+            (Some(Failed { pending, reason }), Effect::ReadAgain)
+        }
+        (state, _) => (state, Effect::None),
     }
 }

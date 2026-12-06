@@ -247,6 +247,8 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         cancel_credit: reset_spend::cancel,
         confirm_credit: reset_spend::confirm,
         retry_credit: reset_spend::retry,
+        select_credit: reset_spend::select,
+        escape: reset_spend::escape,
     };
     view::popup::<Popup>(
         &model,
@@ -362,6 +364,40 @@ fn appearance(system_dark: bool) -> (bool, bool) {
         _ => {}
     }
     (system_dark, cfg!(target_os = "macos"))
+}
+
+/// The Reset Credit worker's view of the app (reset_spend). The store lock is held only to copy
+/// or write rows, never across a network call.
+fn spend_hooks() -> reset_spend::Hooks {
+    fn with_store<T>(f: impl FnOnce(&Store) -> Result<T, headroom_core::StoreError>) -> Result<T, String> {
+        match lock(&ctx().store).as_ref() {
+            Some(s) => f(s).map_err(|e| e.to_string()),
+            None => Err("no state store".into()),
+        }
+    }
+    reset_spend::Hooks {
+        changed: |focus| {
+            ctx().app.update(move |_, tx| {
+                if let Some(k) = focus {
+                    tx.focus_when_shown(k, true);
+                }
+            })
+        },
+        read_again: || start_round(Trigger::RefreshNow),
+        login: |id| {
+            let records = with_store(Store::accounts)?;
+            let hub = with_store(|s| Ok(headroom_core::proxy_hub::configured(s, &system_store())))?;
+            let http = DirectTransport::new();
+            reset_spend::resolve(id, &claude(), &codex(), &records, hub, &system_store(), &http, now())
+        },
+        http: || Box::new(DirectTransport::new()),
+        now,
+        stored: |id| {
+            with_store(Store::pending_spends).map(|all| all.into_iter().find(|(a, _)| a.as_str() == id).map(|(_, p)| p))
+        },
+        store_pending: |id, p| with_store(|s| s.put_pending_spend(&AccountId::new(id), p)),
+        clear_pending: |id| with_store(|s| s.clear_pending_spend(&AccountId::new(id))),
+    }
 }
 
 /// Test-endpoints builds: HEADROOM_TEST_KEEP_POPUP=1 keeps the popup open when it loses focus, so
@@ -1124,17 +1160,12 @@ fn main() {
     {
         unreachable!("CTX is set once, in main");
     }
-    reset_spend::set_hooks(reset_spend::Hooks {
-        changed: || ctx().app.update(|_, _| {}),
-        read_again: || start_round(Trigger::RefreshNow),
-        login: |id| {
-            let http = DirectTransport::new();
-            let store = lock(&ctx().store);
-            reset_spend::resolve(id, &claude(), &codex(), store.as_ref(), &system_store(), &http, now())
-        },
-        http: || Box::new(DirectTransport::new()),
-        now,
-    });
+    reset_spend::set_hooks(spend_hooks());
+    match lock(&ctx().store).as_ref().map(Store::pending_spends) {
+        Some(Ok(p)) => reset_spend::restore(p.into_iter().map(|(a, p)| (a.as_str().to_owned(), p)).collect()),
+        Some(Err(e)) => eprintln!("headroom: {e}"),
+        None => {}
+    }
     SCALE
         .set(scale)
         .unwrap_or_else(|_| unreachable!("SCALE is set once, in main"));

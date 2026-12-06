@@ -185,20 +185,27 @@ ubuntu-latest for every push and pull request.
   list: on-screen nil, alpha 0) and could not be clicked or captured; light and the real vibrancy popup showed. Tray
   item clicks also opened nothing at times while other runs shared the menu bar, and a posted Control-click did not open
   the Rune tray menu. Hence the launch hook.
-- Reset Credit spend (ticket #27): core `spend` (`Spend` armed/confirmed/spending/done/refused/failed, `step` the one
-  transition function, `SpendKey` the idempotency key fixed at Confirm and reused by every Retry; Hegel properties in
-  crates/core/tests/spend_properties.rs), providers `spend` (Claude GET profile `organization.uuid` + usage cedar_ember
-  grant → POST /api/organizations/{org}/reset_rate_limits {program: cedar_ember, grant_id, request_id}; Codex GET
-  wham/rate-limit-reset-credits → POST …/consume {credit_id, redeem_request_id}; answers mapped as herdr's
-  lib/resets.js: 429/5xx/no answer = may have spent, retry with the same key). Differential reference:
-  `node scripts/herdr-spend-reference.mjs` → crates/providers/tests/fixtures/spend/herdr.json (herdr 52f3fef). App:
-  `crates/app/src/reset_spend.rs` (panel state per Account, worker thread, `resolve`: signed in > Proxy Hub >
-  Detected; reads every Account again after Done). The key lives in memory only: quitting while a spend is Failed
-  loses it (a later spend gets a new key). Never run a spend against a real endpoint in tests.
+- Reset Credit spend (ticket #27): core `spend` (`Spend` listing/armed/spending/done/refused/failed/held/unavailable,
+  `step` the one transition function; Hegel properties in crates/core/tests/spend_properties.rs model a fake Provider and
+  restarts). A `Pending` {key, kind, credit, org} per Account lives in state-store table `pending_spend` (migration 5),
+  written before the request (`Effect::Send`) and deleted only on a final answer (`Effect::Clear`: done, refused,
+  already_redeemed/already_used), as herdr lib/spend.js. Cancel on Failed keeps it (`Held`: "a previous reset may have gone
+  through", Try again only, no Use credit); launch restores it. Use credit lists the credits first (GET, reads only) and
+  the panel names one kind: Claude grants per kind (herdr claudeKind/chooseGrant: session = 5-hour, weekly, fable, full),
+  chips pick the kind when there are several; Codex credits are one kind (full). Providers `spend`: Claude GET profile
+  `organization.uuid` + usage cedar_ember → POST /api/organizations/{org}/reset_rate_limits {program: cedar_ember,
+  grant_id, request_id}; Codex GET wham/rate-limit-reset-credits → POST …/consume {credit_id, redeem_request_id}; 429/5xx/
+  no answer = may have spent. Differential reference: `node scripts/herdr-spend-reference.mjs` →
+  crates/providers/tests/fixtures/spend/herdr.json (herdr 52f3fef). App: `crates/app/src/reset_spend.rs` (panel state,
+  worker thread, `resolve`: signed in > Proxy Hub > Detected; a broken hub setting only matters to hub Accounts; main.rs
+  `spend_hooks` copies store rows and never holds the store lock across a network call). Escape cancels an open panel
+  before it closes the popup. Never run a spend against a real endpoint in tests.
 - `scripts/e2e-reset-credit-macos.sh <out-dir>`: Reset Credit flow against the fake Codex server (`credits`, `consume`
-  in control.json; spends.log). Rune exposes no Accessibility tree to System Events, so buttons are found in a window
-  capture (`scripts/find-button.py`) and clicked with click.swift at `window-id.swift --origin` + offset. Another
-  e2e run that takes focus closes the popup (on_focus): run it when no other Headroom UI flow is driving the Mac.
+  in control.json; spends.log) and `scripts/fake-claude-server.py` (two grant kinds; picks the weekly chip). Rune exposes no
+  Accessibility tree to System Events, so buttons are found in a window capture (`scripts/find-button.py`: use, cancel,
+  primary, ok, chipN) and clicked with click.swift at `window-id.swift --origin` + offset; it compiles its own copies of
+  both (other runs overwrite `$TMPDIR/hr-*`). `HEADROOM_TEST_KEEP_POPUP=1` (test-endpoints) keeps the popup open when
+  another run takes focus. `CODEX_MODES=` runs only the Claude part.
 - `scripts/e2e-macos.sh <out-dir>`: macOS end-to-end flow: fake server + fake login, clicks the tray icon through
   System Events, screenshots the popup (needs Accessibility and Screen Recording permission).
 

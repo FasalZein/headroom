@@ -1,127 +1,178 @@
-//! Property tests (Hegel) for the Reset Credit spend lifecycle (ticket #27; spec "Reset Credits"):
-//! for arbitrary sequences of confirm, cancel, prepared, answer, timeout and retry events, no
-//! request is sent before the user confirms, every request of one spend carries the same
-//! idempotency key, and nothing is sent after the spend is done, refused or cancelled.
+//! Property tests (Hegel) for the Reset Credit spend lifecycle (ticket #27; spec "Reset Credits",
+//! stories 63-65). A fake Provider applies, loses or refuses each spend request; the app may
+//! restart at any point (memory lost, the store kept). Across random event sequences: nothing is
+//! sent before the user confirms, a pending spend is stored before its request, every request
+//! while one is stored carries its key and credit, and a second Reset Credit is never spent while
+//! an earlier spend's outcome is unknown.
 
-use headroom_core::spend::{Answer, Effect, Spend, SpendEvent, SpendKey, SpendTarget, step};
+use std::collections::HashMap;
+
+use headroom_core::spend::{Answer, CreditKind, Effect, Offer, Pending, Spend, SpendEvent, SpendKey, step};
 use hegel::TestCase;
 use hegel::generators as gs;
 
-fn draw_event(tc: &TestCase, n: usize) -> SpendEvent {
-    match tc.draw(gs::integers::<u8>().max_value(7)) {
-        0 => SpendEvent::Confirm(SpendKey::new(format!("k{n}")).unwrap()),
-        1 => SpendEvent::Cancel,
-        2 => SpendEvent::Prepared(SpendTarget {
-            org: tc.draw(gs::optional(gs::sampled_from(vec![
-                "org-a".to_string(),
-                "org-b".to_string(),
-            ]))),
-            credit: tc.draw(gs::sampled_from(vec!["g1".to_string(), "g2".to_string()])),
-        }),
-        3 => SpendEvent::Answer(Answer::Done),
-        4 => SpendEvent::Answer(Answer::Refused("no_grant".into())),
-        5 => SpendEvent::Answer(Answer::NoAnswer("HTTP 503".into())),
-        6 => SpendEvent::Timeout,
-        _ => SpendEvent::Retry,
+fn offer(tc: &TestCase) -> Offer {
+    Offer {
+        kind: tc.draw(gs::sampled_from(CreditKind::ALL.to_vec())),
+        org: None,
+        credit: format!("c{}", tc.draw(gs::integers::<u8>().max_value(3))),
+        count: 1,
+        ends_at: None,
     }
 }
 
-// Requirement (spec #63, #64): nothing is sent before Reset now; one spend sends one idempotency key
-// (every retry reuses it) and the same target; nothing is sent once the spend is done or refused.
-#[hegel::test(test_cases = 2000)]
-fn one_key_per_spend_and_no_request_before_confirm(tc: TestCase) {
-    let mut state = Some(Spend::Armed);
-    let mut confirmed: Option<SpendKey> = None;
-    let mut sent: Vec<(SpendKey, SpendTarget)> = Vec::new();
-    let mut retries = 0usize;
-    let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(40));
-    for n in 0..steps {
-        let event = draw_event(&tc, n);
-        let before = state.clone();
-        let is_confirm = matches!(event, SpendEvent::Confirm(_));
-        let is_retry = matches!(event, SpendEvent::Retry);
-        let (next, effect) = step(state, event.clone());
-        if is_confirm && before == Some(Spend::Armed) {
-            let SpendEvent::Confirm(k) = &event else { unreachable!() };
-            confirmed = Some(k.clone());
-        }
-        if is_retry && matches!(before, Some(Spend::Failed { .. })) {
-            retries += 1;
-        }
-        if let Effect::Send { key, target } = effect {
-            let k = confirmed
-                .as_ref()
-                .expect("a request was sent before the user confirmed");
-            assert_eq!(&key, k, "a request carried a key other than the confirmed one");
-            assert!(
-                !matches!(before, None | Some(Spend::Done) | Some(Spend::Refused { .. })),
-                "a request was sent after the spend ended: {before:?}"
-            );
-            if let Some((_, first)) = sent.first() {
-                assert_eq!(&target, first, "a retry spent another Reset Credit");
+struct World {
+    state: Option<Spend>,
+    /// The state store's pending spend for the Account.
+    stored: Option<Pending>,
+    /// Provider side: which key spent each credit.
+    spent_by: HashMap<String, SpendKey>,
+    /// The key of the last applied spend whose outcome the app has not yet seen as final.
+    unresolved: Option<SpendKey>,
+    keys: usize,
+}
+
+impl World {
+    fn apply(&mut self, tc: &TestCase, event: SpendEvent) {
+        let user_send = matches!(event, SpendEvent::Confirm { .. } | SpendEvent::Retry);
+        let (next, effect) = step(self.state.take(), event);
+        self.state = next;
+        match effect {
+            Effect::Send(p) => {
+                assert!(user_send, "a request was sent without Reset now or Try again");
+                if let Some(s) = &self.stored {
+                    assert_eq!(
+                        s, &p,
+                        "a request while a spend was stored carried another key or credit"
+                    );
+                }
+                // Stored before the request.
+                self.stored = Some(p.clone());
+                let answer = self.provider(tc, &p);
+                match answer {
+                    // The answer is lost and the app restarts before it arrives.
+                    Some(_) if tc.draw(gs::integers::<u8>().max_value(5)) == 0 => self.restart(),
+                    Some(a) => self.apply(tc, SpendEvent::Answer(a)),
+                    None => self.apply(tc, SpendEvent::Answer(Answer::NoAnswer("timeout".into()))),
+                }
             }
-            sent.push((key, target));
+            Effect::Clear => {
+                self.stored = None;
+                self.unresolved = None;
+            }
+            Effect::None | Effect::List | Effect::ReadAgain => {}
         }
-        if is_confirm && before.is_none() {
-            assert!(next.is_none(), "a confirm after cancel started a spend");
-        }
-        state = next;
     }
-    assert!(
-        sent.len() <= 1 + retries,
-        "{} requests for {retries} retries",
-        sent.len()
-    );
+
+    /// The fake Provider: a key that spent this credit before answers done again (already
+    /// redeemed); a credit spent by another key is refused; else it spends or not at random and
+    /// may lose the answer (None).
+    fn provider(&mut self, tc: &TestCase, p: &Pending) -> Option<Answer> {
+        match self.spent_by.get(&p.offer.credit) {
+            Some(k) if *k == p.key => return Some(Answer::Done),
+            Some(_) => return Some(Answer::Refused("no_credit".into())),
+            None => {}
+        }
+        match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => Some(Answer::Refused("cooldown".into())),
+            1 => None,
+            _ => {
+                if let Some(u) = &self.unresolved {
+                    assert_eq!(
+                        u, &p.key,
+                        "a second Reset Credit was spent while an earlier spend was unresolved"
+                    );
+                }
+                self.spent_by.insert(p.offer.credit.clone(), p.key.clone());
+                self.unresolved = Some(p.key.clone());
+                (tc.draw(gs::booleans())).then_some(Answer::Done)
+            }
+        }
+    }
+
+    fn restart(&mut self) {
+        self.state = None;
+        if let Some(p) = self.stored.clone() {
+            let (next, effect) = step(None, SpendEvent::Restored(p));
+            assert_eq!(effect, Effect::None);
+            self.state = next;
+        }
+    }
 }
 
-// Requirement (ticket #27 AC 1): cancelling the dialog sends nothing, whatever comes after.
+// Requirement (spec #63, #64, line 238): no request before Reset now; the key is stored before the
+// request and reused until a final answer, across Cancel, a new Confirm and restarts; so a credit
+// is never spent under a second key while the first spend's outcome is unknown.
+#[hegel::test(test_cases = 3000)]
+fn never_a_second_spend_while_one_is_unresolved(tc: TestCase) {
+    let mut w = World {
+        state: None,
+        stored: None,
+        spent_by: HashMap::new(),
+        unresolved: None,
+        keys: 0,
+    };
+    let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(60));
+    for _ in 0..steps {
+        let event = match tc.draw(gs::integers::<u8>().max_value(7)) {
+            0 => SpendEvent::UseCredit,
+            1 => {
+                if tc.draw(gs::booleans()) {
+                    let n = tc.draw(gs::integers::<usize>().max_value(3));
+                    SpendEvent::Listed(Ok((0..n).map(|_| offer(&tc)).collect()))
+                } else {
+                    SpendEvent::Listed(Err(Answer::NoAnswer("HTTP 503".into())))
+                }
+            }
+            2 => SpendEvent::Select(tc.draw(gs::integers::<usize>().max_value(3))),
+            3 => {
+                w.keys += 1;
+                SpendEvent::Confirm {
+                    fresh: SpendKey::new(format!("k{}", w.keys)).unwrap(),
+                }
+            }
+            4 => SpendEvent::Cancel,
+            5 => SpendEvent::Retry,
+            6 => {
+                w.restart();
+                continue;
+            }
+            _ => SpendEvent::Answer(Answer::NoAnswer("late".into())),
+        };
+        w.apply(&tc, event);
+        if w.stored.is_some() {
+            assert!(
+                matches!(
+                    w.state,
+                    Some(Spend::Spending { .. } | Spend::Failed { .. } | Spend::Held { .. })
+                ),
+                "a stored spend is not shown: {:?}",
+                w.state
+            );
+        }
+    }
+}
+
+// Requirement (ticket #27 AC 1): cancelling the confirm panel sends nothing, whatever comes after
+// until the next Use credit.
 #[hegel::test(test_cases = 500)]
 fn cancel_before_confirm_sends_nothing(tc: TestCase) {
-    let (mut state, effect) = step(Some(Spend::Armed), SpendEvent::Cancel);
-    assert_eq!(effect, Effect::None);
-    let steps = tc.draw(gs::integers::<usize>().max_value(20));
-    for n in 0..steps {
-        let (next, effect) = step(state, draw_event(&tc, n));
-        assert_eq!(effect, Effect::None, "a cancelled spend produced {effect:?}");
-        state = next;
-    }
-    assert!(state.is_none());
-}
-
-// Requirement (spec #64): a timed-out spend retried sends the very same key it sent first.
-#[hegel::test(test_cases = 500)]
-fn timeout_then_retry_reuses_the_key(tc: TestCase) {
-    let key = SpendKey::new("first").unwrap();
-    let target = SpendTarget {
-        org: None,
-        credit: "c1".into(),
-    };
-    let (s, _) = step(Some(Spend::Armed), SpendEvent::Confirm(key.clone()));
-    let (mut s, e) = step(s, SpendEvent::Prepared(target.clone()));
-    assert_eq!(
-        e,
-        Effect::Send {
-            key: key.clone(),
-            target: target.clone()
-        }
-    );
-    let rounds = tc.draw(gs::integers::<usize>().min_value(1).max_value(10));
-    for _ in 0..rounds {
-        let fail = if tc.draw(gs::booleans()) {
-            SpendEvent::Timeout
-        } else {
-            SpendEvent::Answer(Answer::NoAnswer("x".into()))
+    let (s, _) = step(None, SpendEvent::UseCredit);
+    let (s, _) = step(s, SpendEvent::Listed(Ok(vec![offer(&tc)])));
+    let (mut s, e) = step(s, SpendEvent::Cancel);
+    assert_eq!(e, Effect::None);
+    for n in 0..tc.draw(gs::integers::<usize>().max_value(20)) {
+        let ev = match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => SpendEvent::Confirm {
+                fresh: SpendKey::new(format!("k{n}")).unwrap(),
+            },
+            1 => SpendEvent::Retry,
+            2 => SpendEvent::Answer(Answer::Done),
+            _ => SpendEvent::Select(0),
         };
-        let (f, _) = step(s, fail);
-        let (n, e) = step(f, SpendEvent::Retry);
-        assert_eq!(
-            e,
-            Effect::Send {
-                key: key.clone(),
-                target: target.clone()
-            }
-        );
-        s = n;
+        let (next, e) = step(s, ev);
+        assert_eq!(e, Effect::None, "a cancelled panel produced {e:?}");
+        s = next;
     }
 }
 
@@ -132,4 +183,44 @@ fn fresh_keys_are_valid_and_distinct() {
     let b = SpendKey::fresh();
     assert!(SpendKey::new(a.as_str()).is_ok());
     assert_ne!(a, b);
+}
+
+// Requirement (spec line 238, ticket #27 review P1): the pending spend survives a restart (the store
+// is closed and reopened), a second spend under another key is not stored over it, and a final
+// answer clears it.
+#[test]
+fn pending_spend_survives_reopen_until_cleared() {
+    use headroom_core::{AccountId, Store};
+    let dir = std::env::temp_dir().join(format!("hr-pending-{}", std::process::id()));
+    let path = dir.join("state.sqlite3");
+    let _ = std::fs::remove_dir_all(&dir);
+    let id = AccountId::new("claude:org-1");
+    let p = Pending {
+        key: SpendKey::new("k1").unwrap(),
+        offer: Offer {
+            kind: CreditKind::Weekly,
+            org: Some("o".into()),
+            credit: "g1".into(),
+            count: 2,
+            ends_at: Some(9),
+        },
+    };
+    Store::open(&path).unwrap().put_pending_spend(&id, &p).unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.pending_spends().unwrap(), vec![(id.clone(), p.clone())]);
+    let other = Pending {
+        key: SpendKey::new("k2").unwrap(),
+        ..p.clone()
+    };
+    assert!(
+        store.put_pending_spend(&id, &other).is_err(),
+        "a second key replaced the pending spend"
+    );
+    assert!(
+        store.put_pending_spend(&id, &p).is_ok(),
+        "storing the same spend again failed"
+    );
+    store.clear_pending_spend(&id).unwrap();
+    assert!(Store::open(&path).unwrap().pending_spends().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

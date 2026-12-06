@@ -128,11 +128,31 @@ pub struct AccountView {
 /// The Reset Credit panel of one Account (docs/design.md, Reset credit).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpendView {
-    Armed { question: String },
-    Resetting { question: String },
-    Failed { question: String, error: String },
-    Done { text: String },
-    Refused { text: String },
+    /// Reading the Account's Reset Credits.
+    Listing,
+    /// The confirm panel; `kinds` lists the kinds to pick from when there is more than one.
+    Armed {
+        question: String,
+        kinds: Vec<String>,
+        selected: usize,
+    },
+    Resetting {
+        question: String,
+    },
+    Failed {
+        question: String,
+        error: String,
+    },
+    /// A stored spend that may have gone through: Try again only.
+    Held {
+        text: String,
+    },
+    Done {
+        text: String,
+    },
+    Refused {
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -458,6 +478,9 @@ pub struct Actions {
     pub cancel_credit: fn(&str),
     pub confirm_credit: fn(&str),
     pub retry_credit: fn(&str),
+    pub select_credit: fn(&str, usize),
+    /// Escape: cancels an open Reset Credit panel; false when none is open (the popup closes).
+    pub escape: fn() -> bool,
 }
 
 fn press_id<S: 'static>(el: El, f: fn(&str), id: &str) -> El {
@@ -525,8 +548,47 @@ fn credit_el<S: 'static>(a: &AccountView, n: Option<u32>, ink: &Ink, actions: &A
                 r
             }
         }
-        Some(SpendView::Armed { question }) => panel(question).child(
+        Some(SpendView::Listing) => row()
+            .key(format!("acct-{k}-credits"))
+            .w_full()
+            .pt(6.0)
+            .h(30.0)
+            .items_center()
+            .child(label("Checking reset credits…", ty::SMALL, ink.muted).single_line()),
+        Some(SpendView::Held { text }) => col()
+            .key(format!("acct-{k}-confirm"))
+            .w_full()
+            .mt(6.0)
+            .px(12.0)
+            .py(12.0)
+            .gap(space::ITEM)
+            .radius(8.0)
+            .fill(ink.btn)
+            .role("alertdialog")
+            .label("Previous reset".to_owned())
+            .child(
+                label(text.clone(), ty::BODY, ink.ink)
+                    .key(format!("acct-{k}-held"))
+                    .wrap(),
+            )
+            .child(actions_row().child(row().grow(1.0)).child(press_id::<S>(
+                button_primary(&format!("acct-{k}-try-again"), "Try again", ink),
+                actions.retry_credit,
+                k,
+            ))),
+        Some(SpendView::Armed {
+            question,
+            kinds,
+            selected,
+        }) => panel(question).child(
             actions_row()
+                .children(kinds.iter().enumerate().map(|(i, name)| {
+                    let select = actions.select_credit;
+                    let id = k.clone();
+                    let chip = hairline::button_sm(&format!("acct-{k}-kind-{i}"), name, ink);
+                    let chip = if i == *selected { chip.fill(ink.sel) } else { chip };
+                    chip.on_press_tx(move |_: &mut S, _: &mut Tx| select(&id, i))
+                }))
                 .child(row().grow(1.0))
                 .child(press_id::<S>(
                     hairline::button_sm(&format!("acct-{k}-cancel"), "Cancel", ink),
@@ -803,7 +865,14 @@ pub fn popup<S: 'static>(
         root.fill(ink.bg)
     };
     root = root
-        .on_escape(|_: &mut S, tx: &mut Tx| tx.close_window())
+        .on_escape({
+            let escape = actions.escape;
+            move |_: &mut S, tx: &mut Tx| {
+                if !escape() {
+                    tx.close_window();
+                }
+            }
+        })
         .child(header_el::<S>(m, sign_in, ink, actions));
     if m.header == Header::FirstFetch {
         root = root
