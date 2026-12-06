@@ -114,7 +114,8 @@ mod tests {
     }
 
     // Requirement (owner bug report 2026-12-06): a failed press shows a sentence, never the error
-    // enum or rune's "login item failed: …" Display text; Unsupported and Denied say what to do.
+    // enum or rune's "login item failed: …" Display text; Denied, and Unsupported on macOS, say what to do
+    // (off macOS an unsupported system has no step to take).
     #[hegel::test(test_cases = 500)]
     fn error_line_is_a_sentence(tc: TestCase) {
         let detail = tc.draw(gs::text());
@@ -127,7 +128,12 @@ mod tests {
         };
         let line = error_line(&error);
         assert_sentence(&line, &detail);
-        if matches!(error, LoginItemError::Unsupported(_) | LoginItemError::Denied(_)) {
+        let has_step = match error {
+            LoginItemError::Denied(_) => true,
+            LoginItemError::Unsupported(_) => cfg!(target_os = "macos"),
+            _ => false,
+        };
+        if has_step {
             assert!(line.contains("Headroom"), "{line:?} names no next step");
         }
     }
