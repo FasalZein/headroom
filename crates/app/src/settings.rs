@@ -6,7 +6,7 @@
 use headroom::hairline::{self, Ink, space, ty};
 use headroom_core::{
     AccountId, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused,
-    Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings, Store, lead_days,
+    Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings, Store, TimeFormat, lead_days,
 };
 use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text, text_input};
 

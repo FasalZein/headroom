@@ -1,4 +1,5 @@
-//! Settings → Alerts: warn and critical thresholds and the renewal lead days.
+//! Settings → Alerts: warn and critical thresholds, the renewal lead days, and the Burning fast
+//! and Use it or lose it notification switches.
 
 use super::*;
 
@@ -84,6 +85,26 @@ pub(super) fn alerts_tab(s: &State, ink: &Ink) -> El {
                     None => s.message = Some(format!("{v} is not a lead time")),
                 },
             ),
+            ink,
+        ))
+        .child(setting_row(
+            "burning-fast",
+            "Burning fast",
+            Some("Notify when a limit would run out before it resets at the current pace."),
+            switch("burning-fast-switch", s.settings.notify_burning_fast, ink).on_press(|s: &mut State| {
+                let on = !s.settings.notify_burning_fast;
+                save_settings(s, |st| st.notify_burning_fast = on);
+            }),
+            ink,
+        ))
+        .child(setting_row(
+            "use-it",
+            "Use it or lose it",
+            Some("Notify when a limit longer than a day resets within 24 hours with over 50% left."),
+            switch("use-it-switch", s.settings.notify_use_it_or_lose_it, ink).on_press(|s: &mut State| {
+                let on = !s.settings.notify_use_it_or_lose_it;
+                save_settings(s, |st| st.notify_use_it_or_lose_it = on);
+            }),
             ink,
         ))
 }

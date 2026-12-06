@@ -10,7 +10,7 @@ use chrono::{Datelike, Months, NaiveDate};
 use headroom_core::{
     AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, Appearance, CivilDate, HistorySample,
     Percent, PopupCorner, PopupShortcut, ProviderError, ProviderId, Recurrence, RefreshInterval, RenewalDate,
-    RenewalSchedule, Settings, Snapshot, Store, UnixTime, UsageReport, UsageWindow,
+    RenewalSchedule, Settings, Snapshot, Store, TimeFormat, UnixTime, UsageReport, UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -115,6 +115,9 @@ fn accounts_settings_and_renewals_survive_reopen(tc: TestCase) {
                 PopupShortcut::Custom(tc.draw(gs::sampled_from(vec!["ctrl+alt+u".to_owned(), "super+shift+h".into()])))
             }
         },
+        notify_burning_fast: tc.draw(gs::booleans()),
+        notify_use_it_or_lose_it: tc.draw(gs::booleans()),
+        time_format: tc.draw(gs::sampled_from(TimeFormat::ALL.to_vec())),
     };
     let renewals: Vec<RenewalDate> = accounts
         .iter()

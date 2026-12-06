@@ -1,6 +1,36 @@
-//! The system's 12/24-hour clock choice (docs/design.md, Copy: clock times follow it).
+//! The 12/24-hour clock: Settings → General → Time format, whose Auto follows the system's
+//! choice (docs/design.md, Copy: clock times follow it).
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use headroom_core::TimeFormat;
+
+/// The chosen Time format (settings): 0 Auto, 1 12-hour, 2 24-hour.
+static FORMAT: AtomicU8 = AtomicU8::new(0);
+
+/// Applies the Time format setting (at launch and after each settings change).
+pub fn set_format(f: TimeFormat) {
+    let v = match f {
+        TimeFormat::Auto => 0,
+        TimeFormat::H12 => 1,
+        TimeFormat::H24 => 2,
+    };
+    FORMAT.store(v, Ordering::Relaxed);
+}
+
+fn format() -> TimeFormat {
+    match FORMAT.load(Ordering::Relaxed) {
+        1 => TimeFormat::H12,
+        2 => TimeFormat::H24,
+        _ => TimeFormat::Auto,
+    }
+}
+
+/// Whether clock times use 24 hours: the Time format setting, Auto meaning the system's choice.
+pub fn uses_24h() -> bool {
+    format().uses_24h(system_24h())
+}
 
 /// Regions whose default clock is 12-hour (Unicode CLDR `timeFormat` h for these locales).
 const TWELVE_HOUR_REGIONS: [&str; 12] = ["US", "CA", "AU", "NZ", "IN", "PH", "EG", "SA", "PK", "BD", "MY", "CO"];
@@ -8,7 +38,7 @@ const TWELVE_HOUR_REGIONS: [&str; 12] = ["US", "CA", "AU", "NZ", "IN", "PH", "EG
 /// Whether clock times use 24 hours. macOS: the "24-hour time" setting
 /// (AppleICUForce24HourTime / AppleICUForce12HourTime), else the region's default; other systems:
 /// the region of LANG, else 24 hours. Read once per run.
-pub fn uses_24h() -> bool {
+pub fn system_24h() -> bool {
     static H24: OnceLock<bool> = OnceLock::new();
     *H24.get_or_init(read)
 }
@@ -61,7 +91,19 @@ pub fn h24_for_locale(locale: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::h24_for_locale;
+    use super::{TimeFormat, h24_for_locale, set_format, system_24h, uses_24h};
+
+    // Requirement (OpenUsage parity: Time Format Auto/12/24): 12 and 24 override the system's
+    // clock, Auto follows it. The only test that sets the format.
+    #[test]
+    fn time_format_overrides_the_system_clock() {
+        set_format(TimeFormat::H12);
+        assert!(!uses_24h());
+        set_format(TimeFormat::H24);
+        assert!(uses_24h());
+        set_format(TimeFormat::Auto);
+        assert_eq!(uses_24h(), system_24h());
+    }
 
     // Requirement (design Copy: clock times follow the system): the region, or macOS's rg=
     // override, picks the default clock. Example-based: the mapping is a fixed table, no
