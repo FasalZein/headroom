@@ -5,7 +5,7 @@ name: E2E
 # screen"); they run here. scripts/ci-e2e.sh pushes a worktree to e2e/<name>, waits for this
 # workflow and downloads its artifacts.
 #
-#   push to e2e/**          every macOS script and the Linux tray script
+#   push to e2e/**          every macOS script and every scripts/e2e-*-linux.sh
 #   workflow_dispatch       inputs.ref (branch, tag or sha) and inputs.scripts (scripts/e2e-select.sh spec)
 #
 # macOS: the GitHub macOS image runs a logged-in GUI session, and its TCC database already grants
@@ -128,6 +128,10 @@ jobs:
             screencapture -x "$out/_end-screen.png" || true
             # A script killed by the alarm leaves its app and fake servers: stop them before the next one.
             pkill -f target/debug/headroom || true
+            # Apps a script launched from its own temp dirs (a bundled Headroom.app, an updated app
+            # that relaunched from the script's \$apps/ folder): any process whose executable lies under
+            # \$TMPDIR (mktemp -d; /private/var/folders/... as macOS shows it).
+            pkill -f "^(/private)?${TMPDIR%/}/" || true
             pkill -f 'scripts/fake-' || true
             pkill -f 'http.server' || true
             echo "::endgroup::"
@@ -147,42 +151,55 @@ jobs:
           path: ${{ runner.temp }}/e2e
           if-no-files-found: error
 
-  # The Linux tray check of release.yml (job e2e-tray-linux) on an AppImage built from this ref: the
-  # same packages, the same pinned AppImage tools and scripts/e2e-tray-linux.sh. The binary is built on
-  # the runner (not in the glibc 2.28 builder): this job tests the tray, not the release's glibc floor.
-  e2e-tray-linux:
-    name: E2E Linux tray (x64)
+  # Every selected scripts/e2e-*-linux.sh, one at a time, on ubuntu-24.04 (x64). Each script gets
+  # <out-dir> as its last argument and these AppImages (packages and pins as release.yml):
+  #   HEADROOM_E2E_APPIMAGE           release build (what users run)
+  #   HEADROOM_E2E_APPIMAGE_PACKAGED  built with HEADROOM_PACKAGED=1 and --features test-endpoints
+  #                                   (update checks on, endpoints overridable); only built when a
+  #                                   selected script other than e2e-tray-linux.sh asks for it by
+  #                                   naming HEADROOM_E2E_APPIMAGE_PACKAGED
+  # e2e-tray-linux.sh keeps its form: <AppImage> <out-dir>. The binaries are built on the runner
+  # (not in release.yml's glibc 2.28 builder): these jobs test behaviour, not the glibc floor.
+  e2e-linux:
+    name: E2E Linux (x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.ref }}
       - id: select
-        name: Selected?
+        name: Select scripts
         run: |
-          run=false
           all=$(scripts/e2e-select.sh "$E2E_GLOB")  # fails the job when nothing is selected
-          for f in $all; do [ "$f" = scripts/e2e-tray-linux.sh ] && run=true; done
-          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+          list=() packaged=false
+          for f in $all; do
+            case $f in scripts/e2e-*-linux.sh) list+=("$f") ;; *) continue ;; esac
+            [ "$f" != scripts/e2e-tray-linux.sh ] && grep -q HEADROOM_E2E_APPIMAGE_PACKAGED "$f" && packaged=true
+          done
+          echo "selected: ${list[*]:-none} (packaged build: $packaged)"
+          echo "list=${list[*]}" >>"$GITHUB_OUTPUT"
+          echo "packaged=$packaged" >>"$GITHUB_OUTPUT"
       - name: Install build, display, bus, host and software GPU
-        if: steps.select.outputs.run == 'true'
+        if: steps.select.outputs.list != ''
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libxkbcommon-dev desktop-file-utils \
             openbox xvfb x11-utils xdotool imagemagick dbus python3-dbus \
             python3-gi python3-tk mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
             libxcursor1 libxi6 libxrandr2
-      - if: steps.select.outputs.run == 'true'
+      - if: steps.select.outputs.list != ''
         run: rustup show active-toolchain || rustup toolchain install
-      - if: steps.select.outputs.run == 'true'
+      - if: steps.select.outputs.list != ''
         uses: Swatinem/rust-cache@v2
         with:
           key: e2e-linux
-      - name: Build and package the AppImage
-        if: steps.select.outputs.run == 'true'
+      - name: Build and package the AppImages
+        if: steps.select.outputs.list != ''
+        env:
+          PACKAGED: ${{ steps.select.outputs.packaged }}
         run: |
-          cargo build --release --locked -p headroom --bin headroom
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           tools="$RUNNER_TEMP/appimage"
           mkdir -p "$tools"
           curl -sSfL -o "$tools/appimagetool" \
@@ -194,14 +211,58 @@ jobs:
             "$(sed -n 's/^ *appimagetool-sha256: //p' .github/workflows/release.yml | head -1)" "$tools/appimagetool" \
             "$(sed -n 's/^ *runtime-sha256: //p' .github/workflows/release.yml | head -1)" "$tools/runtime" | sha256sum -c
           chmod 755 "$tools/appimagetool"
-          APPIMAGETOOL="$tools/appimagetool" APPIMAGE_RUNTIME="$tools/runtime" \
-            scripts/package-linux.sh target/release/headroom 0.0.0-e2e x64 "$RUNNER_TEMP/dist"
-      - name: Tray end-to-end
-        if: steps.select.outputs.run == 'true'
-        run: scripts/e2e-tray-linux.sh "$RUNNER_TEMP/dist/Headroom-0.0.0-e2e-linux-x64.AppImage" "$RUNNER_TEMP/e2e"
-      - if: ${{ !cancelled() && steps.select.outputs.run == 'true' }}
+          export APPIMAGETOOL="$tools/appimagetool" APPIMAGE_RUNTIME="$tools/runtime"
+          cargo build --release --locked -p headroom --bin headroom
+          scripts/package-linux.sh target/release/headroom "$version" x64 "$RUNNER_TEMP/dist"
+          echo "HEADROOM_E2E_APPIMAGE=$RUNNER_TEMP/dist/Headroom-$version-linux-x64.AppImage" >>"$GITHUB_ENV"
+          if [ "$PACKAGED" = true ]; then
+            # Its own target dir: HEADROOM_PACKAGED is read at compile time (option_env!).
+            HEADROOM_PACKAGED=1 CARGO_TARGET_DIR=target/e2e-packaged \
+              cargo build --release --locked -p headroom --bin headroom --features test-endpoints
+            scripts/package-linux.sh target/e2e-packaged/release/headroom "$version" x64 "$RUNNER_TEMP/dist-packaged"
+            echo "HEADROOM_E2E_APPIMAGE_PACKAGED=$RUNNER_TEMP/dist-packaged/Headroom-$version-linux-x64.AppImage" >>"$GITHUB_ENV"
+          fi
+      - name: Run scripts one at a time
+        if: steps.select.outputs.list != ''
+        env:
+          LIST: ${{ steps.select.outputs.list }}
+        run: |
+          set +e
+          root="$RUNNER_TEMP/e2e"
+          mkdir -p "$root"
+          failed=()
+          echo "| script | result | seconds |" >>"$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >>"$GITHUB_STEP_SUMMARY"
+          for f in $LIST; do
+            name=$(basename "$f" .sh)
+            out="$root/$name"
+            mkdir -p "$out"
+            echo "::group::$name"
+            start=$(date +%s)
+            if [ "$f" = scripts/e2e-tray-linux.sh ]; then
+              timeout 1200 "$f" "$HEADROOM_E2E_APPIMAGE" "$out" >"$out/run.log" 2>&1
+            else
+              timeout 1200 "$f" "$out" >"$out/run.log" 2>&1
+            fi
+            code=$?
+            secs=$(( $(date +%s) - start ))
+            cat "$out/run.log"
+            # A timed-out script leaves its app (AppImage runs extract to /tmp) and fake servers.
+            pkill -f 'Headroom.*AppImage|/tmp/appimage_extracted|squashfs-root/usr/bin/headroom' || true
+            pkill -f "^${TMPDIR:-/tmp}/tmp\." || true
+            echo "::endgroup::"
+            if [ "$code" -eq 0 ]; then r=pass; elif [ "$code" -eq 77 ]; then r="skip ($(grep -m1 SKIP "$out/run.log"))"; else r="FAIL (exit $code)"; failed+=("$name"); fi
+            echo "$name: $r in ${secs}s"
+            echo "| $name | $r | $secs |" >>"$GITHUB_STEP_SUMMARY"
+            printf '%s %s %s\n' "$name" "$code" "$secs" >>"$root/results.txt"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
+      - if: ${{ !cancelled() && steps.select.outputs.list != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-tray-linux
+          name: e2e-linux
           path: ${{ runner.temp }}/e2e
           if-no-files-found: error

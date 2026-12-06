@@ -37,7 +37,9 @@ python3 -m http.server "$oport" --bind 127.0.0.1 --directory "$tmp/or" >/dev/nul
 sleep 1
 data="$tmp/root/data/io.github.fasalzein.headroom"; db="$data/state.sqlite3"; feed="$data/usage-feed.json"
 q() { sqlite3 "$db" "$1"; }
-fail() { echo "e2e: FAIL $*"; tail -20 "$tmp/app.log"; exit 1; }
+fail() { echo "e2e: FAIL $*"; tail -20 "$tmp/app.log"
+  [ -n "${HR_PID:-}" ] && screencapture -x -o -l "$("$TMPDIR/hr-window-id" "$HR_PID")" "$out/fail.png" 2>/dev/null || true
+  exit 1; }
 ok() { echo "e2e: ok $*"; }
 start() {
   isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$cport" \
@@ -73,32 +75,44 @@ ROW1=133; ROW2=182  # Account rows' centres; tabs at y 64 (Accounts 272, Alerts 
 start
 shot 01-accounts
 # 1. API-key sign-in: Add account → OpenRouter → key → Add.
-# (Sheet: Sign in grid rows at 304/344/384/424, OpenRouter row 2 col 3; its key field row at 461.)
-click_at 640 184; click_at 580 344; click_at 275 461; type_text "sk-or-v1-e2e-not-a-real-key"; click_at 425 461; sleep 4
+# (The 480 pt sheet: OpenRouter is tile row 2, column 3 at about (509, 248); the key field and Add
+# appear under the tiles and are found in a screenshot, as e2e-uifix-macos.sh.)
+click_at 640 181; click_at 509 248; shot 02a-key-row
+read -r fx fy < <(python3 scripts/find-button.py "$out/02a-key-row.png" keyfield) || fail "no API-key row after the OpenRouter tile"
+read -r ax ay < <(python3 scripts/find-button.py "$out/02a-key-row.png" primary)
+click_at "$fx" "$fy"; type_text "sk-or-v1-e2e-not-a-real-key"; click_at "$ax" "$ay"; sleep 4
 shot 02-api-key-added
 [ "$(q "select source from accounts where id like 'openrouter:%'")" = signed_in ] || fail "OpenRouter Account not stored"
 grep -q '"openrouter:' "$feed" && ok "API-key Account stored and in the Usage Feed"
-click_at 660 154; sleep 1   # Done
+click_at 553 440; sleep 1   # Done, bottom right of the sheet once the key row is gone
+shot 02b-two-accounts
 # 2. Drag OpenRouter (row 2) above Codex.
 read -r x y w h < <(bounds); "$TMPDIR/hr-drag" "$((x + 49))" "$((y + ROW2))" "$((x + 49))" "$((y + ROW1 - 10))"; sleep 2
 shot 03-dragged
 [ "$(q "select id from accounts order by position is null, position, id limit 1")" != codex:acct-e2e ] || fail "drag did not reorder"
 ok "drag stored the order: $(q "select group_concat(id, ' ') from (select id from accounts order by position is null, position, id)")"
 # 3. Thresholds 50/90: Alerts, Warn − ×6, Critical − ×1; then 55% fires the 50% threshold.
-click_at 360 64; for _ in 1 2 3 4 5 6; do click_at 597 131; done; click_at 597 176; sleep 2
+# Steppers (Alerts page): − at x 605, + at x 675; Warn at y 131, Critical at y 176.
+click_at 360 64; for _ in 1 2 3 4 5 6; do click_at 605 131; done; click_at 605 176; sleep 2
 shot 04-alerts-50-90
 [ "$(q "select thresholds from settings")" = "[50.0,90.0]" ] || fail "thresholds $(q "select thresholds from settings")"
 printf '{"status":200,"used":55,"weekly":20}' > "$tmp/srv/control.json"
-click_at 597 176; click_at 657 176; sleep 4   # Critical − then + : a save, which refreshes
+click_at 605 176; click_at 675 176; sleep 4   # Critical − then + : a save, which refreshes
 q "select event_key from notification_ledger" | grep -q '^threshold|codex:acct-e2e|codex:primary|50|' || fail "no 50% alert"
 ok "50% threshold alert at 55% used"
 # 5. General: 1 min, then Appearance Light and Dark (applied live). Pins (the Menu bar chips) are
 # checked by scripts/e2e-tray-pins-macos.sh.
-click_at 448 64; click_at 434 131; set_at=$(date +%s); sleep 3
+# General (window points, the 32 pt title bar included): "Refresh every" select at (622, 130), a
+# native pop-up menu: type-select "1" picks "1 minute", Return confirms. Appearance Light (612, 357),
+# Dark (662, 357).
+click_at 448 64; shot 05-general
+click_at 622 130; sleep 0.5; shot 06-refresh-menu
+osascript -e 'tell application "System Events" to keystroke "1"' -e 'delay 0.3' -e 'tell application "System Events" to key code 36'
+set_at=$(date +%s); sleep 3; shot 07-refresh-1min
 [ "$(q "select refresh_interval_secs from settings")" = 60 ] || fail "general $(q "select refresh_interval_secs from settings")"
-click_at 612 311; sleep 2; shot 08-appearance-light
+click_at 612 357; sleep 2; shot 08-appearance-light
 [ "$(q "select appearance from settings")" = light ] || fail "appearance"
-click_at 662 311; sleep 2; shot 09-appearance-dark
+click_at 662 357; sleep 2; shot 09-appearance-dark
 [ "$(q "select appearance from settings")" = dark ] || fail "appearance dark"
 ok "appearance saved and redrawn (screenshots 08, 09)"
 sleep 70

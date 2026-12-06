@@ -16,7 +16,7 @@ Banned locally (run them in CI instead):
 `scripts/verify.sh` is safe locally: it opens no window, prompt or keychain.
 
 CI path: `scripts/ci-e2e.sh <name> [glob]` pushes HEAD to `e2e/<name>`, waits for
-.github/workflows/e2e.yml (macOS GUI runner, scripts one at a time; Linux tray on Xvfb) and downloads
+.github/workflows/e2e.yml (macOS GUI runner, scripts one at a time; every `scripts/e2e-*-linux.sh` on Xvfb, with a release AppImage in `HEADROOM_E2E_APPIMAGE` and a `HEADROOM_PACKAGED` + test-endpoints one in `HEADROOM_E2E_APPIMAGE_PACKAGED` for scripts that name it) and downloads
 screenshots and logs to `~/.pi/artifacts/headroom/ci-e2e/<name>/<run id>/`. Read the PNGs there.
 
 Spec: docs/spec.md. Terms: GLOSSARY.md. Decisions: docs/adr/. Build rules: ~/.pi/agent/skills/build-rules/SKILL.md.
