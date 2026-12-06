@@ -1,6 +1,6 @@
 # Headroom
 
-A desktop tray app that shows how much of each AI subscription's usage is left, and when limits and subscriptions reset.
+A desktop tray app that shows how much of each AI subscription's usage is left, and when each limit resets.
 
 ## Language
 
@@ -13,7 +13,7 @@ One login with a **Provider**. A **Provider** can have several **Accounts**.
 _Avoid_: Profile, user, credential
 
 **Subscription**:
-The paid plan that an **Account** is on, such as Claude Max or ChatGPT Plus. It has a **Renewal Date**.
+The paid plan that an **Account** is on, such as Claude Max or ChatGPT Plus.
 _Avoid_: Sub, plan, tier
 
 **Usage Window**:
@@ -27,10 +27,6 @@ _Avoid_: Refresh, rollover
 **Reset Credit**:
 A credit that a **Provider** gives an **Account**, banked or paid for, which can be spent to force an early **Window Reset**.
 _Avoid_: Boost, top-up, refill
-
-**Renewal Date**:
-The day a **Subscription** next bills or runs out. The user enters it by hand.
-_Avoid_: Reset, expiry, billing date
 
 **Account Source**:
 Where an **Account**'s login comes from: signed in inside Headroom, detected from this machine, or read through a **Proxy Hub**.
