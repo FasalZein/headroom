@@ -436,10 +436,19 @@ pub fn model(input: &Input) -> Model {
         Header::Limits {
             over,
             next_refill: next.map(|(t, a, w)| {
+                // The Account's short label: never an e-mail (none left: the Provider alone).
+                let short = headroom::interact::shown_name(&headroom::privacy::strip_emails(&a.label), &input.prefs)
+                    .replace(headroom::privacy::MASK, "")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let who = if short.is_empty() || input.prefs.privacy_mode {
+                    a.provider.name().to_owned()
+                } else {
+                    format!("{} {short}", a.provider.name())
+                };
                 format!(
-                    "Next refill: {} {} {} in {}",
-                    a.provider.name(),
-                    headroom::interact::shown_name(&a.label, &input.prefs),
+                    "Next refill: {who} {} in {}",
                     w.label.to_lowercase(),
                     limits::countdown(t.0 - input.now.0)
                 )

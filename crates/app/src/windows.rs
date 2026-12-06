@@ -664,17 +664,19 @@ pub(crate) fn snap_popup(state: &str) {
             resets_at: Some(UnixTime(t + ahead)),
             duration_secs: Some(len),
         };
-        let acct = |id: &str, provider, label: &str, plan: &str, windows| headroom_core::AccountSnapshot {
-            id: id.into(),
-            provider,
-            source: headroom_core::AccountSource::Detected,
-            label: label.into(),
-            status: headroom_core::AccountStatus::Ok(headroom_core::UsageReport {
-                reset_credits: None,
-                subscription: Some(plan.into()),
-                balances: Vec::new(),
-                windows,
-            }),
+        let acct = |id: &str, provider, label: &str, plan: &str, credits: Option<u32>, windows| {
+            headroom_core::AccountSnapshot {
+                id: id.into(),
+                provider,
+                source: headroom_core::AccountSource::Detected,
+                label: label.into(),
+                status: headroom_core::AccountStatus::Ok(headroom_core::UsageReport {
+                    reset_credits: credits,
+                    subscription: Some(plan.into()),
+                    balances: Vec::new(),
+                    windows,
+                }),
+            }
         };
         let snap = Snapshot {
             taken_at: UnixTime(t - 30),
@@ -685,6 +687,7 @@ pub(crate) fn snap_popup(state: &str) {
                     ProviderId::Claude,
                     "Personal",
                     "Max 20x",
+                    None,
                     vec![
                         w("five_hour", "Session", 62.0, 6_480, 18_000),
                         w("seven_day", "Weekly", 41.0, 259_200, 604_800),
@@ -696,6 +699,7 @@ pub(crate) fn snap_popup(state: &str) {
                     ProviderId::Claude,
                     "work@example.com",
                     "Max 5x",
+                    Some(1),
                     vec![
                         w("five_hour", "Session", 91.0, 1_320, 18_000),
                         w("seven_day", "Weekly", 58.0, 432_000, 604_800),
@@ -706,6 +710,7 @@ pub(crate) fn snap_popup(state: &str) {
                     ProviderId::Codex,
                     "Personal",
                     "Plus",
+                    Some(2),
                     vec![
                         w("primary", "5-hour", 34.0, 11_100, 18_000),
                         w("secondary", "Weekly", 88.0, 200_000, 604_800),

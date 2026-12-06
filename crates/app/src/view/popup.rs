@@ -34,7 +34,13 @@ pub(super) fn header_el<S: 'static>(m: &Model, sign_in: Option<&str>, ink: &Ink,
         .gap(2.0)
         .child(label(title, ty::SUMMARY, ink.ink).key("summary-title"));
     if !sub.is_empty() {
-        text_col = text_col.child(label(sub, ty::BODY, ink.muted).key("summary-sub").wrap());
+        let sub = label(sub, ty::BODY, ink.muted).key("summary-sub");
+        // The next-refill line stays on one line (ellipsis); the other states' sentences wrap.
+        text_col = text_col.child(if matches!(m.header, Header::Limits { .. }) {
+            sub.single_line().truncate()
+        } else {
+            sub.wrap()
+        });
     }
     if let Some(s) = sign_in {
         text_col = text_col.child(label(s.to_owned(), ty::SMALL, ink.fill_t).key("sign-in").wrap());
@@ -154,11 +160,11 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
         c = c.child(notice_el::<S>(&format!("acct-{k}-notice"), n, ink, actions));
     }
     for (i, l) in a.limits.iter().enumerate() {
-        c = c.child(hairline::limit_row_with::<S>(
-            &format!("acct-{k}-w{i}"),
+        c = c.child(limit_menu_el::<S>(
+            hairline::limit_row_with::<S>(&format!("acct-{k}-w{i}"), l, ink, Some(actions.flip)),
+            &a.id,
             l,
-            ink,
-            Some(actions.flip),
+            actions.limit,
         ));
     }
     if a.notice.is_none() && a.limits.is_empty() && a.balances.is_empty() {

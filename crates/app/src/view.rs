@@ -347,6 +347,13 @@ mod tests {
             assert_eq!(r.account_id, "codex:a");
             assert_eq!(r.who.contains("a@example.com"), !prefs.privacy_mode, "{}", r.who);
         }
+        // The header's next-refill line never names an e-mail (it stays one short line).
+        if let Header::Limits {
+            next_refill: Some(n), ..
+        } = &m.header
+        {
+            assert!(!n.contains('@'), "{n}");
+        }
         if prefs.privacy_mode {
             // No name anywhere in the popup, the header's next refill included.
             assert!(!format!("{m:?}").contains("a@example.com"), "{m:?}");
