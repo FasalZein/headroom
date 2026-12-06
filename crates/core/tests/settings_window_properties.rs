@@ -22,7 +22,7 @@ fn pins_keep_at_most_three_in_pin_order(tc: TestCase) {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("state.sqlite3");
-    let store = Store::open(&path).expect("open");
+    let store = Store::open_for_tests(&path).expect("open");
     let ids: Vec<AccountId> = (0..5).map(|i| AccountId::new(format!("codex:a{i}"))).collect();
     for id in &ids {
         store
@@ -75,7 +75,10 @@ fn pins_keep_at_most_three_in_pin_order(tc: TestCase) {
         assert_eq!(store.pinned_accounts().expect("pins"), model);
     }
     drop(store);
-    let reopened = Store::open(&path).expect("reopen").pinned_accounts().expect("pins");
+    let reopened = Store::open_for_tests(&path)
+        .expect("reopen")
+        .pinned_accounts()
+        .expect("pins");
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(reopened, model);
 }
@@ -96,7 +99,7 @@ fn account_order_survives_a_reopen(tc: TestCase) {
     let ids: Vec<AccountId> = (0..n).map(|i| AccountId::new(format!("codex:a{i}"))).collect();
     let order = tc.draw(gs::permutations(ids.clone()));
     {
-        let store = Store::open(&path).expect("open");
+        let store = Store::open_for_tests(&path).expect("open");
         for id in &ids {
             store
                 .save_account(&AccountRecord {
@@ -119,7 +122,7 @@ fn account_order_survives_a_reopen(tc: TestCase) {
             })
             .expect("save later");
     }
-    let got: Vec<AccountId> = Store::open(&path)
+    let got: Vec<AccountId> = Store::open_for_tests(&path)
         .expect("reopen")
         .accounts()
         .expect("accounts")

@@ -41,7 +41,8 @@ impl Drop for TempDb {
 }
 
 // Requirement (user story 69): Accounts (with hidden flag and label) and settings written through
-// the core API read back unchanged after the store is closed and reopened.
+// the core API read back unchanged after the store is closed and reopened. Kept on the real store settings
+// (Store::open): the durability check; the other properties use Store::open_for_tests.
 #[hegel::test]
 fn accounts_and_settings_survive_reopen(tc: TestCase) {
     let db = TempDb::new();
@@ -102,7 +103,7 @@ fn accounts_and_settings_survive_reopen(tc: TestCase) {
 #[hegel::test]
 fn pruning_keeps_exactly_the_samples_inside_retention(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let now = tc.draw(gs::integers::<i64>().min_value(0).max_value(4_000_000_000));
     let retention = tc.draw(gs::sampled_from(vec![90u16, 0, 1, 30, 365]));
     let offsets = tc.draw(gs::vecs(gs::integers::<i64>().min_value(-200 * DAY).max_value(DAY)).max_size(20));
@@ -138,7 +139,7 @@ fn pruning_keeps_exactly_the_samples_inside_retention(tc: TestCase) {
 #[hegel::test]
 fn history_since_is_history_filtered_at_or_after(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let ats = tc.draw(gs::vecs(gs::integers::<i64>().min_value(0).max_value(100 * DAY)).max_size(20));
     for (n, at) in ats.iter().enumerate() {
         store
@@ -202,7 +203,7 @@ type Row = (String, String, i64, f64, Option<i64>);
 #[hegel::test]
 fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let reads = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
     let mut want: Vec<Row> = Vec::new();
     let mut last = None;
@@ -281,7 +282,7 @@ fn each_read_adds_one_sample_per_usage_window(tc: TestCase) {
 #[hegel::test]
 fn last_read_time_never_moves_back_and_failed_reads_never_set_it(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let mut want: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let reads = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
     for _ in 0..reads {
@@ -332,7 +333,7 @@ fn last_read_time_never_moves_back_and_failed_reads_never_set_it(tc: TestCase) {
         assert_eq!(got, expected);
     }
     drop(store);
-    let reopened = Store::open(&db.path()).expect("reopen");
+    let reopened = Store::open_for_tests(&db.path()).expect("reopen");
     let got: Vec<(String, i64)> = reopened
         .last_reads()
         .expect("last reads")
@@ -349,7 +350,7 @@ fn last_read_time_never_moves_back_and_failed_reads_never_set_it(tc: TestCase) {
 #[hegel::test(test_cases = 100)]
 fn record_read_never_adds_a_signed_in_account(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(6));
     let mut accounts = Vec::new();
     let mut stored_signed_in = Vec::new();
@@ -437,7 +438,7 @@ fn read_of(id: &str, source: AccountSource, label: &str) -> AccountSnapshot {
 #[hegel::test(test_cases = 100)]
 fn stored_label_follows_reads_until_renamed(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let source = tc.draw(gs::sampled_from(vec![
         AccountSource::Detected,
         AccountSource::ProxyHub,
@@ -499,7 +500,7 @@ fn stored_label_follows_reads_until_renamed(tc: TestCase) {
 #[hegel::test(test_cases = 100)]
 fn remove_deletes_its_ledger_entries_and_keeps_its_pending_spend(tc: TestCase) {
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     // Ids that share a prefix or hold the escaped characters must not match each other.
     let ids = ["claude:a", "claude:ab", "claude:a|b", "claude:a%7Cb"];
     let gone = tc.draw(gs::sampled_from(ids.to_vec()));
@@ -556,7 +557,7 @@ fn remove_deletes_its_ledger_entries_and_keeps_its_pending_spend(tc: TestCase) {
 fn display_prefs_default_then_survive_reopen(tc: TestCase) {
     use headroom_core::display::{AmountDisplay, DefaultTab, DisplayPrefs, ResetDisplay, Unify};
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let defaults = store.display_prefs().expect("read defaults");
     assert_eq!(defaults.reset, ResetDisplay::Countdown);
     assert_eq!(defaults.amount, AmountDisplay::Left);
@@ -581,7 +582,7 @@ fn display_prefs_default_then_survive_reopen(tc: TestCase) {
     };
     store.save_display_prefs(&prefs).expect("save");
     drop(store);
-    let store = Store::open(&db.path()).expect("reopen");
+    let store = Store::open_for_tests(&db.path()).expect("reopen");
     assert_eq!(store.display_prefs().expect("read"), prefs);
     assert_eq!(prefs.reset.toggled().toggled(), prefs.reset);
     assert_ne!(prefs.amount.toggled(), prefs.amount);
@@ -594,7 +595,7 @@ fn display_prefs_default_then_survive_reopen(tc: TestCase) {
 fn limit_prefs_keep_the_last_choice_per_limit(tc: TestCase) {
     use std::collections::BTreeMap;
     let db = TempDb::new();
-    let store = Store::open(&db.path()).expect("open");
+    let store = Store::open_for_tests(&db.path()).expect("open");
     let ops: Vec<(u8, u8, bool, bool)> = tc.draw(gs::vecs(gs::tuples4(
         gs::integers::<u8>().max_value(2),
         gs::integers::<u8>().max_value(3),
@@ -614,7 +615,7 @@ fn limit_prefs_keep_the_last_choice_per_limit(tc: TestCase) {
         }
     }
     drop(store);
-    let store = Store::open(&db.path()).expect("reopen");
+    let store = Store::open_for_tests(&db.path()).expect("reopen");
     let got: BTreeMap<(String, String), (bool, bool)> = store
         .limit_prefs()
         .expect("list")

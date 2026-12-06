@@ -31,7 +31,7 @@ impl TempDb {
         Self(dir)
     }
     fn open(&self) -> Store {
-        Store::open(&self.0.join("state.sqlite3")).expect("open temp store")
+        Store::open_for_tests(&self.0.join("state.sqlite3")).expect("open temp store")
     }
 }
 

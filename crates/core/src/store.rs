@@ -432,6 +432,19 @@ impl Store {
         Ok(store)
     }
 
+    /// Property tests only: [`Store::open`] with the journal in memory and no fsync (`journal_mode=MEMORY`,
+    /// `synchronous=OFF`). Same schema, queries and reopen behaviour; no crash durability. On the Windows runner the
+    /// journal file and fsync of every write made the store-backed properties take most of the CI job.
+    #[doc(hidden)]
+    pub fn open_for_tests(path: &Path) -> Result<Self, StoreError> {
+        let store = Self::open(path)?;
+        store
+            .conn
+            .execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF;")
+            .map_err(sql("set test pragmas"))?;
+        Ok(store)
+    }
+
     pub fn schema_version(&self) -> Result<u32, StoreError> {
         self.conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
