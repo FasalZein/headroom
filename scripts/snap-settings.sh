@@ -16,7 +16,7 @@ for page in "${pages[@]}"; do
         echo "snap $page $mode failed"; tail -20 "$tmp/log"; exit 1; }
     # Headless renders are 900 tall: cut the empty bottom (keep full width and the top inset).
     f="$out/settings-$page-$mode.png"
-    read -r tw th tx ty < <(magick "$f" -format '%w %h %X %Y' -fuzz 2% -trim info: | tr -d '+')
+    read -r tw th tx ty < <(magick "$f" -format $'%w %h %X %Y\n' -fuzz 2% -trim info: | tr -d '+')
     magick "$f" -crop "$(magick identify -format %w "$f")x$((ty + th + 32))+0+0" +repage "$f"
     echo "$f"
   done
