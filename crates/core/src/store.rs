@@ -123,7 +123,28 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE settings DROP COLUMN renewal_lead_days;
     DELETE FROM notification_ledger
      WHERE substr(event_key, 1, 13) = 'renewal-soon|' OR substr(event_key, 1, 12) = 'renewal-day|';",
+    // 15: per-limit choices from the popup's limit menu (OpenUsage parity): a limit pinned to the
+    // Priority tab, or hidden from both tabs. A row exists only while one of them is set.
+    "CREATE TABLE limit_prefs (
+        account_id TEXT NOT NULL,
+        window_id TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (account_id, window_id)
+    );",
 ];
+
+/// One limit's choices from the limit menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitPref {
+    pub account: AccountId,
+    /// The Usage Window id.
+    pub window: String,
+    /// Pinned to the Priority tab.
+    pub pinned: bool,
+    /// Hidden from both popup tabs.
+    pub hidden: bool,
+}
 
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -515,6 +536,7 @@ impl Store {
         for stmt in [
             "DELETE FROM accounts WHERE id = ?1",
             "DELETE FROM usage_history WHERE account_id = ?1",
+            "DELETE FROM limit_prefs WHERE account_id = ?1",
         ] {
             tx.execute(stmt, [id.as_str()]).map_err(sql("remove account"))?;
         }
@@ -525,6 +547,50 @@ impl Store {
         )
         .map_err(sql("remove account notifications"))?;
         tx.commit().map_err(sql("commit remove account"))
+    }
+
+    /// Every limit pinned to Priority or hidden (limit menu), in (Account, window) order.
+    pub fn limit_prefs(&self) -> Result<Vec<LimitPref>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id, window_id, pinned, hidden FROM limit_prefs ORDER BY account_id, window_id")
+            .map_err(sql("list limit prefs"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(LimitPref {
+                    account: AccountId::new(r.get::<_, String>(0)?),
+                    window: r.get(1)?,
+                    pinned: r.get(2)?,
+                    hidden: r.get(3)?,
+                })
+            })
+            .map_err(sql("list limit prefs"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql("list limit prefs"))?;
+        Ok(rows)
+    }
+
+    /// Pins (Priority) or hides a limit, or clears either; a limit with neither set has no row.
+    pub fn set_limit_pref(
+        &self,
+        account: &AccountId,
+        window: &str,
+        pinned: bool,
+        hidden: bool,
+    ) -> Result<(), StoreError> {
+        let result = if pinned || hidden {
+            self.conn.execute(
+                "INSERT INTO limit_prefs (account_id, window_id, pinned, hidden) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (account_id, window_id) DO UPDATE SET pinned = ?3, hidden = ?4",
+                params![account.as_str(), window, pinned, hidden],
+            )
+        } else {
+            self.conn.execute(
+                "DELETE FROM limit_prefs WHERE account_id = ?1 AND window_id = ?2",
+                params![account.as_str(), window],
+            )
+        };
+        result.map(|_| ()).map_err(sql("save limit pref"))
     }
 
     /// The Pinned Accounts in pin order (the order they were pinned): the tray title shows their

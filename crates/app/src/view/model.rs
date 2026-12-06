@@ -96,19 +96,24 @@ pub(super) fn balance_line(b: &Balance) -> String {
     }
 }
 
-pub(super) fn limits_of(
-    report: &UsageReport,
-    now: UnixTime,
-    stale: bool,
-    h24: bool,
-    thresholds: AlertThresholds,
-    prefs: &headroom_core::display::DisplayPrefs,
-) -> Vec<Limit> {
+pub(super) fn limits_of(account: &str, report: &UsageReport, stale: bool, input: &Input) -> Vec<Limit> {
     report
         .windows
         .iter()
-        .map(|w| limit_of(w, now, stale, h24, thresholds, prefs))
+        .filter(|w| !limit_pref(input.limit_prefs, account, &w.id).1)
+        .map(|w| Limit {
+            pinned: limit_pref(input.limit_prefs, account, &w.id).0,
+            ..limit_of(w, input.now, stale, input.h24, input.thresholds, &input.prefs)
+        })
         .collect()
+}
+
+/// (pinned to Priority, hidden) of one limit.
+pub(crate) fn limit_pref(prefs: &[headroom_core::LimitPref], account: &str, window: &str) -> (bool, bool) {
+    prefs
+        .iter()
+        .find(|p| p.account.as_str() == account && p.window == window)
+        .map_or((false, false), |p| (p.pinned, p.hidden))
 }
 
 /// One Usage Window as a limit row under the display preferences.
@@ -127,6 +132,8 @@ pub(super) fn limit_of(
             let percent = current.then(|| w.percent_used.value());
             let text = headroom::display::row_text(w, now, prefs.reset, prefs.amount, &Local, h24);
             Limit {
+                window_id: w.id.clone(),
+                pinned: false,
                 label: w.label.clone(),
                 percent,
                 elapsed,
@@ -148,21 +155,33 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
     use headroom::priority::{self, BoardAccount, ReadStatus};
     let board_accounts: Vec<BoardAccount> = accounts
         .iter()
-        .map(|a| {
+        .flat_map(|a| {
             let (limits, status) = match &a.status {
                 AccountStatus::Ok(r) => (r.windows.clone(), ReadStatus::Current),
                 AccountStatus::Failed(e) => (Vec::new(), ReadStatus::Unavailable(e.to_string())),
                 AccountStatus::Unreadable(e) => (Vec::new(), ReadStatus::Unavailable(e.to_string())),
                 AccountStatus::Disabled { reason } => (Vec::new(), ReadStatus::Unavailable(reason.clone())),
             };
-            BoardAccount {
+            // Hidden limits leave the board; a limit pinned on its own joins a pinned entry of its
+            // Account (the board pins whole entries).
+            let account_pinned = input.pinned.contains(&a.id);
+            let (pinned, rest): (Vec<_>, Vec<_>) = limits
+                .into_iter()
+                .filter(|w| !limit_pref(input.limit_prefs, &a.id, &w.id).1)
+                .partition(|w| account_pinned || limit_pref(input.limit_prefs, &a.id, &w.id).0);
+            let entry = |limits, pinned, status| BoardAccount {
                 id: a.id.clone(),
                 limits,
-                pinned: input.pinned.contains(&a.id),
+                pinned,
                 unified: false,
                 members: Vec::new(),
                 status,
+            };
+            let mut entries = vec![entry(rest, false, status.clone())];
+            if !pinned.is_empty() {
+                entries.insert(0, entry(pinned, true, ReadStatus::Current));
             }
+            entries
         })
         .collect();
     let b = priority::board(&board_accounts, input.now, input.thresholds, true);
@@ -304,9 +323,7 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         label: headroom::interact::shown_name(&a.label, &input.prefs),
         plan: report.and_then(|r| r.subscription.clone()),
         notice,
-        limits: report
-            .map(|r| limits_of(r, now, stale, input.h24, input.thresholds, &input.prefs))
-            .unwrap_or_default(),
+        limits: report.map(|r| limits_of(&a.id, r, stale, input)).unwrap_or_default(),
         balances: report
             .map(|r| r.balances.iter().map(balance_line).collect())
             .unwrap_or_default(),

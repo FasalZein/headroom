@@ -29,6 +29,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         account: account_action,
         provider: provider_action,
         tab: show_tab,
+        limit: limit_action,
         update: crate::updates::ACTIONS,
     };
     view::popup::<Popup>(
@@ -160,6 +161,7 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         thresholds: *lock(&THRESHOLDS),
         prefs: *lock(&PREFS),
         pinned: &pinned,
+        limit_prefs: &lock(&LIMIT_PREFS),
     });
     if let Some(tab) = s.tab {
         model.tab = tab;
@@ -240,7 +242,35 @@ pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction
 /// The popup's segmented control: shows the tab until the popup closes (the Default Tab setting
 /// picks the tab it opens on).
 pub(crate) fn show_tab(tab: headroom_core::display::DefaultTab) {
+    eprintln!("headroom: tab {}", tab.key());
     ctx().app.update(move |s, _| s.tab = Some(tab));
+}
+
+/// Limits pinned to Priority or hidden (state store), read at launch and after each change.
+pub(crate) static LIMIT_PREFS: Mutex<Vec<headroom_core::LimitPref>> = Mutex::new(Vec::new());
+
+/// A limit menu pick (popup; the Dashboard can reuse it): stores the choice, then redraws.
+pub(crate) fn limit_action(account: &str, window: &str, action: headroom::interact::LimitAction) {
+    use headroom::interact::LimitAction as L;
+    eprintln!("headroom: limit menu {window} {action:?}");
+    let saved = lock(&ctx().store).as_ref().map(|store| {
+        let (pinned, hidden) = view::limit_pref(&lock(&LIMIT_PREFS), account, window);
+        let (pinned, hidden) = match action {
+            L::Pin(on) => (on, hidden),
+            L::Hide => (pinned, true),
+        };
+        store
+            .set_limit_pref(&AccountId::new(account), window, pinned, hidden)
+            .and_then(|()| store.limit_prefs())
+    });
+    match saved {
+        Some(Ok(p)) => {
+            *lock(&LIMIT_PREFS) = p;
+            ctx().app.update(|_, _| {});
+        }
+        Some(Err(e)) => eprintln!("headroom: limit {account} {window}: {e}"),
+        None => eprintln!("headroom: limit {account} {window}: no state store"),
+    }
 }
 
 /// A Provider header menu pick.
@@ -265,6 +295,10 @@ pub(super) fn load_view_settings(store: &Store) {
     }
     match store.display_prefs() {
         Ok(p) => *lock(&PREFS) = p,
+        Err(e) => eprintln!("headroom: {e}"),
+    }
+    match store.limit_prefs() {
+        Ok(p) => *lock(&LIMIT_PREFS) = p,
         Err(e) => eprintln!("headroom: {e}"),
     }
     match store.settings() {
@@ -505,6 +539,7 @@ pub(crate) fn snap_popup(state: &str) {
             thresholds: headroom_core::AlertThresholds::DEFAULT,
             prefs: *lock(&PREFS),
             pinned: &["claude:work".to_owned()],
+            limit_prefs: &[],
         });
         let actions = view::Actions {
             refresh: || {},
@@ -519,6 +554,7 @@ pub(crate) fn snap_popup(state: &str) {
             account: |_, _| {},
             provider: |_, _| {},
             tab: |_| {},
+            limit: |_, _, _| {},
             update: crate::updates::ACTIONS,
         };
         view::popup::<()>(&model, None, &ink, false, 700.0, &actions, None)

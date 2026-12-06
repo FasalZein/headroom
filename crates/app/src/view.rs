@@ -52,6 +52,8 @@ pub struct Input<'a> {
     pub prefs: headroom_core::display::DisplayPrefs,
     /// Pinned Account ids (Priority's Pinned section).
     pub pinned: &'a [String],
+    /// Limits pinned to Priority or hidden (limit menu; state store).
+    pub limit_prefs: &'a [headroom_core::LimitPref],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +212,8 @@ pub struct Actions {
     pub account: fn(&str, headroom::interact::AccountAction),
     /// A Provider header menu pick.
     pub provider: fn(ProviderId, headroom::interact::ProviderAction),
+    /// A limit menu pick: Account id, window id.
+    pub limit: fn(&str, &str, headroom::interact::LimitAction),
     /// The segmented control: show this tab now.
     pub tab: fn(headroom_core::display::DefaultTab),
     pub update: UpdateActions,
@@ -255,6 +259,17 @@ mod tests {
             privacy_mode: tc.draw(gs::booleans()),
             ..DisplayPrefs::default()
         };
+        // Limit menu choices (state store limit_prefs).
+        let (lp_pinned, lp_hidden) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+        let limit_prefs: Vec<headroom_core::LimitPref> = (lp_pinned || lp_hidden)
+            .then(|| headroom_core::LimitPref {
+                account: AccountId::new("codex:a"),
+                window: "w".into(),
+                pinned: lp_pinned,
+                hidden: lp_hidden,
+            })
+            .into_iter()
+            .collect();
         let w = UsageWindow {
             id: "w".into(),
             label: "Weekly".into(),
@@ -291,8 +306,17 @@ mod tests {
             thresholds: AlertThresholds::DEFAULT,
             prefs,
             pinned: &[],
+            limit_prefs: &limit_prefs,
         });
         let a = &m.sections[0].accounts[0];
+        if lp_hidden {
+            // A hidden limit is on neither tab.
+            assert!(a.limits.is_empty(), "{a:?}");
+            let p = &m.priority;
+            assert!(p.sections.is_empty() && p.used_up.is_empty(), "{p:?}");
+            return;
+        }
+        assert_eq!(a.limits[0].pinned, lp_pinned);
         let want = headroom::display::row_text(&w, UnixTime(now), prefs.reset, prefs.amount, &chrono::Local, true);
         let l = &a.limits[0];
         assert_eq!(l.amount.as_deref(), Some(want.amount.as_str()));
@@ -314,6 +338,8 @@ mod tests {
             pri.sections.iter().flat_map(|s| &s.rows).chain(&pri.used_up).collect();
         if (100.0 - pct).round() <= 0.0 {
             assert_eq!(pri.used_up.len(), 1, "{pri:?}");
+        } else if lp_pinned {
+            assert_eq!(titles, ["Pinned"], "{pri:?}");
         } else if pct >= f64::from(AlertThresholds::DEFAULT.warn()) {
             assert_eq!(titles, ["Running out"], "{pri:?}");
         }
@@ -384,6 +410,7 @@ mod tests {
             thresholds: AlertThresholds::DEFAULT,
             prefs: DisplayPrefs::default(),
             pinned: &[],
+            limit_prefs: &[],
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());
@@ -479,6 +506,7 @@ mod tests {
             thresholds: t,
             prefs: DisplayPrefs::default(),
             pinned: &[],
+            limit_prefs: &[],
         });
         // A window is current until its reset time has come (a reset at now has passed).
         let current = |reset: &Option<i64>| reset.is_none_or(|r| r > now);

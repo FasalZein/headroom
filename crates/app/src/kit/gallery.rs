@@ -61,6 +61,8 @@ pub fn sheet(dark: bool) -> El {
             .collect(),
     );
     let limit = |label: &str, p: f64| Limit {
+        window_id: label.to_owned(),
+        pinned: false,
         label: label.to_owned(),
         percent: Some(p),
         elapsed: Some(0.55),

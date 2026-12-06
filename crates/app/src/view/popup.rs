@@ -424,7 +424,12 @@ fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions) -> El {
                         .truncate()
                         .pt(4.0),
                 )
-                .child(hairline::limit_row_with::<S>(&r.key, &r.limit, ink, Some(actions.flip)));
+                .child(limit_menu_el::<S>(
+                    hairline::limit_row_with::<S>(&r.key, &r.limit, ink, Some(actions.flip)),
+                    &r.account_id,
+                    &r.limit,
+                    actions.limit,
+                ));
         }
         c
     };
@@ -450,4 +455,30 @@ fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions) -> El {
         c = rows(c.child(headroom::kit::section_header("Used up", ink)), &p.used_up);
     }
     c
+}
+
+/// A limit row's right-click menu: Pin to / Unpin from Priority, Hide (interact::limit_menu).
+fn limit_menu_el<S: 'static>(
+    row: El,
+    account: &str,
+    l: &hairline::Limit,
+    on_pick: fn(&str, &str, headroom::interact::LimitAction),
+) -> El {
+    let (account, window, pinned) = (account.to_owned(), l.window_id.clone(), l.pinned);
+    row.on_secondary_press(move |_: &mut S, at, tx| {
+        let entries = headroom::interact::limit_menu(pinned);
+        if !rune::popup_menu_supported() {
+            return on_pick(&account, &window, headroom::interact::LimitAction::Pin(!pinned));
+        }
+        let (account, window) = (account.clone(), window.clone());
+        tx.popup_menu(
+            headroom::interact::popup_menu(&entries),
+            at,
+            move |_: &mut S, picked, _| {
+                if let Some(action) = headroom::interact::picked(&entries, picked) {
+                    on_pick(&account, &window, action);
+                }
+            },
+        );
+    })
 }

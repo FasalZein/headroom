@@ -586,3 +586,48 @@ fn display_prefs_default_then_survive_reopen(tc: TestCase) {
     assert_eq!(prefs.reset.toggled().toggled(), prefs.reset);
     assert_ne!(prefs.amount.toggled(), prefs.amount);
 }
+
+// Requirement (popup limit menu: Pin to Priority, Hide; stored): after any sequence of choices the
+// stored limit prefs are exactly the last choice per limit with pin or hide set, they survive a
+// reopen, and removing the Account drops its rows.
+#[hegel::test]
+fn limit_prefs_keep_the_last_choice_per_limit(tc: TestCase) {
+    use std::collections::BTreeMap;
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let ops: Vec<(u8, u8, bool, bool)> = tc.draw(gs::vecs(gs::tuples4(
+        gs::integers::<u8>().max_value(2),
+        gs::integers::<u8>().max_value(3),
+        gs::booleans(),
+        gs::booleans(),
+    )));
+    let mut want: BTreeMap<(String, String), (bool, bool)> = BTreeMap::new();
+    for (a, w, pinned, hidden) in &ops {
+        let (a, w) = (format!("codex:a{a}"), format!("w{w}"));
+        store
+            .set_limit_pref(&AccountId::new(&a), &w, *pinned, *hidden)
+            .expect("save");
+        if *pinned || *hidden {
+            want.insert((a, w), (*pinned, *hidden));
+        } else {
+            want.remove(&(a, w));
+        }
+    }
+    drop(store);
+    let store = Store::open(&db.path()).expect("reopen");
+    let got: BTreeMap<(String, String), (bool, bool)> = store
+        .limit_prefs()
+        .expect("list")
+        .into_iter()
+        .map(|p| ((p.account.as_str().to_owned(), p.window), (p.pinned, p.hidden)))
+        .collect();
+    assert_eq!(got, want);
+    store.remove_account(&AccountId::new("codex:a0")).expect("remove");
+    assert!(
+        store
+            .limit_prefs()
+            .expect("list")
+            .iter()
+            .all(|p| p.account.as_str() != "codex:a0")
+    );
+}

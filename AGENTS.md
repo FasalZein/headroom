@@ -116,6 +116,8 @@ ubuntu-latest for every push and pull request.
 - `crates/core/src/store.rs`: the local state store (rusqlite, bundled SQLite). Schema version is `PRAGMA user_version`;
   `MIGRATIONS[i]` takes version i to i+1. Never edit a released migration, append one. Path:
   `<AppDirs data dir>/state.sqlite3`. `Store::open_at(path, version)` exists only for migration tests.
+  Migration 15: `limit_prefs` (popup limit menu: a limit pinned to Priority or hidden; `Store::limit_prefs` /
+  `set_limit_pref`, rows dropped by `remove_account`; app static `windows::LIMIT_PREFS`).
 - `scripts/e2e-restart-macos.sh <out-dir>`: restart flow for the state store: run 1 stores a read, run 2 starts against a
   fake server delayed 10s and screenshots the stored Snapshot, then the new reading; dumps rows with `sqlite3`.
 - API-key sign-in: core `sign_in_with_api_key(&dyn ApiKeyProvider, key, http, &dyn SecretStore, &Store, now)` reads
@@ -507,4 +509,5 @@ Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]
   with no expiry or refresh, Account `devin:<email>[/<teamId>]`. `oauth::Loopback` is the shared redirect listener.
   test-endpoints: `HEADROOM_DEVIN_BASE_URL` (usage server), `HEADROOM_DEVIN_TOKEN_URL`.
 
-[Showing lines 1-508 of 551 (50.0KB limit). Use offset=509 to continue.]
+
+[Showing lines 1-509 of 510 (50.0KB limit). Use offset=510 to continue.]

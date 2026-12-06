@@ -171,8 +171,9 @@ pub fn account_menu(a: AccountMenu) -> Vec<Entry<AccountAction>> {
 /// Limit row menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitAction {
-    /// Pin (true) or unpin the limit to the menu bar.
+    /// Pin (true) or unpin the limit to the Priority tab's Pinned section.
     Pin(bool),
+    /// Hide the limit from both popup tabs.
     Hide,
 }
 

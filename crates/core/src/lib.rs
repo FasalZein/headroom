@@ -37,8 +37,8 @@ pub use secret_store::{
 pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key, sign_in_with_api_key_then};
 pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
 pub use store::{
-    Appearance, HistorySample, MAX_PINNED, PinRefused, PopupCorner, PopupShortcut, RefreshInterval, Settings, Store,
-    StoreError, TimeFormat,
+    Appearance, HistorySample, LimitPref, MAX_PINNED, PinRefused, PopupCorner, PopupShortcut, RefreshInterval,
+    Settings, Store, StoreError, TimeFormat,
 };
 pub use token_record::{RecordError, TokenRecord};
 pub use usage::{Allowance, Balance, Percent, PercentError, Reading, Span, UnixTime, UsageReport, UsageWindow};

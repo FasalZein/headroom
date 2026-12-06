@@ -171,6 +171,10 @@ pub const STALE: f32 = 0.45;
 /// One Usage Window as the shared row shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
+    /// The Usage Window id (limit menu: pin to Priority, hide).
+    pub window_id: String,
+    /// Pinned to the Priority tab (limit menu).
+    pub pinned: bool,
     pub label: String,
     /// Percent used; None when the Window Reset passed and no newer reading exists.
     pub percent: Option<f64>,
