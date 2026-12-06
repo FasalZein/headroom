@@ -9,6 +9,7 @@
 // Windows release builds are GUI-subsystem: no console window opens behind the tray app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod grok_sign_in;
 mod place;
 mod view;
 
@@ -25,7 +26,7 @@ use headroom_providers::copilot::{self, GitHubHost};
 use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
 use headroom_providers::device_code::SystemClock;
 use headroom_providers::{
-    ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DirectTransport, OllamaProvider,
+    ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DirectTransport, GrokProvider, OllamaProvider,
     OpenRouterProvider, ZaiProvider,
 };
 use rune::tok::{self, space, type_};
@@ -38,7 +39,7 @@ const POPUP_WIDTH: f32 = 360.0;
 /// The popup's height in points before its content is laid out (the AppSpec size).
 const POPUP_HEIGHT: f32 = 200.0;
 /// Every Provider module this build has, in the order they were added to Headroom.
-const PROVIDERS: [ProviderId; 7] = [
+const PROVIDERS: [ProviderId; 8] = [
     ProviderId::Codex,
     ProviderId::Claude,
     ProviderId::Cursor,
@@ -46,6 +47,7 @@ const PROVIDERS: [ProviderId; 7] = [
     ProviderId::Ollama,
     ProviderId::OpenRouter,
     ProviderId::Zai,
+    ProviderId::Grok,
 ];
 
 struct Popup {
@@ -224,6 +226,16 @@ fn openrouter() -> OpenRouterProvider {
     provider
 }
 
+fn grok() -> GrokProvider {
+    let provider = GrokProvider::from_env();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_GROK_BILLING_URL") {
+        Ok(url) => provider.with_billing_url(url),
+        Err(_) => provider,
+    };
+    provider
+}
+
 fn claude() -> ClaudeProvider {
     let provider = ClaudeProvider::from_env();
     #[cfg(feature = "test-endpoints")]
@@ -350,7 +362,8 @@ fn start_round(trigger: Trigger) {
         let copilot = CopilotProvider::from_env();
         let openrouter = openrouter();
         let claude = claude();
-        let providers: [&dyn Provider; 5] = [&codex, &cursor, &copilot, &openrouter, &claude];
+        let grok = grok();
+        let providers: [&dyn Provider; 6] = [&codex, &cursor, &copilot, &openrouter, &claude, &grok];
         let http = DirectTransport::new();
         let mut built = refresh::round(&c.engine, &providers, &http, trigger, &now);
         let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
@@ -452,8 +465,13 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
     for account in accounts {
         let id = account.id.as_str();
         let status = match account.provider {
-            ProviderId::Copilot | ProviderId::Ollama | ProviderId::OpenRouter | ProviderId::Zai => {
-                match keychain_record(&account.id) {
+            ProviderId::Copilot | ProviderId::Ollama | ProviderId::OpenRouter | ProviderId::Zai | ProviderId::Grok => {
+                let record = keychain_record(&account.id);
+                let record = match account.provider {
+                    ProviderId::Grok => record.and_then(|r| grok_sign_in::fresh_record(&account.id, r, http)),
+                    _ => record,
+                };
+                match record {
                     Ok(record) => {
                         let login = DetectedAccount {
                             provider: account.provider,
@@ -476,6 +494,7 @@ fn read_signed_in(snapshot: &mut Snapshot, accounts: &[AccountRecord], http: &Di
                         } else {
                             let result = match account.provider {
                                 ProviderId::Copilot => copilot::read_usage(&login, http, now()),
+                                ProviderId::Grok => grok().read_usage(&login, http, now()),
                                 other => {
                                     let provider: Box<dyn ApiKeyProvider> = match other {
                                         ProviderId::Ollama => Box::new(OllamaProvider::new()),
@@ -799,6 +818,7 @@ fn main() {
                 TrayItem::action("add-claude", "Add account: Claude"),
                 TrayItem::action("signin-cursor", "Add account: Grok Build (Cursor)"),
                 TrayItem::action("add:copilot", "Add account: GitHub Copilot"),
+                TrayItem::action("add:grok", "Add account: Grok"),
                 TrayItem::Separator,
                 TrayItem::action("quit", "Quit"),
             ]);
@@ -809,6 +829,7 @@ fn main() {
                 TrayEvent::Menu(id) if id == "refresh" => start_round(Trigger::RefreshNow),
                 TrayEvent::Menu(id) if id == "signin-cursor" => sign_in_cursor(),
                 TrayEvent::Menu(id) if id == "add:copilot" => sign_in_copilot(),
+                TrayEvent::Menu(id) if id == "add:grok" => grok_sign_in::sign_in_grok(),
                 TrayEvent::Menu(id) if id == "add-claude" => add_claude_account(),
                 TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
                     let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());

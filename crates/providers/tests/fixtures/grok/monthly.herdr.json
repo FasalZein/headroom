@@ -1,0 +1,11 @@
+{
+  "windows": [
+    {
+      "id": "grok:weekly",
+      "long": "Weekly",
+      "percent": 12,
+      "resetsAt": 1798761600,
+      "durationSec": 2678400
+    }
+  ]
+}

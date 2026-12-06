@@ -173,6 +173,15 @@ ubuntu-latest for every push and pull request.
   GetCurrentPeriodUsage is a Connect POST with body `{}`; int64 fields arrive as strings. usage-summary needs the
   cookie `WorkosCursorSessionToken=<user id>%3A%3A<token>` (`HttpRequest::cookie`, a Secret). Recorded fixtures are
   shaped from OpenUsage v0.8, not a live account (the owner had no Cursor login on 2026-12-05).
+- Grok (xAI) (`ProviderId::Grok`, key `grok`; not Grok Build, which is `cursor`): Detected Accounts from
+  `$GROK_HOME/auth.json` else `~/.grok/auth.json` (object of `<issuer>::<client id>` entries, token in `key`; id = JWT
+  `sub`, label = `email`), never refreshed. Sign-in: device code at auth.x.ai, client b1a00492-073a-47ea-816f-4c329264a828,
+  scope `openid email offline_access grok-cli:access` (OpenUsage 98d8243); signed-in tokens refresh by form POST to
+  auth.x.ai/oauth2/token 60 s before expiry (crates/app/src/grok_sign_in.rs). Usage: billing?format=credits with
+  `X-XAI-Token-Auth: xai-grok-cli`; times are RFC 3339 with microseconds; an absent creditUsagePercent is 0 % (proto-JSON);
+  HTTP 412 "No personal team" = no Usage Window. `scripts/herdr-grok-reference.mjs` regenerates the differential reference.
+  Fixtures are shaped from OpenUsage tests, not a live answer: the only local xAI token (pi's grok-cli) got HTTP 401 on
+  2026-12-06. Test builds: `HEADROOM_GROK_BILLING_URL`.
 - e2e scripts: other workers' headroom e2e runs may be up at the same time; address the app through System Events by
   pid (`first process whose unix id is $app`), not by the name "headroom" (that clicked another run's tray item).
 - Provider facts (checked live 2026-12-05 for OpenRouter; Ollama and Z.ai from OpenUsage v0.8 98d8243 + their 401 answers):

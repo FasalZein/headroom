@@ -21,6 +21,8 @@ pub enum ProviderId {
     OpenRouter,
     Zai,
     Claude,
+    /// Grok (xAI), the Grok CLI's credits; not Grok Build (that is `Cursor`).
+    Grok,
 }
 
 impl ProviderId {
@@ -33,6 +35,7 @@ impl ProviderId {
             ProviderId::OpenRouter => "OpenRouter",
             ProviderId::Zai => "Z.ai",
             ProviderId::Claude => "Claude",
+            ProviderId::Grok => "Grok",
         }
     }
 
@@ -46,6 +49,7 @@ impl ProviderId {
             ProviderId::OpenRouter => "openrouter",
             ProviderId::Zai => "zai",
             ProviderId::Claude => "claude",
+            ProviderId::Grok => "grok",
         }
     }
 
@@ -59,6 +63,7 @@ impl ProviderId {
             "openrouter" => Some(ProviderId::OpenRouter),
             "zai" => Some(ProviderId::Zai),
             "claude" => Some(ProviderId::Claude),
+            "grok" => Some(ProviderId::Grok),
             _ => None,
         }
     }
@@ -73,6 +78,7 @@ impl ProviderId {
             // No Detected Account source: the key was entered in Headroom.
             ProviderId::Ollama | ProviderId::Zai => "Headroom with a new API key",
             ProviderId::Claude => "Claude Code",
+            ProviderId::Grok => "the Grok CLI (grok login)",
         }
     }
 }
