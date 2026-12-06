@@ -210,7 +210,7 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     }
     let f = actions.select;
     let back = row_key(account, i);
-    let text = row_text(input, account, i);
+    let text = row_text(input, account, &l.window_id);
     let mut c = col()
         .key("dash-drawer")
         .w(DRAWER_W)
@@ -299,7 +299,7 @@ pub(super) fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &I
     if open {
         c = c.children(panels.take().unwrap_or_default());
     }
-    let w = window_of(input, account, i);
+    let w = window_of(input, account, &l.window_id);
     if let Some(w) = w {
         if let (Some(r), Some(d)) = (w.resets_at, w.duration_secs)
             && let Some(p) = history::project(w.percent_used.value(), input.now.0, r.0, d)

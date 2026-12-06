@@ -110,6 +110,8 @@ pub struct Actions {
     pub account: fn(&str, AccountAction),
     /// A merged Account's right-click menu item (the popup's Provider menu).
     pub provider: fn(ProviderId, ProviderAction),
+    /// A limit row's right-click menu item: Account id, Usage Window id.
+    pub limit: fn(&str, &str, LimitAction),
 }
 
 /// The key of the limit row for (Account id, Usage Window index): the drawer hands focus back to

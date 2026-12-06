@@ -7,18 +7,18 @@ pub(super) fn pace_color(pace: &str, ink: &Ink) -> rune::Color {
 }
 
 /// The shown Usage Window behind a table row, if its Account read.
-pub(super) fn window_of<'a>(input: &'a Input, account: &str, i: usize) -> Option<&'a UsageWindow> {
+pub(super) fn window_of<'a>(input: &'a Input, account: &str, window: &str) -> Option<&'a UsageWindow> {
     let a = input.shown?.accounts.iter().find(|a| a.id == account)?;
     match &a.status {
-        AccountStatus::Ok(r) => r.windows.get(i),
+        AccountStatus::Ok(r) => r.windows.iter().find(|w| w.id == window),
         _ => None,
     }
 }
 
 /// A table or drawer row's amount and reset under the display preferences (the popup's
 /// `display::row_text`), with the other format for the tooltips.
-pub(super) fn row_text(input: &Input, account: &str, i: usize) -> Option<headroom::display::RowText> {
-    window_of(input, account, i)
+pub(super) fn row_text(input: &Input, account: &str, window: &str) -> Option<headroom::display::RowText> {
+    window_of(input, account, window)
         .map(|w| headroom::display::row_text(w, input.now, input.prefs.reset, input.prefs.amount, &Local, input.h24))
 }
 
@@ -61,7 +61,7 @@ pub(super) fn attach_menu<S: 'static>(
     input: &Input,
     id: &str,
     provider: ProviderId,
-    limit: bool,
+    limit: Option<&hairline::Limit>,
     actions: &Actions,
 ) -> El {
     if id == unified_id(provider) {
@@ -72,25 +72,10 @@ pub(super) fn attach_menu<S: 'static>(
     }
     let pinned = input.pinned.iter().any(|p| p == id);
     let (f, id_s) = (actions.account, id.to_owned());
-    if limit {
-        // Pins are Pinned Accounts (docs/spec.md, Priority): a limit's Pin pins its Account. Hiding a
-        // single limit has no stored form yet, so the Dashboard offers Pin only.
-        let entries: Vec<Entry<LimitAction>> = interact::limit_menu(pinned)
-            .into_iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    Entry::Item {
-                        action: LimitAction::Pin(_),
-                        ..
-                    }
-                )
-            })
-            .collect();
-        return with_menu::<S, _>(e, entries, move |a| match a {
-            LimitAction::Pin(on) => f(&id_s, AccountAction::Pin(on)),
-            LimitAction::Hide => {}
-        });
+    if let Some(l) = limit {
+        // The popup's limit menu: pin the limit to Priority or hide it (state store limit_prefs).
+        let (g, window) = (actions.limit, l.window_id.clone());
+        return with_menu::<S, _>(e, interact::limit_menu(l.pinned), move |a| g(&id_s, &window, a));
     }
     let source = input
         .shown
@@ -155,7 +140,7 @@ pub(super) fn limit_el<S: 'static>(
     actions: &Actions,
 ) -> El {
     let key = &row_key(account, i);
-    let series = window_of(input, account, i).map(|w| {
+    let series = window_of(input, account, &l.window_id).map(|w| {
         let s = samples(input, account, &w.id);
         let now = input.now.0;
         match (input.range, day_starts(input.today)) {
@@ -173,7 +158,7 @@ pub(super) fn limit_el<S: 'static>(
     };
     let selected = input.selected == Some((account, i));
     let level = l.level();
-    let text = row_text(input, account, i);
+    let text = row_text(input, account, &l.window_id);
     let pct = match (l.percent, &text) {
         (Some(_), Some(t)) => t.amount.clone(),
         (Some(p), None) => format!("{}%", p.round()),
@@ -248,7 +233,7 @@ pub(super) fn limit_el<S: 'static>(
         .and_then(|s| s.accounts.iter().find(|a| a.id == account))
         .map(|a| a.provider);
     let r = match provider {
-        Some(p) => attach_menu::<S>(r, input, account, p, true, actions),
+        Some(p) => attach_menu::<S>(r, input, account, p, Some(l), actions),
         None => r,
     };
     // Focusable: Tab and Enter reach it, and the drawer hands focus back to it on close.
@@ -338,7 +323,7 @@ pub(super) fn account_el<S: 'static>(
         }
         None => {}
     }
-    let head = attach_menu::<S>(head, input, k, provider, false, actions);
+    let head = attach_menu::<S>(head, input, k, provider, None, actions);
     let mut c = col().key(format!("dash-acct-{k}-block")).w_full().child(head);
     for (i, l) in a.limits.iter().enumerate() {
         c = c

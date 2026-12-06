@@ -132,6 +132,7 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         flip: flip_display,
         account: account_action,
         provider: provider_action,
+        limit: limit_action,
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
 }

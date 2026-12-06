@@ -18,7 +18,7 @@
 #               amount (left -> used; column head "Used"), a click on its reset flips every reset
 #               (countdown -> exact time); a right-click on the Account header opens the Account
 #               menu and picks "Pin to menu bar" (stored pin); a right-click on the 5-hour row
-#               opens the limit menu and picks "Unpin from menu bar". Checked in the app log.
+#               opens the limit menu and picks its Pin (limit_prefs). Checked in the app log.
 #
 #   scripts/e2e-dashboard-macos.sh <out-dir> [state ...]
 #
@@ -245,7 +245,8 @@ state() { # <name> <mode>
     # shellcheck disable=SC2046
     "$TMPDIR/hr-right-click" $(table_point row)
     menu_pick 1
-    expect_log 'account menu codex:acct-e2e: Pin(false)' "limit menu: Unpin from menu bar"
+    expect_log 'limit menu codex:primary Pin(true)' "limit menu: pin the 5-hour limit"
+    echo "e2e: stored limit prefs: $(sqlite3 "$db" "SELECT * FROM limit_prefs" 2>&1)"
     shoot "$out/dashboard-interact-unpinned-$2.png" ;;
   esac
   stop
