@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # In-app update end to end on macOS (ADR 0005), against a fake GitHub release server and a throwaway minisign
 # key made here (never the release key). Two packaged test builds (Headroom.app bundles of the test-endpoints
-# binary, versions <crate>-e2e.1 and <crate>-e2e.2); the app runs through scripts/e2e-env.sh isolated.
+# binary, versions <crate>-e2e.1 and <crate>); the app runs through scripts/e2e-env.sh isolated.
 # Proves, in order:
 #   1. placeholder key: the update row shows without Install (log: blocker PlaceholderKey); popup and
 #      Settings → General screenshots, light and dark;
@@ -36,7 +36,8 @@ fail() { echo "e2e: FAIL $*"; tail -30 "$tmp/app.log.cur" 2>/dev/null || true; c
 ok() { echo "e2e: ok $*"; }
 
 crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-old="$crate-e2e.1" new="$crate-e2e.2"
+# A pre-release updates to its release on the Stable channel (the default).
+old="$crate-e2e.1" new="$crate"
 build() { # <version> <out-binary>
   HEADROOM_RELEASE_VERSION=$1 cargo build -q -p headroom --features test-endpoints --locked
   cp target/debug/headroom "$2"
@@ -110,7 +111,7 @@ start() { # <appearance> <settings page or -> [key]
     "$apps/Headroom.app/Contents/MacOS/Headroom" >"$tmp/app.log.cur" 2>&1 &
   app=$!
   pids+=("$app")
-  for _ in $(seq 60); do grep -qE 'updates: (offer|failed)' "$tmp/app.log.cur" && break; sleep 0.5; done
+  for _ in $(seq 60); do grep -qE 'updates: (offer|failed|no update)' "$tmp/app.log.cur" && break; sleep 0.5; done
   cat "$tmp/app.log.cur" >>"$tmp/app.log"
   grep -q 'updates: offer' "$tmp/app.log.cur" || fail "no update offered ($1 $2)"
   sleep 2

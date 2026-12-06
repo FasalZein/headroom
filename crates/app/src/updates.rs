@@ -123,6 +123,7 @@ fn log_outcome(before: &update::UpdateState, after: &update::UpdateState) {
             eprintln!("headroom: updates: offer {} (blocker: {:?})", o.version, o.blocker);
         }
         S::Failed { reason, .. } => eprintln!("headroom: updates: failed: {reason}"),
+        S::Idle if matches!(before, S::Checking) => eprintln!("headroom: updates: no update offered"),
         _ => {}
     }
 }
