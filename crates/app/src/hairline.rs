@@ -325,6 +325,7 @@ pub fn button_sm(key: &str, label: &str, ink: &Ink) -> El {
 /// `fill` ring with a 2 px offset on every control"). Call it on every run of the view.
 pub fn focus_ring<S>(cx: &mut rune::Cx<S>, ink: &Ink) {
     cx.focus_ring(2.0, 2.0, ink.fill);
+    cx.help_look(crate::kit::tooltip_look(ink));
 }
 
 /// A 26 pt square icon button with an accessible label (the kit's, at rest).

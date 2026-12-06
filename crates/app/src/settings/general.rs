@@ -16,14 +16,14 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             "interval",
             "Refresh every",
             None,
-            segmented(
+            select_menu(
                 "refresh",
                 &[
-                    (60u32, "1 min"),
-                    (120, "2 min"),
-                    (300, "5 min"),
-                    (900, "15 min"),
-                    (1800, "30 min"),
+                    (60u32, "1 minute"),
+                    (120, "2 minutes"),
+                    (300, "5 minutes"),
+                    (900, "15 minutes"),
+                    (1800, "30 minutes"),
                 ],
                 secs,
                 ink,
@@ -128,7 +128,7 @@ pub(super) fn updates_row(ink: &Ink) -> El {
 pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
     let shown = s.rows.iter().filter(|r| !r.record.hidden);
     // At most 400 wide, so the chips wrap onto more lines instead of running past the window.
-    let mut chips = row().gap(6.0).wrap().max_w(400.0).justify_end();
+    let mut chips = row().gap(6.0).wrap().w(380.0).justify_end().py(8.0);
     let pinned_first = s
         .pinned
         .iter()
@@ -139,21 +139,17 @@ pub(super) fn pinned_row(s: &State, ink: &Ink) -> El {
         let id = r.record.id.clone();
         // The monogram names the Provider; the chip text is the Account label.
         let name = r.record.label.clone();
-        let chip = row()
-            .key(format!("pin-{id}"))
-            .h(26.0)
-            .px(10.0)
-            .gap(6.0)
-            .radius(13.0)
-            .items_center()
-            .fill(if on { ink.sel } else { ink.btn })
-            .role("checkbox")
-            .checked(on)
-            .label(format!("{} · {name}", r.record.provider.name()))
-            .child(headroom::kit::provider_badge(r.record.provider, 14.0, ink.ink))
-            .child(hairline::label(&name, ty::SMALL, ink.ink))
-            .on_press(move |s: &mut State| toggle_pin(s, &id));
-        chips = chips.child(if on { chip.border(1.0, ink.fill) } else { chip });
+        let chip = headroom::kit::chip(
+            &format!("pin-{id}"),
+            Some(headroom::kit::provider_badge(r.record.provider, 12.0, ink.ink)),
+            &name,
+            on,
+            headroom::kit::Look::Rest,
+            ink,
+        )
+        .label(format!("{} · {name}", r.record.provider.name()))
+        .on_press(move |s: &mut State| toggle_pin(s, &id));
+        chips = chips.child(chip);
     }
     setting_row(
         "pinned",
@@ -238,21 +234,7 @@ fn change_shortcut(s: &mut State, next: Option<&rune::Shortcut>) -> Result<(), r
     Ok(())
 }
 
-/// A 34 × 20 switch.
+/// The kit's 34 × 20 switch.
 pub(super) fn switch(key: &str, on: bool, ink: &Ink) -> El {
-    let knob = row().size(16.0, 16.0).radius(8.0).fill(ink.raised);
-    let mut track = row()
-        .key(key.to_owned())
-        .size(34.0, 20.0)
-        .padding(2.0)
-        .radius(10.0)
-        .fill(if on { ink.fill } else { ink.track })
-        .role("switch")
-        .label(if on { "On" } else { "Off" });
-    if on {
-        track = track.child(row().grow(1.0)).child(knob);
-    } else {
-        track = track.child(knob);
-    }
-    track
+    headroom::kit::switch(key, if on { "On" } else { "Off" }, on, headroom::kit::Look::Rest, ink)
 }

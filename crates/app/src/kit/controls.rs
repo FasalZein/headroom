@@ -119,6 +119,8 @@ pub fn icon_button(key: &str, i: UiIcon, a11y: &str, look: Look, ink: &Ink) -> E
         .center()
         .role("button")
         .label(a11y.to_owned())
+        .help(a11y.to_owned())
+        .help_delay(TOOLTIP_DELAY_SECS)
         .hover_group_pointer()
         .child(glyph(i, 15.0, fg).group_color(ink.ink));
     state(e, look, Color::TRANSPARENT, ink.btn, ink.btn_h, ink)
@@ -329,7 +331,23 @@ pub fn select(key: &str, value: &str, look: Look, ink: &Ink) -> El {
         .label(value.to_owned())
         .child(text(value.to_owned()).font(ty::BODY).color(ink.ink).single_line())
         .child(glyph(UiIcon::ChevronDown, 12.0, ink.muted));
-    state(e, look, ink.btn, ink.btn_h, ink.btn_h.mix(ink.ink, 0.08), ink)
+    // A field look (mockups: `raised` with a hairline edge), hover darkens the edge.
+    let edge = ink.hair.mix(ink.ink, 0.25);
+    match look {
+        Look::Rest => e
+            .fill(ink.raised)
+            .border(1.0, ink.hair)
+            .hover_border(edge)
+            .press_fill(ink.sunken),
+        Look::Hover => e.fill(ink.raised).border(1.0, edge),
+        Look::Pressed => e.fill(ink.sunken).border(1.0, edge),
+        Look::Focus => e.fill(ink.raised).border(1.0, ink.fill).outline_static(ink),
+        Look::Disabled => e
+            .fill(ink.raised)
+            .border(1.0, ink.hair)
+            .opacity(DISABLED)
+            .disabled(true),
+    }
 }
 
 /// One menu entry.
@@ -380,6 +398,20 @@ pub fn menu(key: &str, items: &[MenuItem<'_>], ink: &Ink, item: impl Fn(usize, E
 
 /// The tooltip bubble (OpenUsage style: dark, 11/14, radius 6), shown after a 400 ms hover.
 pub const TOOLTIP_DELAY_MS: u64 = 400;
+/// The same delay in seconds, for Rune's `El::help_delay` / `HelpLook::delay`.
+pub const TOOLTIP_DELAY_SECS: f64 = TOOLTIP_DELAY_MS as f64 / 1000.0;
+
+/// Rune's tooltip (`El::help`) drawn as the kit bubble: `ink` fill, `bg` text, 11/14, radius 6,
+/// opening after 400 ms. Installed per window by `hairline::focus_ring`.
+pub fn tooltip_look(ink: &Ink) -> rune::HelpLook {
+    rune::HelpLook::system(false)
+        .fill(ink.ink)
+        .ink(ink.bg)
+        .radius(space::RADIUS_CONTROL)
+        .padding(8.0, 4.0)
+        .font(ty::MICRO)
+        .delay(TOOLTIP_DELAY_SECS)
+}
 
 pub fn tooltip(text_s: &str, ink: &Ink) -> El {
     let (bg, fg) = (ink.ink, ink.bg);

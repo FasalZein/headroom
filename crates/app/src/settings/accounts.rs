@@ -60,15 +60,16 @@ pub(super) fn accounts_tab(s: &State, ink: &Ink) -> El {
 pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
     let id = r.record.id.as_str().to_owned();
     let name = format!("{} · {}", r.record.provider.name(), r.record.label);
-    let sub = match (&r.detail, r.login_broken) {
-        (Some(e), true) => hairline::label(e.clone(), ty::SMALL, ink.crit_t),
-        (Some(p), false) => hairline::label(p.clone(), ty::SMALL, ink.muted),
-        (None, _) => hairline::label("", ty::SMALL, ink.muted),
-    };
-    let text_col = col()
-        .grow(1.0)
-        .child(hairline::label(name.clone(), ty::NAME, ink.ink))
-        .child(sub);
+    let mut text_col = col().grow(1.0).shrink().justify_center().child(
+        hairline::label(name.clone(), ty::NAME, ink.ink)
+            .single_line()
+            .truncate(),
+    );
+    match (&r.detail, r.login_broken) {
+        (Some(e), true) => text_col = text_col.child(hairline::label(e.clone(), ty::SMALL, ink.crit_t)),
+        (Some(p), false) => text_col = text_col.child(hairline::label(p.clone(), ty::SMALL, ink.muted)),
+        (None, _) => {}
+    }
     let mut line = row()
         .key(format!("acct-{i}"))
         .w_full()
@@ -77,7 +78,7 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
         .gap(10.0)
         .items_center()
         .child(grip(i, ink))
-        .child(headroom::kit::provider_badge(r.record.provider, 14.0, ink.ink))
+        .child(headroom::kit::provider_badge(r.record.provider, 16.0, ink.ink))
         .child(text_col);
     if r.login_broken {
         let p = r.record.provider;
@@ -92,15 +93,7 @@ pub(super) fn account_row(s: &State, r: &Row, i: usize, ink: &Ink) -> El {
             }),
         );
     } else {
-        line = line.child(
-            row()
-                .h(18.0)
-                .px(6.0)
-                .radius(4.0)
-                .fill(ink.btn)
-                .items_center()
-                .child(hairline::label(source_badge(r.record.source), ty::MICRO, ink.muted)),
-        );
+        line = line.child(headroom::kit::badge(source_badge(r.record.source), ink));
     }
     let editing_this = match &s.editing {
         Some(Editing::Rename(e, _)) | Some(Editing::Remove(e)) => *e == id,

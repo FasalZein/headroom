@@ -3,21 +3,15 @@
 
 use super::*;
 
+/// The kit stepper: − value + in 5-point steps.
 pub(super) fn stepper(key: &str, value: u8, ink: &Ink, step: fn(&mut State, i64)) -> El {
-    row()
-        .key(key.to_owned())
-        .h(28.0)
-        .gap(2.0)
-        .items_center()
-        .child(hairline::button_sm(&format!("{key}-down"), "−", ink).on_press(move |s: &mut State| step(s, -5)))
-        .child(
-            text(format!("{value}%"))
-                .font(ty::FIGURE)
-                .color(ink.ink)
-                .w(44.0)
-                .align(rune::Align::Center),
-        )
-        .child(hairline::button_sm(&format!("{key}-up"), "+", ink).on_press(move |s: &mut State| step(s, 5)))
+    headroom::kit::stepper(
+        key,
+        &format!("{value}%"),
+        headroom::kit::Look::Rest,
+        ink,
+        move |dir, e| e.on_press(move |s: &mut State| step(s, 5 * i64::from(dir))),
+    )
 }
 
 pub(super) fn thresholds(s: &State) -> AlertThresholds {

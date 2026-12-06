@@ -397,6 +397,12 @@ fn main() {
     {
         unreachable!("CTX is set once, in main");
     }
+    // Test builds: render one Settings page offscreen (Rune --snap) and exit; no tray, no window.
+    #[cfg(feature = "test-endpoints")]
+    if let Ok(page) = std::env::var("HEADROOM_SNAP_SETTINGS") {
+        settings::snap(&page);
+        return;
+    }
     reset_spend::set_hooks(spend_hooks());
     match lock(&ctx().store).as_ref().map(Store::pending_spends) {
         Some(Ok(p)) => reset_spend::restore(p.into_iter().map(|(a, p)| (a.as_str().to_owned(), p)).collect()),

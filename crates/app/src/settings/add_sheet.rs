@@ -10,7 +10,7 @@ pub(super) const API_KEY: [headroom_core::ProviderId; 3] = [
 ];
 
 pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
-    let heading = |t: &str| hairline::label(t.to_owned(), ty::NAME, ink.ink);
+    let heading = |t: &str| headroom::kit::section_header(t, ink);
     // Found on this Mac: the Detected Accounts the last read saw.
     let mut found = col().w_full().gap(space::TIGHT);
     let detected: Vec<&Row> = s
@@ -77,12 +77,19 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
             row()
                 .key(format!("signin-{}", p.key()))
                 .w((WIDTH - 64.0 - 2.0 * space::ITEM) / 3.0)
-                .h(32.0)
-                .px(10.0)
+                .h(40.0)
+                .px(12.0)
                 .gap(space::ITEM)
-                .radius(space::RADIUS_CONTROL)
-                .fill(ink.btn)
-                .hover_fill(ink.btn_h)
+                .radius(8.0)
+                .fill(ink.raised)
+                .border(1.0, ink.hair)
+                .hover_fill(ink.btn)
+                .press_fill(ink.btn_h)
+                .help(match p {
+                    headroom_core::ProviderId::Cursor => "Grok Build (formerly Cursor)".to_owned(),
+                    _ => format!("Sign in to {}", p.name()),
+                })
+                .help_delay(headroom::kit::TOOLTIP_DELAY_SECS)
                 .items_center()
                 .role("button")
                 .label(format!("Sign in to {}", p.name()))
@@ -148,19 +155,29 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
     }
     col()
         .w_full()
-        .gap(space::INSET)
+        .gap(space::ITEM)
         .child(
             row()
                 .w_full()
                 .items_center()
                 .child(hairline::label("Add account", rune::tok::TextStyle::new(15.0, 600.0), ink.ink).grow(1.0))
-                .child(primary("sheet-done", "Done", ink).on_press(|s: &mut State| {
-                    s.sheet = false;
-                    s.api_key = None;
-                    s.message = None;
-                    s.sign_in = None;
-                    reload(s);
-                })),
+                .child(
+                    headroom::kit::button(
+                        "sheet-done",
+                        "Done",
+                        headroom::kit::ButtonKind::Default,
+                        headroom::kit::ButtonSize::Regular,
+                        headroom::kit::Look::Rest,
+                        ink,
+                    )
+                    .on_press(|s: &mut State| {
+                        s.sheet = false;
+                        s.api_key = None;
+                        s.message = None;
+                        s.sign_in = None;
+                        reload(s);
+                    }),
+                ),
         )
         .child(heading("Found on this Mac"))
         .child(found)

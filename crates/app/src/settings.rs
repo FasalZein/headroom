@@ -92,6 +92,64 @@ pub fn open_page(tx: &mut Tx, page: &str) {
     }
 }
 
+/// Test builds: seeds sample Accounts into an empty store and renders `page` headless (run with
+/// `--snap <png>`, `RUNE_DIRS_ROOT=<tmp>`); see AGENTS.md "Kit".
+#[cfg(feature = "test-endpoints")]
+pub fn snap(page: &str) {
+    use headroom_core::ProviderId;
+    if let Some(store) = lock(&ctx().store).as_ref() {
+        let seed = [
+            (
+                "claude:work@example.com",
+                ProviderId::Claude,
+                AccountSource::SignedIn,
+                "Work",
+            ),
+            ("codex:acct-1", ProviderId::Codex, AccountSource::Detected, "Personal"),
+            ("cursor:me", ProviderId::Cursor, AccountSource::SignedIn, "Team"),
+            (
+                "openrouter:key",
+                ProviderId::OpenRouter,
+                AccountSource::SignedIn,
+                "OpenRouter key",
+            ),
+            (
+                "copilot:github.com/octocat",
+                ProviderId::Copilot,
+                AccountSource::Detected,
+                "octocat",
+            ),
+        ];
+        for (id, provider, source, label) in seed {
+            let record = AccountRecord {
+                id: AccountId::new(id),
+                provider,
+                source,
+                label: label.to_owned(),
+                hidden: false,
+            };
+            if let Err(e) = store.add_account_if_new(&record) {
+                eprintln!("headroom: snap seed {id}: {e}");
+            }
+        }
+        for id in ["claude:work@example.com", "codex:acct-1"] {
+            let _ = store.set_pinned(&AccountId::new(id), true);
+        }
+    }
+    let (tab, sheet) = match page {
+        "alerts" => (Tab::Alerts, false),
+        "general" => (Tab::General, false),
+        "add" => (Tab::Accounts, true),
+        _ => (Tab::Accounts, false),
+    };
+    App::new(AppSpec {
+        fonts: &hairline::FONTS,
+        ..AppSpec::new(tab.name(), (WIDTH, 820.0), || init(Tab::Accounts), view)
+    })
+    .init(move || State { sheet, ..init(tab) })
+    .run();
+}
+
 /// Opens the Settings window (or brings it forward), on the UI thread.
 pub fn open(tx: &mut Tx, tab: Tab) {
     open_with(tx, tab, false)
@@ -325,9 +383,11 @@ fn tabs(s: &State, ink: &Ink) -> El {
 fn setting_row(key: &str, label: &str, sub: Option<&str>, control: El, ink: &Ink) -> El {
     let mut left = col()
         .grow(1.0)
+        .shrink()
+        .gap(2.0)
         .child(hairline::label(label.to_owned(), ty::BODY, ink.ink));
     if let Some(sub) = sub {
-        left = left.child(hairline::label(sub.to_owned(), ty::SMALL, ink.muted));
+        left = left.child(hairline::label(sub.to_owned(), ty::SMALL, ink.muted).wrap());
     }
     col()
         .key(key.to_owned())
@@ -359,6 +419,35 @@ fn segmented<T: Copy + PartialEq + 'static>(
         let value = values[i];
         e.on_press(move |s: &mut State| pick(s, value))
     })
+}
+
+/// A select (the kit's trigger, 132 wide) that opens a native popup menu with the choices, the
+/// current one checked.
+fn select_menu<T: Copy + PartialEq + std::fmt::Debug + 'static>(
+    key: &str,
+    options: &[(T, &str)],
+    current: T,
+    ink: &Ink,
+    pick: fn(&mut State, T),
+) -> El {
+    let shown = options.iter().find(|(v, _)| *v == current).map_or("–", |(_, l)| *l);
+    let items: Vec<(T, String)> = options.iter().map(|(v, l)| (*v, (*l).to_owned())).collect();
+    let anchor = key.to_owned();
+    headroom::kit::select(key, shown, headroom::kit::Look::Rest, ink)
+        .min_w(132.0)
+        .justify_between()
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            let mut menu = rune::PopupMenu::new();
+            for (i, (v, l)) in items.iter().enumerate() {
+                menu = menu.item(rune::PopupItem::new(i.to_string(), l.clone()).checked(*v == current));
+            }
+            let values: Vec<T> = items.iter().map(|(v, _)| *v).collect();
+            tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
+                if let Some(v) = picked.and_then(|p| p.parse::<usize>().ok()).and_then(|i| values.get(i)) {
+                    pick(s, *v);
+                }
+            });
+        })
 }
 
 fn primary(key: &str, label: &str, ink: &Ink) -> El {
