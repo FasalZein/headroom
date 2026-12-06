@@ -6,7 +6,7 @@
 #
 # <spec>: entries separated by commas or spaces. Each entry is a glob in scripts/ with brace
 # expansion ('e2e-*', 'e2e-{popup,feed}-macos.sh') or a short name ('popup' means
-# e2e-popup-macos.sh, 'tray-linux' means e2e-tray-linux.sh). An entry that matches nothing is an
+# e2e-popup-macos.sh, and e2e-popup-linux.sh when that exists; 'tray-linux' means e2e-tray-linux.sh). An entry that matches nothing is an
 # error: a typo must not turn into a green run with zero scripts (run 47637985662).
 set -euo pipefail
 [[ $# -eq 1 ]] || { echo "usage: scripts/e2e-select.sh '<spec>'" >&2; exit 2; }
@@ -33,7 +33,7 @@ for e in "${entries[@]}"; do
   # Brace expansion, then globbing; the entry holds only the characters checked above.
   for p in $(eval "echo $e"); do [ -f "$p" ] && matches+=("$p"); done
   if [ ${#matches[@]} -eq 0 ]; then
-    for p in "e2e-$e-macos.sh" "e2e-$e.sh"; do [ -f "$p" ] && matches+=("$p"); done
+    for p in "e2e-$e-macos.sh" "e2e-$e-linux.sh" "e2e-$e.sh"; do [ -f "$p" ] && matches+=("$p"); done
   fi
   keep=()
   for m in ${matches[@]+"${matches[@]}"}; do
