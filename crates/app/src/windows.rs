@@ -423,6 +423,10 @@ pub(crate) fn flip_display(t: headroom::interact::Toggle) {
                 p.privacy_mode
             );
             ctx().app.update(|_, _| {});
+            // Settings is a window of its own: a switch flipped in the popup (Privacy Mode above
+            // all) repaints it too and empties an open Rename (review chunk B closure P1
+            // windows.rs:441).
+            settings::redraw();
         }
         Some(Err(e)) => eprintln!("headroom: display {t:?}: {e}"),
         None => eprintln!("headroom: display {t:?}: no state store"),

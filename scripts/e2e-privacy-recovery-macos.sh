@@ -44,7 +44,8 @@ python3 scripts/fake-codex-server.py "$port" "$tmp/srv" & pids+=($!)
 sleep 1
 db="$tmp/root/data/io.github.fasalzein.headroom/state.sqlite3"
 q() { sqlite3 "$db" "$1"; }
-reads() { grep -c 'stored Snapshot taken at' "$tmp/app.log" 2>/dev/null || true; }
+# The stored-read count; 0 before the app wrote its log (review chunk B closure P2 :57).
+reads() { local c; c=$(grep -c 'stored Snapshot taken at' "$tmp/app.log" 2>/dev/null) || true; echo "${c:-0}"; }
 
 # start [settings page]: with a page, Settings opens at launch; without, the popup is kept open.
 start() {
@@ -55,6 +56,7 @@ start() {
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!; pids+=("$app")
   for _ in $(seq 1 60); do [ "$(reads)" -gt "$n" ] && break; sleep 0.5; done
+  [ "$(reads)" -gt "$n" ] || fail "no stored Snapshot within 30 s of launch (reads $(reads), before $n)"
   if [ -n "$page" ]; then
     for _ in $(seq 1 50); do [ -n "$("$bin/window-id" "$app")" ] && break; sleep 0.2; done
     sleep 3
@@ -84,6 +86,12 @@ start accounts
 shot 01-accounts-privacy-off
 grep -q 'e2e@example.com' "$out/01-accounts-privacy-off.txt" \
   || fail "OCR does not read the Account name with Privacy Mode off: $(tr '\n' ' ' < "$out/01-accounts-privacy-off.txt")"
+stop
+# Positive control for step 2's General check: with Privacy Mode off the Menu bar chip names it.
+start general
+shot 01b-general-privacy-off
+grep -q 'e2e@example.com' "$out/01b-general-privacy-off.txt" \
+  || fail "OCR does not read the Menu bar chip's name with Privacy Mode off: $(tr '\n' ' ' < "$out/01b-general-privacy-off.txt")"
 stop
 ok "Privacy Mode off: Settings shows e2e@example.com"
 # 2. Privacy Mode on.
