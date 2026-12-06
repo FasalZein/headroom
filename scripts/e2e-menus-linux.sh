@@ -5,7 +5,8 @@
 # test-endpoints AppImage: 1. the popup (HEADROOM_OPEN_POPUP=1): Tab to the Codex Provider header,
 # the Menu key opens the Provider menu in the window, Escape dismisses it; Menu, Tab + Return picks
 # its first item (Refresh). 2. The Dashboard (HEADROOM_OPEN_DASHBOARD=1): Tab to a limit row,
-# Shift+F10 opens its menu in the window, Escape dismisses it. Observed through the app log and
+# Shift+F10 opens its menu in the window, Escape dismisses it; Shift+F10, Tab + Return pins the
+# limit and the reopened menu offers Unpin. Observed through the app log and
 # screenshots.
 # Usage: scripts/e2e-menus-linux.sh <out-dir>
 # Needs (Ubuntu): openbox xvfb x11-utils xdotool imagemagick dbus
@@ -93,6 +94,8 @@ tab_to_menu() { # <menu key> <pattern> <n>
     key "$1"
     sleep 0.6
     if since "$m" | grep -q "$2"; then echo "menu after $i Tabs"; return 0; fi
+    # Another control's menu: close it and Tab on.
+    if since "$m" | grep -q 'in-window menu open'; then key Escape; fi
   done
   return 1
 }
@@ -131,7 +134,7 @@ wait_log 'Dashboard opened' 40 || fail "no Dashboard"
 sleep 8
 win=$(window 900); [ -n "$win" ] || fail "no Dashboard window"
 focus_win
-tab_to_menu shift+F10 'dashboard menu open' 10 || fail "Shift+F10 never opened a Dashboard menu"
+tab_to_menu shift+F10 'dashboard true, 2 entries: Pin to Priority' 16 || fail "Shift+F10 never opened a Dashboard limit menu"
 wait_log 'in-window menu open (dashboard true' 5 || fail "the Dashboard menu did not open in the window"
 ok "Shift+F10 on a Dashboard row: its menu opens in the window"
 sleep 0.5
@@ -139,4 +142,18 @@ import -window root "$out/3-dashboard-menu.png"
 m=$(mark); key Escape; sleep 0.5
 since "$m" | grep -q 'in-window menu dismissed' || fail "Escape did not dismiss the Dashboard menu"
 ok "Escape dismisses it"
+# Review C windows.rs:318: the Dashboard's shared window draws the menu from its own state; a
+# keyboard pick reaches the limit action and the store (the reopened menu offers Unpin).
+m=$(mark); key shift+F10; sleep 0.6
+since "$m" | grep -q 'in-window menu open (dashboard true, 2 entries: Pin to Priority' \
+  || fail "Shift+F10 did not reopen the Dashboard limit menu (Pin to Priority first)"
+key Tab; key Return; sleep 1
+since "$m" | grep -q 'in-window menu pick 0' || fail "Tab + Return in the Dashboard menu picked nothing"
+since "$m" | grep -q 'limit menu .* Pin(true)' || fail "the pick did not reach the limit action"
+import -window root "$out/4-dashboard-picked.png"
+m=$(mark); key shift+F10; sleep 0.6
+since "$m" | grep -q 'in-window menu open (dashboard true, 2 entries: Unpin from Priority' \
+  || fail "after Pin the stored limit is not pinned (the menu does not offer Unpin)"
+ok "Shift+F10, Tab + Return pins the limit; the reopened menu offers Unpin"
+key Escape
 echo "e2e: menus-linux passed"

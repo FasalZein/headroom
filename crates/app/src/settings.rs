@@ -467,7 +467,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     if let Some(req) = &s.menu {
-        page = page.child(hairline::fallback_menu(req, &ink, |s: &mut State| s.menu = None));
+        page = page.child(hairline::fallback_menu(req, cx.window_size(), &ink, |s: &mut State| {
+            s.menu = None
+        }));
     }
     page
 }

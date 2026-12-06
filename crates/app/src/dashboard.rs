@@ -82,6 +82,31 @@ pub struct Input<'a> {
     /// The window's width in points (`Cx::window_size`): below the default width an open drawer
     /// leaves the table too little room for every column.
     pub width: f32,
+    /// The window's height in points (an in-window menu stays inside it).
+    pub height: f32,
+    /// Menus are drawn in the window from `menu` (Linux: no native pop-up menus, and Rune's shared
+    /// windows have no `on_popup_menu` hook; review C windows.rs:318).
+    pub in_window_menus: bool,
+    /// The open in-window menu.
+    pub menu: Option<&'a Menu>,
+}
+
+/// A right-click / Shift+F10 menu the Dashboard draws itself: where it opens, its item titles,
+/// and what a pick of item `i` does (the action captured when the menu opened).
+#[derive(Clone)]
+pub struct Menu {
+    pub at: (f32, f32),
+    pub items: Vec<String>,
+    pub pick: std::sync::Arc<dyn Fn(usize) + Send + Sync>,
+}
+
+impl std::fmt::Debug for Menu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Menu")
+            .field("at", &self.at)
+            .field("items", &self.items)
+            .finish()
+    }
 }
 
 impl Input<'_> {
@@ -105,7 +130,6 @@ pub fn credit_accounts<'a>(input: &'a Input, a: &'a AccountView) -> Vec<&'a Acco
 pub struct Actions {
     pub refresh: fn(),
     pub sign_in: fn(ProviderId),
-    /// Opens the drawer for (Account id, Usage Window index), or closes it.
     /// Opens (Account id, window id) in the drawer, or closes it.
     pub select: fn(Option<(String, String)>),
     pub set_range: fn(Range),
@@ -123,6 +147,8 @@ pub struct Actions {
     pub provider: fn(ProviderId, ProviderAction),
     /// A limit row's right-click menu item: Account id, Usage Window id.
     pub limit: fn(&str, &str, LimitAction),
+    /// Opens (Some) or closes (None) the in-window menu.
+    pub menu: fn(Option<Menu>),
 }
 
 /// The key of the limit row for (Account id, Usage Window index): the drawer hands focus back to
@@ -279,4 +305,25 @@ pub fn window<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
                     },
                 ),
         )
+        .children(input.menu.map(|m| menu_el::<S>(m, input, ink, actions.menu)))
+}
+
+/// The open in-window menu, inside the window: a pick closes it and runs the action captured when
+/// it opened; Escape or a click outside closes it.
+fn menu_el<S: 'static>(m: &Menu, input: &Input, ink: &Ink, set: fn(Option<Menu>)) -> El {
+    let rows: Vec<(String, bool, bool)> = m.items.iter().map(|t| (t.clone(), false, true)).collect();
+    let at = hairline::menu_origin(m.at.0, m.at.1, m.at.1, rows.len(), 0.0, (input.width, input.height));
+    let pick = m.pick.clone();
+    hairline::in_window_menu(
+        "dash-menu",
+        &rows,
+        at,
+        0.0,
+        ink,
+        move |_: &mut S, _: &mut Tx, i| {
+            set(None);
+            pick(i);
+        },
+        move |_: &mut S, _: &mut Tx| set(None),
+    )
 }

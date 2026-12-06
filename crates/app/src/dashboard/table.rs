@@ -27,14 +27,46 @@ pub(super) fn flips<S: 'static>(e: El, tip: Option<String>, t: Toggle, flip: fn(
 
 /// Attaches a right-click menu of `entries`; `run` gets the picked action. Without native
 /// popup menus (Linux) the menu is drawn in the window (hairline::fallback_menu).
-pub(super) fn with_menu<S: 'static, A: Copy + 'static>(
+pub(super) fn with_menu<S: 'static, A: Copy + Send + Sync + 'static>(
     e: El,
+    input: &Input,
+    actions: &Actions,
     entries: Vec<Entry<A>>,
-    run: impl Fn(A) + Clone + 'static,
+    run: impl Fn(A) + Clone + Send + Sync + 'static,
 ) -> El {
+    let (in_window, open) = (input.in_window_menus, actions.menu);
     e.on_secondary_press(move |_: &mut S, at, tx| {
         eprintln!("headroom: dashboard menu open");
         let (entries, run) = (entries.clone(), run.clone());
+        if in_window {
+            // The Dashboard's shared window has no on_popup_menu hook: it draws the menu from its
+            // own state, with the action captured now (review C windows.rs:318).
+            let acts: Vec<(String, A)> = entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Item { title, action } => Some((title.clone(), *action)),
+                    Entry::Separator => None,
+                })
+                .collect();
+            let items: Vec<String> = acts.iter().map(|(t, _)| t.clone()).collect();
+            // Item titles are fixed words (no Account names): e2e-menus-linux reads them.
+            eprintln!(
+                "headroom: in-window menu open (dashboard true, {} entries: {})",
+                acts.len(),
+                items.join(" | ")
+            );
+            let pick = move |i: usize| {
+                if let Some((_, a)) = acts.get(i) {
+                    run(*a);
+                }
+            };
+            open(Some(super::Menu {
+                at: (at.x, at.y),
+                items,
+                pick: std::sync::Arc::new(pick),
+            }));
+            return;
+        }
         let menu = interact::popup_menu(&entries);
         tx.popup_menu(menu, at, move |_: &mut S, picked, _| {
             if let Some(a) = interact::picked(&entries, picked) {
@@ -61,13 +93,19 @@ pub(super) fn attach_menu<S: 'static>(
         // The popup's limit menu: pin the limit to Priority or hide it (state store limit_prefs);
         // on a merged row it acts on every member's copy (windows::limit_action).
         let (g, window) = (actions.limit, l.window_id.clone());
-        return with_menu::<S, _>(e, interact::limit_menu(l.pinned), move |a| g(&id_s, &window, a));
+        return with_menu::<S, _>(e, input, actions, interact::limit_menu(l.pinned), move |a| {
+            g(&id_s, &window, a)
+        });
     }
     if id == unified_id(provider) {
         let f = actions.provider;
-        return with_menu::<S, _>(e, interact::provider_menu(provider, &input.prefs), move |a| {
-            f(provider, a)
-        });
+        return with_menu::<S, _>(
+            e,
+            input,
+            actions,
+            interact::provider_menu(provider, &input.prefs),
+            move |a| f(provider, a),
+        );
     }
     // The popup's Account menu, from the same view model (one capability rule for both windows).
     let Some(menu) = input
@@ -80,7 +118,7 @@ pub(super) fn attach_menu<S: 'static>(
     else {
         return e;
     };
-    with_menu::<S, _>(e, interact::account_menu(menu), move |a| f(&id_s, a))
+    with_menu::<S, _>(e, input, actions, interact::account_menu(menu), move |a| f(&id_s, a))
 }
 
 pub(super) fn samples<'a>(input: &'a Input, account: &str, window: &str) -> &'a [history::Sample] {
@@ -266,6 +304,8 @@ pub(super) fn account_el<S: 'static>(
                     .items_center()
                     .child(headroom::kit::provider_badge(provider, 14.0, ink.ink))
                     .child(label(provider.name(), ty::PROVIDER, ink.ink).single_line()),
+                input,
+                actions,
                 interact::provider_menu(provider, &input.prefs),
                 move |a| f(provider, a),
             )
@@ -495,10 +535,71 @@ mod stale_tests {
         history: history::Index,
         selected: bool,
         width: f32,
+        menu: Option<super::super::Menu>,
     }
 
     const NOW: i64 = 1_800_000_000;
     static SELECTED: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    static PICKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static OPENED: std::sync::Mutex<Option<Option<super::super::Menu>>> = std::sync::Mutex::new(None);
+
+    /// Applies what the window asked of its menu state (the app's queued update).
+    fn settle(rt: &mut rune::Runtime<S>) {
+        rt.frame(0.0);
+        if let Some(m) = OPENED.lock().expect("menu").take() {
+            rt.update(move |s, _| s.menu = m);
+        }
+        rt.frame(0.0);
+        rt.frame(0.0);
+    }
+
+    // Requirement (review C windows.rs:318; docs/spec.md "its header menu offers…"): without native
+    // menus the Dashboard draws a limit row's menu in its own window; Tab + Return or a click picks
+    // an item and the limit action gets that row's Account and window; Escape closes it with no
+    // pick. (One test: the statics are shared.)
+    #[test]
+    fn the_dashboard_draws_and_resolves_its_own_menu() {
+        PICKS.lock().expect("picks").clear();
+        let mut rt = rune::Runtime::new(stale_state(false), view, (1180.0, 760.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("dash-acct-codex:a-w0").expect("row");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        assert!(rt.find("dash-menu").is_some(), "menu drawn in the Dashboard");
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: Default::default(),
+        });
+        settle(&mut rt);
+        assert!(rt.find("dash-menu").is_none(), "Escape closes it");
+        assert!(PICKS.lock().expect("picks").is_empty());
+        // Keyboard: Tab into the menu, Return picks the first item (Pin to Priority).
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Tab,
+            mods: Default::default(),
+        });
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: Default::default(),
+        });
+        settle(&mut rt);
+        assert!(rt.find("dash-menu").is_none(), "a pick closes it");
+        // Pointer: the second item (Hide).
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        rt.click("dash-menu-1");
+        settle(&mut rt);
+        assert_eq!(
+            *PICKS.lock().expect("picks"),
+            ["codex:a weekly Pin(true)", "codex:a weekly Hide"]
+        );
+    }
 
     // Requirement (review P1 windows.rs:168, stale selection): pressing a row hands the app its
     // Account and window id, so the queued update selects that limit whatever reads land first.
@@ -512,7 +613,9 @@ mod stale_tests {
         assert_eq!(*SELECTED.lock().expect("select"), Some(("codex:a".to_owned(), want)));
     }
 
-    fn view(s: &S, _: &mut rune::Cx<S>) -> El {
+    fn view(s: &S, cx: &mut rune::Cx<S>) -> El {
+        // As windows::dashboard_view: focus ring and Return presses the focused control.
+        crate::hairline::focus_ring(cx, &Ink::of(false));
         let input = Input {
             model: &s.model,
             shown: Some(&s.snapshot),
@@ -526,6 +629,9 @@ mod stale_tests {
             pinned: &[],
             credit_owners: &[],
             width: s.width,
+            height: 760.0,
+            in_window_menus: true,
+            menu: s.menu.as_ref(),
         };
         let actions = Actions {
             refresh: || {},
@@ -538,7 +644,8 @@ mod stale_tests {
             flip: |_| {},
             account: |_, _| {},
             provider: |_, _| {},
-            limit: |_, _, _| {},
+            limit: |a, w, act| PICKS.lock().expect("picks").push(format!("{a} {w} {act:?}")),
+            menu: |m| *OPENED.lock().expect("menu") = Some(m),
         };
         window::<S>(&input, &Ink::of(false), &actions)
     }
@@ -598,6 +705,7 @@ mod stale_tests {
             history: history::Index::default(),
             selected,
             width: 1180.0,
+            menu: None,
         }
     }
 

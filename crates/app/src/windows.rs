@@ -49,14 +49,14 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         &actions,
         crate::updates::view().as_ref(),
     )
-    .children(menu_layer(s, false, dark))
+    .children(menu_layer(s, false, dark, cx.window_size()))
 }
 
 /// The in-window pop-up menu (Linux) of the popup (`dashboard` false) or the Dashboard.
-fn menu_layer(s: &Popup, dashboard: bool, dark: bool) -> Option<El> {
+fn menu_layer(s: &Popup, dashboard: bool, dark: bool, window: (f32, f32)) -> Option<El> {
     let (from_dashboard, req) = s.menu.as_ref()?;
     (*from_dashboard == dashboard)
-        .then(|| hairline::fallback_menu(req, &hairline::Ink::of(dark), |s: &mut Popup| s.menu = None))
+        .then(|| hairline::fallback_menu(req, window, &hairline::Ink::of(dark), |s: &mut Popup| s.menu = None))
 }
 
 /// The popup's listed Snapshot: no hidden Account, in the user's order, a clicked notification's
@@ -159,6 +159,9 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         pinned: &pinned,
         credit_owners: &proxies,
         width: cx.window_size().0,
+        height: cx.window_size().1,
+        in_window_menus: !rune::popup_menu_supported(),
+        menu: s.dash_menu.as_ref(),
     };
     let actions = dashboard::Actions {
         refresh: || start_round(Trigger::RefreshNow),
@@ -176,8 +179,14 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         account: account_action,
         provider: provider_action,
         limit: limit_action,
+        menu: |m| ctx().app.update(move |s, _| s.dash_menu = m),
     };
-    dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions).children(menu_layer(s, true, dark))
+    dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions).children(menu_layer(
+        s,
+        true,
+        dark,
+        cx.window_size(),
+    ))
 }
 
 /// Test builds: renders the Dashboard offscreen (Rune `--snap`, no window, no tray) with the

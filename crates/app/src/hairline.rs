@@ -388,7 +388,7 @@ pub fn focus_ring<S>(cx: &mut rune::Cx<S>, ink: &Ink) {
 /// false there). Drawn as the kit menu under its anchor; a pick or Escape / outside click answers
 /// the original `Tx::popup_menu` callback through `Tx::resolve_popup_menu`. `close` clears
 /// the request from the state.
-pub fn fallback_menu<S: 'static>(req: &rune::PopupMenuRequest, ink: &Ink, close: fn(&mut S)) -> El {
+pub fn fallback_menu<S: 'static>(req: &rune::PopupMenuRequest, window: (f32, f32), ink: &Ink, close: fn(&mut S)) -> El {
     let items: Vec<&rune::PopupItem> = req
         .menu()
         .entries()
@@ -398,37 +398,84 @@ pub fn fallback_menu<S: 'static>(req: &rune::PopupMenuRequest, ink: &Ink, close:
             _ => None,
         })
         .collect();
-    let rows: Vec<crate::kit::MenuItem<'_>> = items
+    let rows: Vec<(String, bool, bool)> = items
         .iter()
-        .map(|i| crate::kit::MenuItem {
-            label: i.title(),
-            checked: i.is_checked(),
+        .map(|i| (i.title().to_owned(), i.is_checked(), i.is_enabled()))
+        .collect();
+    let ids: Vec<String> = items.iter().map(|i| i.id().to_owned()).collect();
+    let (below, above, x) = match req.anchor_rect() {
+        Some([x, y, _, h]) => (y + h + 4.0, y - 4.0, x),
+        None => (req.point().y, req.point().y, req.point().x),
+    };
+    let at = menu_origin(x, below, above, rows.len(), req.min_width(), window);
+    in_window_menu(
+        "fallback-menu",
+        &rows,
+        at,
+        req.min_width(),
+        ink,
+        move |s: &mut S, tx: &mut Tx, i| {
+            close(s);
+            tx.resolve_popup_menu(Some(&ids[i]));
+        },
+        move |s: &mut S, tx: &mut Tx| {
+            close(s);
+            tx.resolve_popup_menu(None);
+        },
+    )
+}
+
+/// The outer size of a kit menu of `items` rows (kit::menu: 4 pt padding, 26 pt rows, 1 pt border).
+fn menu_size(items: usize, min_w: f32) -> (f32, f32) {
+    (min_w.max(160.0), 10.0 + 26.0 * items as f32)
+}
+
+/// Where an in-window menu of `items` rows opens: at `below` (under its anchor) when it fits the
+/// window, else ending at `above`; never past the window's right or bottom edge, never above or
+/// left of its origin (review C hairline.rs:414).
+pub fn menu_origin(x: f32, below: f32, above: f32, items: usize, min_w: f32, window: (f32, f32)) -> (f32, f32) {
+    let (w, h) = menu_size(items, min_w);
+    let x = x.min(window.0 - w).max(0.0);
+    let y = if below + h <= window.1 { below } else { above - h };
+    (x, y.min(window.1 - h).max(0.0))
+}
+
+/// The kit menu drawn in the window (rows: title, checked, enabled) at `at`: pointer or Tab +
+/// Return picks a row (`pick` gets its index), Escape or a click outside dismisses it.
+pub fn in_window_menu<S: 'static>(
+    key: &str,
+    rows: &[(String, bool, bool)],
+    at: (f32, f32),
+    min_w: f32,
+    ink: &Ink,
+    pick: impl Fn(&mut S, &mut Tx, usize) + Clone + 'static,
+    dismiss: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let items: Vec<crate::kit::MenuItem<'_>> = rows
+        .iter()
+        .map(|(label, checked, _)| crate::kit::MenuItem {
+            label,
+            checked: *checked,
             destructive: false,
             highlighted: false,
         })
         .collect();
-    let ids: Vec<(String, bool)> = items.iter().map(|i| (i.id().to_owned(), i.is_enabled())).collect();
-    let (x, y) = match req.anchor_rect() {
-        Some([x, y, _, h]) => (x, y + h + 4.0),
-        None => (req.point().x, req.point().y),
-    };
-    crate::kit::menu("fallback-menu", &rows, ink, move |i, e| {
-        let (id, enabled) = ids[i].clone();
-        if !enabled {
+    let enabled: Vec<bool> = rows.iter().map(|r| r.2).collect();
+    crate::kit::menu(key, &items, ink, move |i, e| {
+        if !enabled[i] {
             return e.opacity(crate::kit::DISABLED).disabled(true);
         }
+        let pick = pick.clone();
         e.focusable(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            eprintln!("headroom: in-window menu pick {id}");
-            close(s);
-            tx.resolve_popup_menu(Some(&id));
+            eprintln!("headroom: in-window menu pick {i}");
+            pick(s, tx, i);
         })
     })
-    .absolute(x, y)
-    .min_w(req.min_width().max(160.0))
+    .absolute(at.0, at.1)
+    .min_w(menu_size(rows.len(), min_w).0)
     .modal_tx(true, move |s: &mut S, tx: &mut Tx| {
         eprintln!("headroom: in-window menu dismissed");
-        close(s);
-        tx.resolve_popup_menu(None);
+        dismiss(s, tx);
     })
 }
 
@@ -485,7 +532,7 @@ mod fallback_menu_tests {
                 }),
         );
         if let Some(req) = &s.menu {
-            page = page.child(fallback_menu(req, &ink, |s: &mut Demo| s.menu = None));
+            page = page.child(fallback_menu(req, (400.0, 300.0), &ink, |s: &mut Demo| s.menu = None));
         }
         page
     }
@@ -503,6 +550,28 @@ mod fallback_menu_tests {
         rt.pointer_up(x, y);
         rt.frame(0.0);
         rt.frame(0.0);
+    }
+
+    // Requirement (review C hairline.rs:414): an in-window menu opened anywhere in a window big
+    // enough for it lies wholly inside the window; it opens under the anchor whenever it fits
+    // there. Oracle: the menu's rectangle from kit::menu's geometry (4 pt padding, 26 pt rows,
+    // 1 pt border, 160 pt minimum width), computed here independently.
+    #[hegel::test(test_cases = 500)]
+    fn in_window_menus_stay_inside_the_window(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+        let (mw, mh) = (160.0_f32, 8.0 + 2.0 + 26.0 * n as f32);
+        let ww = tc.draw(gs::integers::<u32>().min_value(160).max_value(1400)) as f32;
+        let wh = tc.draw(gs::integers::<u32>().min_value(mh as u32 + 1).max_value(900)) as f32;
+        let x = tc.draw(gs::integers::<u32>().max_value(ww as u32)) as f32;
+        let above = tc.draw(gs::integers::<u32>().max_value(wh as u32)) as f32;
+        let below = (above + tc.draw(gs::integers::<u32>().max_value(40)) as f32).min(wh);
+        let (ox, oy) = menu_origin(x, below, above, n, 0.0, (ww, wh));
+        assert!(ox >= 0.0 && ox + mw <= ww + 0.01, "x {ox} in {ww}");
+        assert!(oy >= 0.0 && oy + mh <= wh + 0.01, "y {oy} h {mh} in {wh}");
+        if below + mh <= wh {
+            assert_eq!(oy, below);
+        }
     }
 
     #[test]
