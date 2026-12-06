@@ -182,9 +182,9 @@ pub fn limit_menu(pinned: bool) -> Vec<Entry<LimitAction>> {
         item(
             LimitAction::Pin(!pinned),
             if pinned {
-                "Unpin from menu bar"
+                "Unpin from Priority"
             } else {
-                "Pin to menu bar"
+                "Pin to Priority"
             },
         ),
         item(LimitAction::Hide, "Hide"),

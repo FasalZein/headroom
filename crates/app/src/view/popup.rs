@@ -178,7 +178,20 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                 .opacity(if a.notice.is_some() { hairline::STALE } else { 1.0 }),
         );
     }
-    if a.reset_credits.is_some() || a.spend.is_some() {
+    if !a.owners.is_empty() {
+        // A unified card: each owning Account's credits under its name; Use spends that Account's.
+        for o in &a.owners {
+            c = c
+                .child(
+                    label(o.label.clone(), ty::SMALL, ink.muted)
+                        .key(format!("acct-{}-owner", o.id))
+                        .single_line()
+                        .truncate()
+                        .pt(4.0),
+                )
+                .child(credit_el::<S>(o, o.reset_credits, ink, &actions.credit));
+        }
+    } else if a.reset_credits.is_some() || a.spend.is_some() {
         c = c.child(credit_el::<S>(a, a.reset_credits, ink, &actions.credit));
     }
     c
@@ -235,6 +248,7 @@ pub fn popup<S: 'static>(
                 .sections
                 .iter()
                 .flat_map(|s| &s.accounts)
+                .flat_map(|a| std::iter::once(a).chain(&a.owners))
                 .filter(|a| {
                     a.spend
                         .as_ref()
@@ -289,6 +303,7 @@ pub fn popup<S: 'static>(
                         if !rune::popup_menu_supported() {
                             return;
                         }
+                        eprintln!("headroom: provider menu open {}", provider.key());
                         let entries = headroom::interact::provider_menu(provider, &prefs);
                         tx.popup_menu(
                             headroom::interact::popup_menu(&entries),

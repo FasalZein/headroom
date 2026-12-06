@@ -144,3 +144,24 @@ fn menu_ids_map_back_to_their_actions(tc: TestCase) {
     );
     assert_eq!(picked(&entries, Some("x")), None);
 }
+
+// Requirement (limit menu: pins go to the Priority tab, not the menu bar; popup and Dashboard
+// share this builder): the pin item names Priority.
+#[test]
+fn limit_menu_pins_to_priority() {
+    for pinned in [false, true] {
+        let titles: Vec<String> = limit_menu(pinned)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Item { title, .. } => Some(title),
+                Entry::Separator => None,
+            })
+            .collect();
+        let want = if pinned {
+            "Unpin from Priority"
+        } else {
+            "Pin to Priority"
+        };
+        assert_eq!(titles, [want, "Hide"]);
+    }
+}

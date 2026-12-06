@@ -380,7 +380,9 @@ Provider must choose). Settings offscreen: `scripts/snap-settings.sh <out> [acco
 build, `HEADROOM_SNAP_SETTINGS=<page>` seeds a temp store and renders through Rune `--snap`; no title bar, headless ignores
 `fit_content_height` so the script trims the empty bottom). Tooltips: `El::help` + `kit::TOOLTIP_DELAY_SECS` (400 ms); the
 bubble look is `kit::tooltip_look`, installed by `hairline::focus_ring`; CI proof `scripts/e2e-tooltip-macos.sh`.
-Share screenshot: `share.rs` (Rune `render::{Gpu, Offscreen, Renderer}` + `Runtime` offscreen, arboard clipboard);
+Unify in the popup: `windows::popup_model` merges through `dashboard::displayed` (as the Dashboard) and
+`view::attach_owners` gives a unified card one credit view per owning Account (Use spends that Account's credit).
+`scripts/e2e-unify-macos.sh` uses `CLIPROXY_SECOND_CODEX=1` (fake hub lists two enabled Codex logins). Share screenshot: `share.rs` (Rune `render::{Gpu, Offscreen, Renderer}` + `Runtime` offscreen, arboard clipboard);
 `HEADROOM_SNAP_SHARE=<png>` (test-endpoints) writes the card PNG with no window. Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]` (fixture = mockup key 1 data) (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
 `windows::snap_popup`: a fixed Snapshot under each display-preference state, light + dark). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
 <png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).
@@ -502,25 +504,5 @@ Share screenshot: `share.rs` (Rune `render::{Gpu, Offscreen, Renderer}` + `Runti
   `<config>/Cursor/User/globalStorage/state.vscdb` ItemTable `cursorAuth/accessToken`/`cachedEmail` (opened read-only),
   the Cursor CLI's macOS Keychain service `cursor-access-token` (read with /usr/bin/security; label from
   ~/.cursor/cli-config.json `authInfo.email`). The access token is a JWT whose `sub` is `auth0|<user id>`.
-  GetCurrentPeriodUsage is a Connect POST with body `{}`; int64 fields arrive as strings. usage-summary needs the
-  cookie `WorkosCursorSessionToken=<user id>%3A%3A<token>` (`HttpRequest::cookie`, a Secret). Recorded fixtures are
-  shaped from OpenUsage v0.8, not a live account (the owner had no Cursor login on 2026-12-05).
-- Grok (xAI) (`ProviderId::Grok`, key `grok`; not Grok Build, which is `cursor`): Detected Accounts from
-  `$GROK_HOME/auth.json` else `~/.grok/auth.json` (object of `<issuer>::<client id>` entries, token in `key`; id = JWT
-  `sub`, label = `email`), never refreshed. Sign-in: device code at auth.x.ai, client b1a00492-073a-47ea-816f-4c329264a828,
-  scope `openid email offline_access grok-cli:access` (OpenUsage 98d8243); signed-in tokens refresh by form POST to
-  auth.x.ai/oauth2/token 60 s before expiry (crates/app/src/grok_sign_in.rs). Usage: billing?format=credits with
-  `X-XAI-Token-Auth: xai-grok-cli`; times are RFC 3339 with microseconds; an absent creditUsagePercent is 0 % (proto-JSON);
-  HTTP 412 "No personal team" = no Usage Window. `scripts/herdr-grok-reference.mjs` regenerates the differential reference.
-  Fixtures are shaped from OpenUsage tests, not a live answer: the only local xAI token (pi's grok-cli) got HTTP 401 on
-  2026-12-06. Test builds: `HEADROOM_GROK_BILLING_URL`.
-- Devin (`ProviderId::Devin`, key `devin`; endpoints and fields from OpenUsage 98d8243, no live Devin login on this Mac
-  on 2026-12-06): Detected Account from the Devin CLI's `~/.local/share/devin/credentials.toml` (`windsurf_api_key`,
-  optional `api_server_url`, used only when https), label "Devin CLI login" (the file names no user). Usage: Connect
-  POST `<server>/exa.seat_management_pb.SeatManagementService/GetUserStatus` with the key in the JSON body
-  (`metadata.apiKey`), not a header; shares arrive as *remaining* percent, int64 resets as strings, proto3 omits a
-  zero share (a reset with no share = used up). Sign-in (tray "Add account: Devin", `crates/app/src/devin.rs`): PKCE
-  at app.devin.ai/auth/cli/continue, redirect only `http://127.0.0.1:<port>/callback` (Devin refuses localhost),
-  POST api.devin.ai/auth/cli/token `{code, code_verifier}` → `{token}`, stored as `devin-session-token$<token>`
 
-[Showing lines 1-508 of 513 (50.0KB limit). Use offset=509 to continue.]
+[Showing lines 1-504 of 526 (50.0KB limit). Use offset=505 to continue.]

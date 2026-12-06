@@ -173,6 +173,7 @@ mod tests {
                 removable: false,
                 can_share: true,
             },
+            owners: Vec::new(),
         };
         let c = card_account(&a);
         let text = format!("{} {:?} {:?}", c.label, c.plan, c.balances);

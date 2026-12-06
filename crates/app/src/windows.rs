@@ -5,15 +5,14 @@ use super::*;
 pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, vibrancy) = appearance(cx.system_dark());
     hairline::focus_ring(cx, &hairline::Ink::of(dark));
-    let shown = s.snapshot.as_ref().map(|snap| {
+    let listed = s.snapshot.as_ref().map(|snap| {
         let shown = in_user_order(view::without_hidden(snap, &s.hidden));
         match &s.focus {
             Some(id) => view::focused_first(shown, id),
             None => shown,
         }
     });
-    let mut model = model_of(s, shown.as_ref());
-    reset_spend::decorate(&mut model);
+    let model = popup_model(s, listed.as_ref());
     let actions = view::Actions {
         refresh: || start_round(Trigger::RefreshNow),
         sign_in,
@@ -177,6 +176,42 @@ pub(super) fn snap_dashboard(state: &str) {
 
 /// The open Dashboard window, cleared when it closes.
 pub(super) static DASHBOARD: Mutex<Option<rune::WindowHandle>> = Mutex::new(None);
+
+/// The popup's model: Unify Accounts merged (`dashboard::displayed`, as the Dashboard), each unified
+/// card's credits per owning Account, and every spend panel decorated (owners under their own ids).
+pub(super) fn popup_model(s: &Popup, listed: Option<&Snapshot>) -> view::Model {
+    let prefs = *lock(&PREFS);
+    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
+    let shown = listed.map(|snap| dashboard::displayed(snap, &prefs, &pinned, now()));
+    let mut model = model_of(s, shown.as_ref());
+    if let Some(listed) = listed {
+        view::attach_owners(&mut model, listed, &prefs, now());
+    }
+    reset_spend::decorate(&mut model);
+    for sec in &mut model.sections {
+        for a in sec.accounts.iter_mut().filter(|a| !a.owners.is_empty()) {
+            let mut part = model_part(sec.provider, std::mem::take(&mut a.owners));
+            reset_spend::decorate(&mut part);
+            a.owners = part.sections.remove(0).accounts;
+        }
+    }
+    model
+}
+
+/// A model holding only `accounts` (to decorate owner credit views with their spend state).
+fn model_part(provider: ProviderId, accounts: Vec<view::AccountView>) -> view::Model {
+    view::Model {
+        header: view::Header::FirstFetch,
+        sections: vec![view::Section { provider, accounts }],
+        footer: String::new(),
+        refreshing: false,
+        interval_secs: 0,
+        thresholds: headroom_core::AlertThresholds::DEFAULT,
+        prefs: headroom_core::display::DisplayPrefs::default(),
+        tab: headroom_core::display::DefaultTab::AllUsage,
+        priority: view::Priority::default(),
+    }
+}
 
 /// Opens the Dashboard (popup button, tray menu), or brings the open one to the front.
 pub(super) fn open_dashboard() {
@@ -370,7 +405,7 @@ pub(crate) fn share_account(id: &str) {
             .snapshot
             .as_ref()
             .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
-        let model = model_of(s, shown.as_ref());
+        let model = popup_model(s, shown.as_ref());
         let found = model.sections.iter().find_map(|sec| {
             sec.accounts
                 .iter()
@@ -399,7 +434,7 @@ pub(crate) fn share_priority() {
             .snapshot
             .as_ref()
             .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
-        let model = model_of(s, shown.as_ref());
+        let model = popup_model(s, shown.as_ref());
         copy_card(crate::share::Card {
             body: crate::share::Body::Priority(crate::share::card_priority(&model.priority)),
             dark: false,
@@ -676,6 +711,7 @@ pub(crate) fn snap_popup(state: &str) {
             prefs.amount = AmountDisplay::Used;
         }
         "privacy" => prefs.privacy_mode = true,
+        "unify" => prefs.unify.claude = true,
         _ => {}
     }
     *lock(&PREFS) = prefs;
@@ -746,8 +782,10 @@ pub(crate) fn snap_popup(state: &str) {
                 ),
             ],
         };
-        let model = view::model(&view::Input {
-            snapshot: Some(&snap),
+        let prefs = *lock(&PREFS);
+        let shown = dashboard::displayed(&snap, &prefs, &[], UnixTime(t));
+        let mut model = view::model(&view::Input {
+            snapshot: Some(&shown),
             last_ok: &[],
             retry_at: &|_| None,
             broken_since: &|_| None,
@@ -763,6 +801,7 @@ pub(crate) fn snap_popup(state: &str) {
             pinned: &["claude:work".to_owned()],
             limit_prefs: &[],
         });
+        view::attach_owners(&mut model, &snap, &prefs, UnixTime(t));
         let actions = view::Actions {
             refresh: || {},
             sign_in: |_| {},

@@ -173,7 +173,7 @@ pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Prior
                 id: a.id.clone(),
                 limits,
                 pinned,
-                unified: false,
+                unified: a.id.ends_with(":unified"),
                 members: Vec::new(),
                 status,
             };
@@ -334,13 +334,15 @@ pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
         menu: headroom::interact::AccountMenu {
             pinned: false,
             relogin: match a.source {
+                _ if a.id.ends_with(":unified") => headroom::interact::Relogin::None,
                 AccountSource::SignedIn if input.sign_in.contains(&a.provider) => headroom::interact::Relogin::SignIn,
                 AccountSource::SignedIn => headroom::interact::Relogin::ReplaceKey,
                 _ => headroom::interact::Relogin::None,
             },
-            removable: a.source == AccountSource::SignedIn,
+            removable: a.source == AccountSource::SignedIn && !a.id.ends_with(":unified"),
             can_share: true,
         },
+        owners: Vec::new(),
     }
 }
 
@@ -465,5 +467,39 @@ pub fn model(input: &Input) -> Model {
         prefs: input.prefs,
         tab: input.prefs.default_tab,
         priority,
+    }
+}
+
+/// Unify Accounts: gives each unified card (`dashboard::displayed` merged it) one credit view per
+/// owning Account from the listed (not merged) Snapshot, under that Account's id and name.
+pub(crate) fn attach_owners(
+    model: &mut Model,
+    listed: &Snapshot,
+    prefs: &headroom_core::display::DisplayPrefs,
+    now: UnixTime,
+) {
+    for (merged, list) in crate::dashboard::credit_owners(listed, prefs, now) {
+        for card in model
+            .sections
+            .iter_mut()
+            .flat_map(|s| s.accounts.iter_mut())
+            .filter(|a| a.id == merged)
+        {
+            card.owners = list
+                .iter()
+                .map(|(id, n)| AccountView {
+                    id: id.clone(),
+                    label: listed
+                        .accounts
+                        .iter()
+                        .find(|a| &a.id == id)
+                        .map_or_else(String::new, |a| headroom::interact::shown_name(&a.label, prefs)),
+                    reset_credits: Some(*n),
+                    spend: None,
+                    owners: Vec::new(),
+                    ..card.clone()
+                })
+                .collect();
+        }
     }
 }

@@ -34,6 +34,11 @@ FILES = [
     {"id": "codex-off.json", "name": "codex-off.json", "provider": "codex", "auth_index": "d4",
      "email": "codex-off@example.com", "disabled": True},
 ]
+# CLIPROXY_SECOND_CODEX=1 (e2e-unify): a second enabled Codex login, another ChatGPT account.
+if os.environ.get("CLIPROXY_SECOND_CODEX") == "1":
+    FILES.append({"id": "codex-two.json", "name": "codex-two.json", "provider": "codex", "auth_index": "e5",
+                  "email": "codex-two@example.com", "disabled": False,
+                  "id_token": {"chatgpt_account_id": "acct-e2e-2"}})
 
 
 class Handler(BaseHTTPRequestHandler):

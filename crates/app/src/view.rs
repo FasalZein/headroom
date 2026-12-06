@@ -101,6 +101,9 @@ pub struct AccountView {
     pub pinned: bool,
     /// What the account header's right-click menu offers (`interact::account_menu`).
     pub menu: headroom::interact::AccountMenu,
+    /// A unified card (Unify Accounts): each member Account with Reset Credits, under its own id,
+    /// so Use spends that Account's credit (`unify::UnifiedCard::credit_owners`). Empty otherwise.
+    pub owners: Vec<AccountView>,
 }
 
 /// The Reset Credit panel of one Account (docs/design.md, Reset credit).
@@ -246,6 +249,89 @@ mod tests {
     };
     use hegel::TestCase;
     use hegel::generators as gs;
+
+    // Requirement (Unify Accounts in the popup, OpenUsage UnifiedAccounts): with Unify on for Codex,
+    // two or more read Codex Accounts show as one card whose credits are offered per owning Account
+    // (Use spends that Account's credit) and add up to the card's count; off, each Account is its own
+    // card with no owners.
+    #[hegel::test(test_cases = 300)]
+    fn unified_codex_card_offers_each_owners_credits(tc: TestCase) {
+        let now = 1_800_000_000i64;
+        let n = tc.draw(gs::integers::<usize>().min_value(2).max_value(4));
+        let on = tc.draw(gs::booleans());
+        let credits: Vec<Option<u32>> = (0..n)
+            .map(|_| tc.draw(gs::optional(gs::integers::<u32>().min_value(1).max_value(5))))
+            .collect();
+        let accounts = credits
+            .iter()
+            .enumerate()
+            .map(|(i, c)| AccountSnapshot {
+                id: format!("codex:a{i}"),
+                provider: ProviderId::Codex,
+                source: AccountSource::Detected,
+                label: format!("acct{i}"),
+                status: AccountStatus::Ok(UsageReport {
+                    reset_credits: *c,
+                    subscription: Some("Plus".into()),
+                    balances: Vec::new(),
+                    windows: vec![UsageWindow {
+                        id: "primary".into(),
+                        label: "5-hour".into(),
+                        percent_used: Percent::clamped(tc.draw(gs::floats::<f64>().min_value(0.0).max_value(100.0)))
+                            .expect("finite"),
+                        resets_at: Some(UnixTime(now + 3600)),
+                        duration_secs: Some(18_000),
+                    }],
+                }),
+            })
+            .collect();
+        let listed = Snapshot {
+            taken_at: UnixTime(now),
+            accounts,
+        };
+        let mut prefs = DisplayPrefs::default();
+        prefs.unify.codex = on;
+        let shown = crate::dashboard::displayed(&listed, &prefs, &[], UnixTime(now));
+        let mut m = model(&Input {
+            snapshot: Some(&shown),
+            last_ok: &[],
+            retry_at: &|_| None,
+            reading: false,
+            interval_secs: 300,
+            order: &[ProviderId::Codex],
+            now: UnixTime(now),
+            broken_since: &|_| None,
+            h24: true,
+            sign_in: &[],
+            thresholds: AlertThresholds::DEFAULT,
+            prefs,
+            pinned: &[],
+            limit_prefs: &[],
+        });
+        super::attach_owners(&mut m, &listed, &prefs, UnixTime(now));
+        let cards = &m.sections[0].accounts;
+        if !on {
+            assert_eq!(cards.len(), n);
+            assert!(cards.iter().all(|a| a.owners.is_empty()));
+            return;
+        }
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        let card = &cards[0];
+        let want: Vec<(String, u32)> = credits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.map(|c| (format!("codex:a{i}"), c)))
+            .collect();
+        let got: Vec<(String, u32)> = card
+            .owners
+            .iter()
+            .map(|o| (o.id.clone(), o.reset_credits.expect("count")))
+            .collect();
+        assert_eq!(got, want);
+        let total: u32 = want.iter().map(|(_, c)| c).sum();
+        assert_eq!(card.reset_credits.unwrap_or(0), total);
+        assert!(!card.menu.removable, "a unified card is not an Account to remove");
+    }
 
     // Requirement (docs/spec.md, Display preferences + Privacy Mode; OpenUsage click-to-flip): every
     // limit row shows the amount and reset in the stored formats with the other format as its
