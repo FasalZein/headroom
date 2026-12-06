@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Dashboard row drawer: "Use reset credit" (docs/design.md, Row detail) on macOS, against the fake
-# Codex server only (never a real spend endpoint). The drawer reuses the popup's Reset Credit panel
+# Dashboard row drawer: Reset Credits (docs/design.md, Row detail) on macOS, against the fake Codex
+# server only (never a real spend endpoint). The drawer reuses the popup's Reset Credit list, panel
 # and worker (crates/app/src/reset_spend.rs): same confirm question, Cancel, Escape, Reset now, and
-# the same stored pending spend. Steps: 1. Click the 5-hour row → the drawer shows "Use reset
-# credit". 2. Use reset credit → the confirm panel. 3. Escape → the panel is cancelled, the drawer
-# stays, nothing sent. 4. Escape again → the drawer closes and focus returns to the row (keyboard
-# focus ring). 5. Row → Use reset credit → Reset now → one spend sent, the stored pending spend
-# cleared, the Account read again. Screenshots per step into <out-dir>.
+# the same stored pending spend. Steps: 1. Click the 5-hour row → the drawer shows the collapsed
+# "2 reset credits ▸" row. 2. Expand it → one row per credit (kind, expiry) with Use. 3. Use on the
+# second row → the confirm panel. 4. Escape → back to the list, nothing sent. 5. Escape → the list
+# collapses. 6. Escape → the drawer closes and focus returns to the row (keyboard focus ring).
+# 7. Row → expand → second row's Use → Reset now → one spend naming that row's credit (credit_0:
+# the fake's credits expire soonest-first in reverse id order), the stored pending spend cleared,
+# the Account read again. The drawer scrolls (scroll.swift) to show rows past the window's bottom.
+# Screenshots per step into <out-dir>.
 #   scripts/e2e-drawer-credit-macos.sh <out-dir>
 set -euo pipefail
 out=${1:?usage: scripts/e2e-drawer-credit-macos.sh <out-dir>}
@@ -17,7 +20,7 @@ cd "$(dirname "$0")/.."
 cargo build -q -p headroom --features test-endpoints
 tmp=$(mktemp -d)
 bin=$tmp/bin; mkdir -p "$bin"
-for t in window-list click key; do swiftc -O -o "$bin/$t" "scripts/$t.swift" 2>/dev/null; done
+for t in window-list click key move scroll; do swiftc -O -o "$bin/$t" "scripts/$t.swift" 2>/dev/null; done
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$tmp"; }
 trap cleanup EXIT
@@ -55,34 +58,61 @@ click() {  # click <x> <y>: Dashboard window points (title bar 32 pt); a title-b
 escape() { front; "$bin/key" "$HR_PID" 53; sleep 1; }
 posts() { grep -c ' POST ' "$tmp/srv/requests.log" 2>/dev/null || true; }
 primary() { python3 scripts/find-button.py "$out/$1.png" primary >/dev/null 2>&1; }
-ROW=332; USE="1100 720"; RESET="1103 776"
-# 1. The 5-hour row opens the drawer with "Use reset credit".
+ROW=332; TOGGLE="800 720"
+# Points in the Dashboard window: the drawer's right padding (no row under it: no hover fill) and the
+# column inside the drawer's right-aligned buttons, below the window header.
+PAD_X=1170; BTN_X=1150; BTN_MIN_Y=120
+scroll_down() { local id x y w h; read -r id x y w h < <(win); "$bin/scroll" "$((x + PAD_X))" "$((y + 400))" -800; sleep 0.8; }
+uses() { python3 scripts/find-button.py "$out/$1.png" uses $BTN_X $BTN_MIN_Y; }
+press_shot() { # <kind> <png name>: finds the button in the screenshot and clicks it (window points)
+  local xy id x y w h
+  xy=($(python3 scripts/find-button.py "$out/$2.png" "$1" $BTN_X $BTN_MIN_Y)) || fail "no $1 button in $2"
+  read -r id x y w h < <(win)
+  front; "$bin/click" "$((x + xy[0]))" "$((y + xy[1]))"; sleep 1.5
+}
+expand() { # clicks the collapsed row, moves the pointer off it (its hover fill reads as a button), scrolls down
+  local id x y w h
+  click $TOGGLE; read -r id x y w h < <(win); "$bin/move" "$((x + w / 2))" "$((y + 8))"; sleep 0.5
+  scroll_down
+}
+# 1. The 5-hour row opens the drawer with the collapsed "2 reset credits ▸" row (no Use yet).
 click 300 $ROW; shot 01-drawer
-# 2. Use reset credit: the credits are listed (a read), then the confirm panel.
-click $USE; shot 02-confirm
-primary 02-confirm || fail "no confirm panel (Reset now) after Use reset credit"
+[ "$(uses 01-drawer)" = 0 ] || fail "a Use button shows before the credits are expanded"
+# 2. Expanding lists the credits (a read): one row per credit with Use.
+expand; shot 02-credit-list
 grep -q 'rate-limit-reset-credits' "$tmp/srv/requests.log" || fail "credits not listed"
-ok "Use reset credit opens the confirm panel"
-# 3. Escape cancels the panel; the drawer stays; nothing was sent.
-escape; shot 03-escape-cancels-panel
-primary 03-escape-cancels-panel && fail "Escape did not cancel the panel"
+[ "$(uses 02-credit-list)" = 2 ] || fail "expected 2 credit rows with Use, got $(uses 02-credit-list)"
+ok "the expanded list shows one row per credit"
+# 3. Use on the second row: its confirm panel.
+press_shot use2 02-credit-list; scroll_down; shot 03-confirm
+primary 03-confirm || fail "no confirm panel (Reset now) after Use"
+ok "Use opens the confirm panel"
+# 4. Escape goes back to the list; nothing was sent.
+escape; scroll_down; shot 04-escape-back-to-list
+primary 04-escape-back-to-list && fail "Escape did not cancel the panel"
+[ "$(uses 04-escape-back-to-list)" = 2 ] || fail "Escape did not go back to the list"
 [ "$(posts)" = 0 ] || fail "a spend was sent"
-ok "Escape cancels the panel, nothing sent"
-# 4. Escape again: the drawer closes and the row has keyboard focus (its ring, screenshot 04).
-escape; shot 04-drawer-closed-row-focused
-python3 scripts/find-button.py "$out/04-drawer-closed-row-focused.png" use >/dev/null 2>&1 && fail "the drawer is still open"
+ok "Escape goes back to the list, nothing sent"
+# 5. Escape collapses the list.
+escape; shot 05-escape-collapses
+[ "$(uses 05-escape-collapses)" = 0 ] || fail "Escape did not collapse the list"
+# 6. Escape again: the drawer closes and the row has keyboard focus (its ring, screenshot 06).
+escape; shot 06-drawer-closed-row-focused
 # The ring's left edge, left of the row's text and bars.
-ring=$(python3 scripts/region.py blue "$out/04-drawer-closed-row-focused.png" 14 310 30 356)
+ring=$(python3 scripts/region.py blue "$out/06-drawer-closed-row-focused.png" 14 310 30 356)
 [ "$ring" -gt 20 ] || fail "no focus ring on the 5-hour row after Escape ($ring blue pixels)"
 ok "Escape closed the drawer; focus ring on the 5-hour row ($ring blue pixels)"
-# 5. Reset now: one spend, the pending spend stored during the request is cleared on the answer.
-click 300 $ROW; click $USE; shot 05-confirm-again
-primary 05-confirm-again || fail "no confirm panel the second time"
-click $RESET; sleep 4; shot 06-reset-done
+# 7. Reset now: one spend naming the second row's credit; the pending spend is cleared on the answer.
+click 300 $ROW; expand; shot 07-credit-list-again
+press_shot use2 07-credit-list-again; scroll_down; shot 08-confirm-again
+primary 08-confirm-again || fail "no confirm panel the second time"
+press_shot primary 08-confirm-again; sleep 4; shot 09-reset-done
 [ "$(posts)" = 1 ] || fail "spends sent: $(posts)"
+python3 -c 'import json,sys; b=json.loads(open(sys.argv[1]).readline())["body"]; assert b["credit_id"] == "credit_0", b' "$tmp/srv/spends.log" \
+  || fail "the spend did not name the second row's credit (credit_0): $(cat "$tmp/srv/spends.log")"
 [ "$(sqlite3 "$db" "select count(*) from pending_spend")" = 0 ] || fail "pending spend left in the store"
 awk '/POST/ {p = NR} /wham\/usage/ {u = NR} END {exit !(p && u > p)}' "$tmp/srv/requests.log" || fail "the Account was not read again after the spend"
-ok "Reset now: one spend, pending spend cleared, Account read again"
+ok "Reset now: one spend of credit_0, pending spend cleared, Account read again"
 kill "$HR_PID"; wait "$HR_PID" 2>/dev/null || true
 cp "$log" "$out/app.log"
 echo "e2e: all steps passed; screenshots in $out"

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # End-to-end flow for spending a Reset Credit from the popup (#27) on macOS, against the fake Codex
-# server only (never a real spend endpoint): the credit row, the confirm panel, Cancel (nothing
-# sent), Escape (cancels the panel), Reset now with a first answer held past the 20 s transport
+# server only (never a real spend endpoint): the collapsed "N reset credits ▸" row, the expanded list
+# (one row per credit, each with Use; the fake's credits expire on different days), Use on the
+# second row and its confirm panel, Cancel (nothing sent), Escape (back to the list), Reset now with a first answer held past the 20 s transport
 # timeout (Failed), Cancel (the stored spend stays: Try again, no Use credit), a restart (the stored
 # spend comes back), Try again answered HTTP 401 (not settled: the key stays, "sign in again"), Try
-# again (the same redeem_request_id; the fake spends a key once), Done with the
+# again (the same redeem_request_id; the fake spends a key once), every spend naming the second
+# row's credit_id (credit_0: the listing is soonest expiry first), Done with the
 # Account read again and the stored spend cleared, and a refusal. Captures the popup window per state in light and dark (HEADROOM_APPEARANCE).
 #
 #   scripts/e2e-reset-credit-macos.sh <out-dir>     (CODEX_MODES= runs only the Claude part)
@@ -27,6 +29,7 @@ mkdir -p "$bin"
 swiftc -O -o "$bin/window-id" scripts/window-id.swift 2>/dev/null
 swiftc -O -o "$bin/click" scripts/click.swift 2>/dev/null
 swiftc -O -o "$bin/key" scripts/key.swift 2>/dev/null
+swiftc -O -o "$bin/move" scripts/move.swift 2>/dev/null
 port=$((20000 + RANDOM % 20000))
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$tmp"; }
@@ -62,7 +65,7 @@ open_popup() {
   done
   fail "cannot click the tray item of pid $app"
 }
-press() { # <use|cancel|primary|ok> [wait]: finds the button in a capture, clicks its centre
+press() { # <use|useN|cancel|primary|ok|toggle> [wait]: finds the button in a capture, clicks its centre
   local w xy
   for _ in $(seq 10); do
     ensure_open
@@ -114,6 +117,26 @@ press_until() { # <button> <expect> [wait]
   done
   fail "pressing $1 never showed $2"
 }
+# Use buttons on screen, counting Settings (find-button.py uses).
+uses() { # <png>
+  python3 scripts/find-button.py "$1" uses
+}
+# Expands the collapsed "N reset credits ▸" row until <n> Use buttons (and Settings) show. The
+# pointer then moves to the header text: the toggle row's hover fill would read as a button.
+expand() { # <n>
+  local id w
+  for _ in $(seq 6); do
+    ensure_open
+    id=$("$bin/window-id" "$app")
+    [ -n "$id" ] || continue
+    screencapture -x -o -l "$id" "$tmp/check.png"
+    [ "$(uses "$tmp/check.png")" = $(( $1 + 1 )) ] && return
+    press toggle 0.3
+    w=($("$bin/window-id" "$app" --origin))
+    "$bin/move" "$(( w[1] + 60 ))" "$(( w[2] + 20 ))"; sleep 1.5
+  done
+  fail "expanding the reset credits never showed $1 Use buttons"
+}
 stop() { kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; }
 spend_posts() { grep -c 'POST' "$tmp/srv/requests.log" 2>/dev/null || true; }
 credit_reads() { grep -c 'rate-limit-reset-credits ' "$tmp/srv/requests.log" 2>/dev/null || true; }
@@ -134,16 +157,20 @@ for mode in ${CODEX_MODES-light dark}; do
   control '{"status":200,"used":91,"weekly":40,"credits":2,"consume":["delay:25","unauth","ok"]}'
   start "$mode"; open_popup
   shoot "$out/credit-row-$mode.png"
-  press_until use primary; shoot "$out/confirm-$mode.png"
+  [ "$(uses "$out/credit-row-$mode.png")" = 1 ] || fail "the collapsed row shows a Use button"
+  # Expanding lists the credits (a GET, reads only): one row per credit, kind and expiry, each with Use.
+  expand 2; shoot "$out/credit-list-$mode.png"
+  [ "$(credit_reads)" -ge 1 ] || fail "expanding did not list the credits"
+  press_until use2 primary; shoot "$out/confirm-$mode.png"
   escape; shoot "$out/escaped-$mode.png"
-  python3 scripts/find-button.py "$out/escaped-$mode.png" use >/dev/null || fail "Escape did not cancel the panel"
-  press_until use primary; press_until cancel use; shoot "$out/cancelled-$mode.png"
-  # Use credit lists the credits (a GET, reads only) to name the one it would spend; no POST.
+  [ "$(uses "$out/escaped-$mode.png")" = 3 ] || fail "Escape did not go back to the credit list"
+  press_until use2 primary; press_until cancel use2; shoot "$out/cancelled-$mode.png"
+  [ "$(uses "$out/cancelled-$mode.png")" = 3 ] || fail "Cancel did not go back to the credit list"
   [ "$(spend_posts)" = 0 ] || fail "Cancel or Escape sent a spend: $(cat "$tmp/srv/requests.log")"
   echo "e2e: $mode cancel and Escape: 0 spend requests ($(credit_reads) credit list reads)"
   # Reset now: the first answer is held past the transport timeout (Failed). Cancel keeps the
   # stored spend: the row offers Try again, not Use credit.
-  press_until use primary; press primary 1.5; shoot "$out/resetting-$mode.png"
+  press_until use2 primary; press primary 1.5; shoot "$out/resetting-$mode.png"
   sleep 22; shoot "$out/failed-$mode.png"
   press cancel 2; shoot "$out/held-$mode.png"
   python3 scripts/find-button.py "$out/held-$mode.png" use >/dev/null 2>&1 && fail "Use credit offered while a spend may have gone through"
@@ -163,6 +190,9 @@ for mode in ${CODEX_MODES-light dark}; do
   keys=$(python3 -c 'import json,sys; print(len({json.loads(l)["body"]["redeem_request_id"] for l in open(sys.argv[1])}))' "$tmp/srv/spends.log")
   [ "$(spend_posts)" = 3 ] && [ "$keys" = 1 ] || fail "expected 3 POSTs with 1 key across Cancel, a restart and a 401, got $(spend_posts) with $keys"
   grep -q '"answer": "again"' "$tmp/srv/spends.log" || fail "the retry was not recognised as the same spend"
+  ids=$(python3 -c 'import json,sys; print(" ".join(sorted({json.loads(l)["body"]["credit_id"] for l in open(sys.argv[1])})))' "$tmp/srv/spends.log")
+  [ "$ids" = credit_0 ] || fail "the spend did not name the second row's credit (credit_0): $ids"
+  echo "e2e: $mode every spend named credit_0, the second row's credit"
   usage_after_last_post || fail "the Account was not read again after the spend"
   echo "e2e: $mode usage read again after the spend"
   db="$ROOT/data/io.github.fasalzein.headroom/state.sqlite3"
@@ -172,12 +202,13 @@ for mode in ${CODEX_MODES-light dark}; do
   export ROOT="$tmp/root-$mode-refused"
   control '{"status":200,"used":91,"weekly":40,"credits":1,"consume":["refuse"]}'
   start "$mode"; open_popup
-  press_until use primary; press_until primary ok 3; shoot "$out/refused-$mode.png"
+  expand 1; press_until use1 primary; press_until primary ok 3; shoot "$out/refused-$mode.png"
   [ "$(spend_posts)" = 1 ] || fail "refused: expected 1 POST, got $(spend_posts)"
   stop
 done
 
-# Claude (fake Claude API): two kinds, the panel names the chosen one, and that grant is spent.
+# Claude (fake Claude API): one row per reset left (g_session 1, g_weekly 2: three rows), and Use on
+# the second row (the first weekly reset) spends g_weekly.
 cport=$((port + 1))
 mkdir -p "$tmp/csrv" "$tmp/claude" "$tmp/nocodex"
 printf '{"claudeAiOauth":{"accessToken":"not-a-real-token","expiresAt":%s}}' "$(( (now + 86400) * 1000 ))" > "$tmp/claude/.credentials.json"
@@ -191,13 +222,9 @@ for mode in light dark; do
     ./target/debug/headroom >>"$tmp/app.log" 2>&1 &
   app=$!; pids+=("$app"); sleep 3
   open_popup
-  press_until use primary; shoot "$out/claude-confirm-$mode.png"
+  expand 3; shoot "$out/claude-credit-list-$mode.png"
+  press_until use2 primary; shoot "$out/claude-confirm-$mode.png"
   if [ "$mode" = light ]; then
-    # Pick the second kind (weekly) and spend it.
-    w=($("$bin/window-id" "$app" --origin)); screencapture -x -o -l "${w[0]}" "$tmp/chip.png"
-    xy=($(python3 scripts/find-button.py "$tmp/chip.png" chip2)) || fail "no weekly chip"
-    "$bin/click" "$(( w[1] + xy[0] ))" "$(( w[2] + xy[1] ))"; sleep 0.8
-    shoot "$out/claude-confirm-weekly-$mode.png"
     press_until primary ok 3; sleep 2; shoot "$out/claude-done-$mode.png"
     cat "$tmp/csrv/spends.log"
     python3 - "$tmp/csrv/spends.log" <<'PY' || fail "the Claude spend did not spend the chosen weekly grant"

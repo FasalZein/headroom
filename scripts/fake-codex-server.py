@@ -11,7 +11,8 @@ answer back; "primary_reset_in" (seconds, default 3 h) sets the first window's W
 "reset_at" (unix time) fixes it.
 
 Reset Credits (ticket #27): "credits" (count) adds rate_limit_reset_credits to wham/usage and
-answers GET .../wham/rate-limit-reset-credits with that many credits; each POST .../consume appends
+answers GET .../wham/rate-limit-reset-credits with that many credits (credit_0 … credit_<n-1>,
+credit_i expiring 2099-01-(n - i), so the higher id expires first); each POST .../consume appends
 its JSON body to <dir>/spends.log (a key already spent answers already_redeemed and spends nothing) and answers by the next entry of "consume" (one per call, the
 last repeats): "ok" (code reset; one credit fewer), "refuse" (code no_credit), "fail" (HTTP 503), "unauth" (HTTP 401: an expired token)
 or "delay:<s>" (holds the answer back, then ok)."""
@@ -86,8 +87,10 @@ class H(BaseHTTPRequestHandler):
             left = max(0, int(c.get("credits", 0)) - spent())
             with open(f"{root}/requests.log", "a") as log:
                 log.write(f"{int(time.time())} {self.path} 200\n")
+            # credit_i expires on 2099-01-(left - i): the higher id expires first, so the listing's
+            # soonest-first order differs from the id order (the e2e checks which id a row spends).
             self.send_json(200, {"credits": [{"id": f"credit_{i}", "status": "available",
-                                              "expires_at": "2099-01-01T00:00:00Z"} for i in range(left)]})
+                                              "expires_at": f"2099-01-{left - i:02d}T00:00:00Z"} for i in range(left)]})
             return
         with open(f"{root}/control.json") as f:
             c = json.load(f)
