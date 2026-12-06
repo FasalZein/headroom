@@ -149,6 +149,10 @@ ubuntu-latest for every push and pull request.
     `settings/add_sheet.rs` (Add account sheet, Proxy Hub connect), `settings/alerts.rs`, `settings/general.rs`.
   - `dashboard.rs` (Input, Actions, rail model, `window`) + `dashboard/header.rs`, `table.rs`, `rail.rs`, `lanes.rs`,
     `drawer.rs` (burn chart, projection).
+  - `interact.rs` (library, `headroom::interact`): what popup and Dashboard share for OpenUsage parity: `Toggle` +
+    `apply`/`toggle_saved` (reset/amount flips, Privacy Mode, Default Tab, Unify; persisted in DisplayPrefs),
+    `shown_name`/`card_name` (Privacy Mode redaction: a manual switch, owner decision), and the right-click menu
+    builders `provider_menu`/`account_menu`/`limit_menu` with `popup_menu` + `picked` (index ids).
   - `view.rs` (popup model types, tests) + `view/model.rs` (pure `model()` and Snapshot filters), `view/popup.rs`
     (popup elements), `view/credit.rs` (`credit_el`, popup + Dashboard drawer), `view/shared.rs` (what popup and
     Dashboard share: `press`/`press_id`/`close_after`, `button_primary`, `add_account_button`, the first-fetch,

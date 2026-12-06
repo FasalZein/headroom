@@ -7,6 +7,7 @@ pub mod display;
 pub mod hairline;
 pub mod history;
 pub mod hub;
+pub mod interact;
 pub mod keychain;
 pub mod kit;
 pub mod limits;
