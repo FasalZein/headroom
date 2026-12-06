@@ -84,20 +84,6 @@ shoot() {
   screencapture -x -o -l "$id" "$out/$1"
   echo "e2e: $out/$1"
 }
-flips() { grep -c "headroom: display $1" "$tmp/app.log" || true; }
-# Clicks column x of the first limit row (searching its y) until the app logs one more flip of $2.
-flip_at() { # <x> <Reset|Amount>
-  local before x y w h
-  before=$(flips "$2")
-  for dy in $(seq 100 8 200); do
-    ensure_open
-    read -r x y w h < <("$bin/window-bounds" "$app")
-    "$bin/click" "$((x + $1))" "$((y + dy))"
-    sleep 0.7
-    [ "$(flips "$2")" -gt "$before" ] && { echo "e2e: $2 flipped at y $dy"; return; }
-  done
-  fail "no $2 flip from clicks at x $1"
-}
 db() { sqlite3 "$(find "$tmp/root" -name state.sqlite3 | head -1)" "$1"; }
 logged() { grep -c "$1" "$tmp/app.log" || true; }
 # Clicks (x, y) for y in a range until the log gains a line matching $4.

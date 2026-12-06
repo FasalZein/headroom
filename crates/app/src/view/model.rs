@@ -204,28 +204,24 @@ pub(super) fn limit_of(
     thresholds: AlertThresholds,
     prefs: &headroom_core::display::DisplayPrefs,
 ) -> Limit {
-    {
-        {
-            let current = w.is_current(now);
-            let elapsed = limits::elapsed_share(w.resets_at, w.duration_secs, now).filter(|_| current);
-            let percent = current.then(|| w.percent_used.value());
-            let text = headroom::display::row_text(w, now, prefs.reset, prefs.amount, &Local, h24);
-            Limit {
-                window_id: w.id.clone(),
-                pinned: false,
-                label: w.label.clone(),
-                percent,
-                elapsed,
-                amount: current.then_some(text.amount),
-                amount_tip: text.amount_tooltip,
-                reset: text.reset,
-                reset_tip: text.reset_tooltip,
-                pace: percent.zip(elapsed).map(|(p, e)| Pace::of(p, e).text()),
-                stale,
-                thresholds,
-                targets: None,
-            }
-        }
+    let current = w.is_current(now);
+    let elapsed = limits::elapsed_share(w.resets_at, w.duration_secs, now).filter(|_| current);
+    let percent = current.then(|| w.percent_used.value());
+    let text = headroom::display::row_text(w, now, prefs.reset, prefs.amount, &Local, h24);
+    Limit {
+        window_id: w.id.clone(),
+        pinned: false,
+        label: w.label.clone(),
+        percent,
+        elapsed,
+        amount: current.then_some(text.amount),
+        amount_tip: text.amount_tooltip,
+        reset: text.reset,
+        reset_tip: text.reset_tooltip,
+        pace: percent.zip(elapsed).map(|(p, e)| Pace::of(p, e).text()),
+        stale,
+        thresholds,
+        targets: None,
     }
 }
 
