@@ -16,6 +16,7 @@ mod notices;
 mod place;
 mod reset_spend;
 mod settings;
+mod ui_thread;
 mod view;
 
 use std::sync::{Mutex, OnceLock};
@@ -238,6 +239,7 @@ fn now() -> UnixTime {
 
 fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, vibrancy) = appearance(cx.system_dark());
+    hairline::focus_ring(cx, &hairline::Ink::of(dark));
     let shown = s.snapshot.as_ref().map(|snap| {
         let shown = in_user_order(view::without_hidden(snap, &s.hidden));
         match &s.focus {
@@ -255,11 +257,7 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         // and says so in the log.
         settings: open_settings,
         add_account: open_add_account,
-        use_credit: reset_spend::use_credit,
-        cancel_credit: reset_spend::cancel,
-        confirm_credit: reset_spend::confirm,
-        retry_credit: reset_spend::retry,
-        select_credit: reset_spend::select,
+        credit: CREDIT,
         escape: reset_spend::escape,
     };
     view::popup::<Popup>(
@@ -272,14 +270,26 @@ fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     )
 }
 
+/// The Reset Credit panel's actions, in the popup and in the Dashboard drawer.
+const CREDIT: view::CreditActions = view::CreditActions {
+    use_credit: reset_spend::use_credit,
+    cancel: reset_spend::cancel,
+    confirm: reset_spend::confirm,
+    retry: reset_spend::retry,
+    select: reset_spend::select,
+};
+
 /// The Dashboard window's view: the same model as the popup (no notification focus), plus metrics.
 fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
     let (dark, _) = appearance(cx.system_dark());
+    hairline::focus_ring(cx, &hairline::Ink::of(dark));
     let shown = s
         .snapshot
         .as_ref()
         .map(|snap| in_user_order(view::without_hidden(snap, &s.hidden)));
-    let model = model_of(s, shown.as_ref());
+    let mut model = model_of(s, shown.as_ref());
+    // The drawer shows the same Reset Credit panel as the popup (one stored spend per Account).
+    reset_spend::decorate(&mut model);
     let input = dashboard::Input {
         model: &model,
         shown: shown.as_ref(),
@@ -298,6 +308,8 @@ fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         select: |sel| ctx().app.update(move |s, _| s.dash_selected = sel),
         set_range: |r| ctx().app.update(move |s, _| s.dash_range = r),
         add_account: open_add_account,
+        credit: CREDIT,
+        escape: reset_spend::escape,
     };
     dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
 }
@@ -860,7 +872,6 @@ fn publish(built: Built) {
     let mut hidden = Vec::new();
     let mut renewals = Vec::new();
     let mut schedules = Vec::new();
-    let mut history = headroom::history::Index::new();
     let mut stored = headroom_feed::Stored::default();
     if let Some(store) = lock(&c.store).as_ref() {
         // The read is stored first, so the feed's last successful read times include this one.
@@ -897,16 +908,19 @@ fn publish(built: Built) {
                 eprintln!("headroom: {e}");
                 Vec::new()
             });
-        // The charts look back 30 days at most (the longest range).
-        let since = snapshot.taken_at.0 - 31 * 86_400;
-        history = match store.history() {
-            Ok(h) => headroom::history::index(h.iter().filter(|s| s.at.0 >= since)),
-            Err(e) => {
-                eprintln!("headroom: {e}");
-                headroom::history::Index::new()
-            }
-        };
     }
+    // The charts look back 30 days at most (the longest range). SQL filters the samples; the
+    // store lock is held for that query alone and the index is built after it is released.
+    let since = UnixTime(snapshot.taken_at.0 - 31 * 86_400);
+    let samples = lock(&c.store).as_ref().map(|store| store.history_since(since));
+    let history = match samples {
+        Some(Ok(h)) => headroom::history::index(h.iter()),
+        Some(Err(e)) => {
+            eprintln!("headroom: {e}");
+            headroom::history::Index::new()
+        }
+        None => headroom::history::Index::new(),
+    };
     type Times = Vec<(String, UnixTime)>;
     let (retry_at, broken_since): (Times, Times) = {
         let engine = lock(&c.engine);
@@ -920,10 +934,10 @@ fn publish(built: Built) {
         (at(&|id| engine.retry_at(id)), at(&|id| engine.login_broken_since(id)))
     };
     let shown = view::without_hidden(&snapshot, &hidden);
-    c.app.update(move |s, tx| {
+    ui_thread::update(&c.app, move |s, tx, ui| {
         // An Account added, removed or hidden can change the Pinned providers items: rebuild
         // them here (Tray::new needs the UI thread), then draw their titles.
-        sync_trays();
+        sync_trays(ui);
         s.title_due = set_tray_titles(&shown);
         if let Some(at) = s.title_due {
             tx.wake_after(at.saturating_duration_since(Instant::now()));
@@ -1293,7 +1307,7 @@ fn main() {
     SCALE
         .set(scale)
         .unwrap_or_else(|_| unreachable!("SCALE is set once, in main"));
-    build_trays(targets);
+    build_trays(targets, ui_thread::UiThread::at_launch());
     notices::install(move |id| {
         let c = ctx();
         c.app.update(move |s, _| s.focus = Some(id));
@@ -1354,7 +1368,7 @@ fn scale() -> f32 {
 }
 
 /// Creates one tray item per target (Pinned providers or Tightest limit), replacing any shown.
-fn build_trays(targets: Vec<TrayTarget>) {
+fn build_trays(targets: Vec<TrayTarget>, _ui: ui_thread::UiThread) {
     lock(&ctx().trays).clear();
     for (i, target) in targets.into_iter().enumerate() {
         let id = match target {
@@ -1444,13 +1458,13 @@ fn settings_changed() {
         }
     });
     // Tray::new needs the UI thread; settings changes can come from a worker (Proxy Hub connect).
-    c.app.update(|_, _| sync_trays());
+    ui_thread::update(&c.app, |_, _, ui| sync_trays(ui));
     start_round(Trigger::RefreshNow);
 }
 
 /// Rebuilds the tray items when the settings or the stored Accounts call for other ones (tray
 /// mode, pinned Providers, an Account added, removed or hidden). Runs on the UI thread.
-fn sync_trays() {
+fn sync_trays(ui: ui_thread::UiThread) {
     let c = ctx();
     let targets = {
         let store = lock(&c.store);
@@ -1464,7 +1478,7 @@ fn sync_trays() {
     let shown: Vec<TrayTarget> = lock(&c.trays).iter().map(|(t, _)| *t).collect();
     if shown != targets {
         eprintln!("headroom: tray items {targets:?}");
-        build_trays(targets);
+        build_trays(targets, ui);
     }
 }
 

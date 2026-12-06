@@ -912,15 +912,21 @@ impl Store {
 
     /// Every history sample, ordered by Account, Usage Window and time.
     pub fn history(&self) -> Result<Vec<HistorySample>, StoreError> {
+        self.history_since(UnixTime(i64::MIN))
+    }
+
+    /// The history samples taken at or after `since`, ordered by Account, Usage Window and time.
+    /// The filter runs in SQL (index `usage_history_at`), so older samples are never loaded.
+    pub fn history_since(&self, since: UnixTime) -> Result<Vec<HistorySample>, StoreError> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT account_id, window_id, at, percent_used, resets_at FROM usage_history
-                 ORDER BY account_id, window_id, at",
+                 WHERE at >= ?1 ORDER BY account_id, window_id, at",
             )
             .map_err(sql("list history"))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map([since.0], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,

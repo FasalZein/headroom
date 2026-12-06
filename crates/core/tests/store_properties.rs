@@ -184,6 +184,39 @@ fn pruning_keeps_exactly_the_samples_inside_retention(tc: TestCase) {
     assert_eq!(got, want);
 }
 
+// Requirement (review-ui P2, Dashboard history): history_since(t) returns exactly the samples
+// taken at or after t, in history()'s order (differential against filtering history()).
+#[hegel::test]
+fn history_since_is_history_filtered_at_or_after(tc: TestCase) {
+    let db = TempDb::new();
+    let store = Store::open(&db.path()).expect("open");
+    let ats = tc.draw(gs::vecs(gs::integers::<i64>().min_value(0).max_value(100 * DAY)).max_size(20));
+    for (n, at) in ats.iter().enumerate() {
+        store
+            .add_sample(&HistorySample {
+                account_id: AccountId::new(format!("codex:{}", n % 3)),
+                window_id: format!("codex:w{}", n % 2),
+                at: UnixTime(*at),
+                percent_used: Percent::clamped(n as f64).expect("finite"),
+                resets_at: None,
+            })
+            .expect("add");
+    }
+    // Often exactly a sample's time: the boundary is inclusive.
+    let since = if !ats.is_empty() && tc.draw(gs::booleans()) {
+        ats[tc.draw(gs::integers::<usize>().max_value(ats.len() - 1))]
+    } else {
+        tc.draw(gs::integers::<i64>().min_value(-DAY).max_value(101 * DAY))
+    };
+    let want: Vec<HistorySample> = store
+        .history()
+        .expect("history")
+        .into_iter()
+        .filter(|s| s.at.0 >= since)
+        .collect();
+    assert_eq!(store.history_since(UnixTime(since)).expect("history since"), want);
+}
+
 fn window(i: usize, pct: f64, resets_at: Option<i64>) -> UsageWindow {
     UsageWindow {
         id: format!("w{i}"),

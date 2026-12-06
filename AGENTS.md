@@ -176,6 +176,24 @@ ubuntu-latest for every push and pull request.
   follow Settings → Alerts (`Level::of(p, AlertThresholds)`); `view::as_stored` applies stored labels and drops
   signed-in Accounts no longer stored at every publish; `Store::record_read` never creates a signed-in row;
   Remove deletes the keychain entry through `Refresher::forget` (under the refresh gate) off the UI thread.
+- Tray items on the main thread (`crates/app/src/ui_thread.rs`): `build_trays` and `sync_trays` take a
+  `UiThread`, which only `ui_thread::update` (inside `AppHandle::update`) and `UiThread::at_launch` (main thread
+  before `App::run`, asserted) make; it is not `Send`. Calling `sync_trays` from a worker (Remove's keychain thread,
+  Proxy Hub Connect) logged "tray unavailable: macOS tray must be created on the main thread" and lost the item.
+  `scripts/e2e-tray-rebuild-macos.sh <out-dir>`: Add an API key, Remove it, Tightest limit, an Alerts save; checks
+  the `tray items` log lines and that no "tray unavailable" line appears.
+- `scripts/e2e-drawer-credit-macos.sh <out-dir>`: the Dashboard drawer's "Use reset credit" (the popup's panel,
+  `view::credit_el` + `view::CreditActions`, same `reset_spend` worker and stored pending spend) against the fake
+  Codex server: confirm panel, Escape cancels the panel, Escape again closes the drawer with the focus ring on the
+  row (`Tx::focus(row key, true)`), Reset now spends once. Dashboard click points: 5-hour row (300, 332), Use reset
+  credit (1100, 720), Reset now (1103, 776) in window points.
+- `scripts/e2e-keyboard-macos.sh <out-dir>`: hover fill on a sheet tile, grip focus + Down/Up reorder (stored) and
+  the focus ring. Rune at the pinned rev supports all of it: `Cx::focus_ring` (every focusable control; set by
+  `hairline::focus_ring` in the popup, Dashboard and Settings views), `El::hover_fill`, `hover_group_pointer` +
+  `group_color` (icon buttons muted → ink), `El::focusable` + `El::on_key`, `Tx::focus`. `scripts/region.py`
+  counts blue or changed pixels in a window-point rectangle of a screenshot; `scripts/move.swift` moves the pointer.
+- `Store::history_since(t)`: history samples at or after t, filtered in SQL (index `usage_history_at`); publish
+  holds the store lock for that query alone and builds the Dashboard index after releasing it.
 - `scripts/fake-codex-server.py <port> <dir>`: fake Codex usage endpoint driven by `<dir>/control.json` (status, used,
   retry_after, shape, reset_at) that logs every request to `<dir>/requests.log`.
 - `scripts/e2e-scheduler-macos.sh <out-dir>`: scheduler flow (~12 min): six app instances in parallel (1-minute

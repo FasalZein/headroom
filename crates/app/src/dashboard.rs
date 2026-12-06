@@ -17,7 +17,7 @@ use headroom_core::renewal::CivilDate;
 use headroom_core::{AccountStatus, AlertThresholds, ProviderId, Snapshot, UnixTime, UsageWindow};
 use rune::{Align, El, ScrollSpec, Tx, col, row};
 
-use crate::view::{AccountView, Header, Model, Notice};
+use crate::view::{AccountView, Header, Model, Notice, SpendView};
 
 /// Default and minimum size (docs/design.md).
 pub const SIZE: (f32, f32) = (1180.0, 760.0);
@@ -73,6 +73,16 @@ pub struct Actions {
     pub set_range: fn(Range),
     /// Opens Settings with the Add account sheet (the no-accounts state).
     pub add_account: fn(),
+    /// The drawer's Reset Credit panel (the popup's, view::credit_el).
+    pub credit: crate::view::CreditActions,
+    /// Escape: cancels an open Reset Credit panel among these Accounts; false when none is open.
+    pub escape: fn(&[String]) -> bool,
+}
+
+/// The key of the limit row for (Account id, Usage Window index): the drawer hands focus back to
+/// it when it closes.
+fn row_key(account: &str, i: usize) -> String {
+    format!("dash-acct-{account}-w{i}")
 }
 
 /// One line of a rail list: name left, figure right.
@@ -397,7 +407,7 @@ fn limit_el<S: 'static>(
     ink: &Ink,
     actions: &Actions,
 ) -> El {
-    let key = &format!("dash-acct-{account}-w{i}");
+    let key = &row_key(account, i);
     let series = window_of(input, account, i).map(|w| {
         let s = samples(input, account, &w.id);
         let now = input.now.0;
@@ -474,7 +484,9 @@ fn limit_el<S: 'static>(
     let r = if l.stale { r.opacity(hairline::STALE) } else { r };
     let r = if selected { r.fill(ink.sel) } else { r };
     let (f, id) = (actions.select, account.to_owned());
+    // Focusable: Tab and Enter reach it, and the drawer hands focus back to it on close.
     r.role("button")
+        .focusable(true)
         .label(l.a11y_label())
         .on_press_tx(move |_: &mut S, _: &mut Tx| f(if selected { None } else { Some((id.clone(), i)) }))
 }
@@ -1198,6 +1210,7 @@ fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &Ink, actions
         head.push_str(&format!(" · {plan}"));
     }
     let f = actions.select;
+    let back = row_key(account, i);
     let mut c = col()
         .key("dash-drawer")
         .w(DRAWER_W)
@@ -1219,8 +1232,12 @@ fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &Ink, actions
                         .truncate(),
                 )
                 .child(
-                    hairline::icon_button("dash-drawer-close", "✕", "Close", ink)
-                        .on_press_tx(move |_: &mut S, _: &mut Tx| f(None)),
+                    hairline::icon_button("dash-drawer-close", "✕", "Close", ink).on_press_tx(
+                        move |_: &mut S, tx: &mut Tx| {
+                            f(None);
+                            tx.focus(back.clone(), true);
+                        },
+                    ),
                 ),
         )
         .child(label(l.label.clone(), ty::PROVIDER, ink.ink))
@@ -1265,16 +1282,56 @@ fn drawer<S: 'static>(input: &Input, account: &str, i: usize, ink: &Ink, actions
         "Reset credits",
         a.reset_credits.map_or_else(|| "0".into(), |n| n.to_string()),
     ));
-    Some(c.child(facts))
+    c = c.child(facts);
+    // "Use reset credit" when the Account has credits (docs/design.md, Row detail): the popup's
+    // panel, the same stored spend and confirm rules (crates/app/src/reset_spend.rs).
+    if a.can_spend && (a.reset_credits.is_some() || a.spend.is_some()) {
+        c = c.child(crate::view::credit_el::<S>(
+            a,
+            a.reset_credits,
+            "Use reset credit",
+            ink,
+            &actions.credit,
+        ));
+    }
+    Some(c)
 }
 
 /// The whole Dashboard window.
 pub fn window<S: 'static>(input: &Input, ink: &Ink, actions: &Actions) -> El {
     let rail = rail_model(input);
-    let f = actions.select;
+    let (f, escape) = (actions.select, actions.escape);
+    // Escape cancels the drawer's open Reset Credit panel first; else it closes the drawer and
+    // returns focus to the selected row (docs/design.md, Row detail).
+    let open_panel: Vec<String> = input
+        .selected
+        .and_then(|(id, _)| {
+            input
+                .model
+                .sections
+                .iter()
+                .flat_map(|s| &s.accounts)
+                .find(|a| a.id == id)
+        })
+        .filter(|a| {
+            a.spend
+                .as_ref()
+                .is_some_and(|s| !matches!(s, SpendView::Resetting { .. } | SpendView::Held { .. }))
+        })
+        .map(|a| vec![a.id.clone()])
+        .unwrap_or_default();
+    let back = input.selected.map(|(id, i)| row_key(id, i));
     col()
         .key("dashboard")
-        .on_escape(move |_: &mut S, _: &mut Tx| f(None))
+        .on_escape(move |_: &mut S, tx: &mut Tx| {
+            if escape(&open_panel) {
+                return;
+            }
+            f(None);
+            if let Some(k) = &back {
+                tx.focus(k.clone(), true);
+            }
+        })
         .w_full()
         .h_full()
         .fill(ink.bg)

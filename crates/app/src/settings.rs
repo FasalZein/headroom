@@ -265,6 +265,7 @@ fn save_settings(s: &mut State, change: impl FnOnce(&mut Settings)) {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (dark, _) = crate::appearance(cx.system_dark());
     let ink = Ink::of(dark);
+    hairline::focus_ring(cx, &ink);
     let body = if s.sheet {
         add_sheet(s, &ink)
     } else {
@@ -459,7 +460,14 @@ fn accounts_tab(s: &State, ink: &Ink) -> El {
         row()
             .w_full()
             .items_center()
-            .child(hairline::label("Drag to set the order in the tray popup.", ty::SMALL, ink.muted).grow(1.0))
+            .child(
+                hairline::label(
+                    "Drag, or focus a grip and press Up or Down, to set the order in the tray popup.",
+                    ty::SMALL,
+                    ink.muted,
+                )
+                .grow(1.0),
+            )
             .child(primary("add-account", "Add account", ink).on_press(|s: &mut State| {
                 s.sheet = true;
                 s.message = None;
@@ -882,6 +890,7 @@ fn add_sheet(s: &State, ink: &Ink) -> El {
                 .gap(space::ITEM)
                 .radius(space::RADIUS_CONTROL)
                 .fill(ink.btn)
+                .hover_fill(ink.btn_h)
                 .items_center()
                 .role("button")
                 .label(format!("Sign in to {}", p.name()))
@@ -1329,15 +1338,41 @@ fn calendar(picker: &rune_headless::DatePickerState, ink: &Ink) -> El {
         .build()
 }
 
+/// Moves Account row `from` to `to` and saves the order (the popup, Dashboard and tray order).
+fn move_row(s: &mut State, from: usize, to: usize) {
+    let row = s.rows.remove(from);
+    s.rows.insert(to, row);
+    let ids: Vec<headroom_core::AccountId> = s.rows.iter().map(|r| r.record.id.clone()).collect();
+    with_store(s, |st| {
+        st.set_account_order(&ids).map(|()| None).map_err(|e| e.to_string())
+    });
+    crate::settings_changed();
+}
+
 /// The drag grip on an Account row: dragging it moves the row; the new order is saved on release.
+/// With keyboard focus, Up and Down move the row one place and focus follows it.
 fn grip(i: usize, ink: &Ink) -> El {
     const ROW: f32 = 49.0;
     row()
         .key(format!("acct-{i}-grip"))
         .size(14.0, 28.0)
         .center()
+        .radius(space::RADIUS_CONTROL)
         .role("button")
-        .label("Drag to reorder")
+        .label("Reorder: drag, or press Up or Down")
+        .focusable(true)
+        .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let to = match ev.key {
+                rune::Key::Up => i.checked_sub(1),
+                rune::Key::Down => Some(i + 1).filter(|to| *to < s.rows.len()),
+                _ => return false,
+            };
+            if let Some(to) = to {
+                move_row(s, i, to);
+                tx.focus(format!("acct-{to}-grip"), true);
+            }
+            true
+        })
         .child(hairline::label("⠿", ty::BODY, ink.muted))
         .on_drag(move |s: &mut State, d: &mut rune::Drag, _tx: &mut Tx| {
             let last = s.rows.len().saturating_sub(1) as f32;
@@ -1347,13 +1382,7 @@ fn grip(i: usize, ink: &Ink) -> El {
                 _ => {
                     s.drag = None;
                     if !d.cancelled() && to != i {
-                        let row = s.rows.remove(i);
-                        s.rows.insert(to, row);
-                        let ids: Vec<headroom_core::AccountId> = s.rows.iter().map(|r| r.record.id.clone()).collect();
-                        with_store(s, |st| {
-                            st.set_account_order(&ids).map(|()| None).map_err(|e| e.to_string())
-                        });
-                        crate::settings_changed();
+                        move_row(s, i, to);
                     }
                 }
             }

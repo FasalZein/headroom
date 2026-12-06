@@ -314,10 +314,17 @@ pub fn button_sm(key: &str, label: &str, ink: &Ink) -> El {
         .px(10.0)
         .radius(space::RADIUS_CONTROL)
         .fill(ink.btn)
+        .hover_fill(ink.btn_h)
         .items_center()
         .role("button")
         .label(label.to_owned())
         .child(text(label.to_owned()).font(ty::BUTTON).color(ink.ink).single_line())
+}
+
+/// The keyboard focus ring of every control in a window (docs/design.md, Buttons: "Focus: 2 px
+/// `fill` ring with a 2 px offset on every control"). Call it on every run of the view.
+pub fn focus_ring<S>(cx: &mut rune::Cx<S>, ink: &Ink) {
+    cx.focus_ring(2.0, 2.0, ink.fill);
 }
 
 /// A 26 pt square icon button with an accessible label: `muted` glyph, `btn` fill on hover.
@@ -329,10 +336,13 @@ pub fn icon_button(key: &str, glyph: &str, a11y: &str, ink: &Ink) -> El {
         .center()
         .role("button")
         .label(a11y.to_owned())
+        // Hover: the glyph goes from `muted` to `ink` (docs/design.md, Buttons).
+        .hover_group_pointer()
         .child(
             text(glyph.to_owned())
                 .font(TextStyle::new(16.0, 400.0))
-                .color(ink.muted),
+                .color(ink.muted)
+                .group_color(ink.ink),
         )
 }
 
