@@ -17,6 +17,7 @@ pub fn unified_id(provider: headroom_core::ProviderId) -> String {
 /// on their own, so a login problem still shows), names masked while Privacy Mode is on.
 pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: UnixTime) -> Snapshot {
     let read = card_accounts(s, pinned);
+    let names = account_names(s);
     // A merged Account stands where its first member stood; the other members are left out.
     let mut merged: Vec<(String, AccountSnapshot)> = Vec::new();
     let mut absorbed: Vec<String> = Vec::new();
@@ -55,12 +56,45 @@ pub fn displayed(s: &Snapshot, prefs: &DisplayPrefs, pinned: &[String], now: Uni
         })
         .map(|mut a| {
             a.label = interact::shown_name(&a.label, prefs);
+            if prefs.privacy_mode {
+                scrub_provider_text(&mut a, &names);
+            }
             a
         })
         .collect();
     Snapshot {
         taken_at: s.taken_at,
         accounts,
+    }
+}
+
+/// Every name an Account of `s` goes by: its label, its id and the part of the id after its
+/// Provider key (`codex:<who>`), which can be the login name.
+fn account_names(s: &Snapshot) -> Vec<String> {
+    s.accounts
+        .iter()
+        .flat_map(|a| {
+            let mut n = vec![a.label.clone(), a.id.clone()];
+            n.extend(a.id.split_once(':').map(|(_, who)| who.to_owned()));
+            n
+        })
+        .collect()
+}
+
+/// Privacy Mode on the text a Provider supplies that the popup and the Dashboard draw (a scoped
+/// limit name, the plan, a balance label): no Account name, id or e-mail survives; ids stay
+/// (review chunk B closure P1 view/model.rs:209).
+fn scrub_provider_text(a: &mut AccountSnapshot, names: &[String]) {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let scrub = |t: &str| headroom::privacy::redact_text(t, &names, true);
+    if let AccountStatus::Ok(r) = &mut a.status {
+        r.subscription = r.subscription.as_deref().map(scrub);
+        for w in &mut r.windows {
+            w.label = scrub(&w.label);
+        }
+        for b in &mut r.balances {
+            b.label = scrub(&b.label);
+        }
     }
 }
 
@@ -236,6 +270,79 @@ mod tests {
                     before.iter().map(|a| &a.id).collect::<Vec<_>>()
                 );
             }
+        }
+    }
+
+    // Requirement (docs/spec.md:271 Privacy Mode hides names and e-mails in everything Headroom
+    // shows; review chunk B closure P1 view/model.rs:209): Provider-supplied text the popup and the
+    // Dashboard draw (a scoped limit name, the plan, a balance label) shows no Account name, login
+    // part of the id or e-mail while Privacy Mode is on, keeps its other words, and is unchanged off.
+    #[hegel::test(test_cases = 300)]
+    fn provider_text_hides_names_under_privacy(tc: TestCase) {
+        let user = tc.draw(gs::text().alphabet("abcdefghij").min_size(3).max_size(8));
+        let email = format!("{user}@example.com");
+        let name = tc.draw(gs::text().alphabet("KLMNOPQRS").min_size(3).max_size(8));
+        let label = tc.draw(gs::sampled_from(vec![email.clone(), name.clone()]));
+        // The text names the Account by its label, the login part of its id, or an e-mail.
+        let who = tc.draw(gs::sampled_from(vec![label.clone(), user.clone(), email.clone()]));
+        let provider = tc.draw(gs::sampled_from(vec![
+            ProviderId::Claude,
+            ProviderId::Codex,
+            ProviderId::OpenRouter,
+        ]));
+        let a = AccountSnapshot {
+            id: format!("{}:{user}", provider.key()),
+            provider,
+            source: AccountSource::Detected,
+            label: label.clone(),
+            status: AccountStatus::Ok(UsageReport {
+                subscription: Some(format!("Team {who}")),
+                windows: vec![UsageWindow {
+                    id: "scoped".into(),
+                    label: format!("Weekly · {who}"),
+                    percent_used: Percent::clamped(10.0).expect("finite"),
+                    resets_at: None,
+                    duration_secs: None,
+                }],
+                balances: vec![headroom_core::Balance {
+                    id: "b".into(),
+                    label: format!("Credits of {who}"),
+                    remaining_usd: 1.0,
+                    limit_usd: None,
+                }],
+                reset_credits: None,
+            }),
+        };
+        let s = Snapshot {
+            taken_at: UnixTime(NOW),
+            accounts: vec![a.clone()],
+        };
+        let texts = |snap: &Snapshot| -> Vec<String> {
+            let AccountStatus::Ok(r) = &snap.accounts[0].status else {
+                panic!("{snap:?}")
+            };
+            let mut t = vec![r.subscription.clone().unwrap_or_default()];
+            t.extend(r.windows.iter().map(|w| w.label.clone()));
+            t.extend(r.balances.iter().map(|b| b.label.clone()));
+            t
+        };
+        let off = DisplayPrefs::default();
+        assert_eq!(
+            texts(&displayed(&s, &off, &[], UnixTime(NOW))),
+            texts(&s),
+            "off: unchanged"
+        );
+        let on = DisplayPrefs {
+            privacy_mode: true,
+            ..DisplayPrefs::default()
+        };
+        let got = texts(&displayed(&s, &on, &[], UnixTime(NOW)));
+        for (t, kept) in got.iter().zip(["Team", "Weekly", "Credits"]) {
+            assert!(
+                !t.contains(&user) && !t.contains(&label) && !t.contains('@'),
+                "{t:?} names the Account"
+            );
+            assert!(t.contains(kept), "{t:?} lost its words");
         }
     }
 }

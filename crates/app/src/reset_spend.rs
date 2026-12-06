@@ -342,6 +342,7 @@ pub fn question(provider: ProviderId, label: &str, o: &Offer) -> String {
 /// Puts each Account's spend into the popup model.
 pub fn decorate(model: &mut Model) {
     let h24 = headroom::clock::uses_24h();
+    let privacy = model.prefs.privacy_mode;
     let all = lock();
     for section in &mut model.sections {
         let provider = section.provider;
@@ -350,6 +351,11 @@ pub fn decorate(model: &mut Model) {
                 continue;
             };
             let q = |o: &Offer| question(provider, &a.label, o);
+            // A Provider's refusal or settle code can name the login: Privacy Mode masks the
+            // Account's id, its login part and any e-mail in it (review chunk B closure P1
+            // view/model.rs:209, reset_spend.rs:365).
+            let names = [a.id.as_str(), a.id.split_once(':').map_or("", |(_, who)| who)];
+            let private = |t: &str| headroom::privacy::redact_text(t, &names, privacy);
             a.spend = Some(match &e.state {
                 Spend::Listing { .. } => SpendView::Listing,
                 Spend::Armed { offers, selected } => SpendView::Credits {
@@ -369,9 +375,9 @@ pub fn decorate(model: &mut Model) {
                 },
                 Spend::Failed { pending, reason } => SpendView::Failed {
                     question: q(&pending.offer),
-                    error: format!(
+                    error: private(&format!(
                         "Not confirmed ({reason}). The reset may have gone through; Try again sends the same request, so it cannot spend twice."
-                    ),
+                    )),
                 },
                 Spend::Uncleared {
                     pending,
@@ -379,14 +385,14 @@ pub fn decorate(model: &mut Model) {
                     reason,
                 } => SpendView::Failed {
                     question: q(&pending.offer),
-                    error: match refused {
+                    error: private(&match refused {
                         None => format!(
                             "Reset credit spent, but its record could not be cleared ({reason}). Try again clears it; nothing is sent again."
                         ),
                         Some(r) => format!(
                             "Reset refused ({r}), but its record could not be cleared ({reason}). Try again clears it; nothing is sent again."
                         ),
-                    },
+                    }),
                 },
                 Spend::Held { pending } => SpendView::Held {
                     text: format!(
@@ -395,13 +401,13 @@ pub fn decorate(model: &mut Model) {
                     ),
                 },
                 Spend::Unavailable { reason } => SpendView::Refused {
-                    text: format!("Can't use a reset credit: {reason}."),
+                    text: private(&format!("Can't use a reset credit: {reason}.")),
                 },
                 Spend::Done => SpendView::Done {
                     text: "Reset credit spent. Limits refilled.".into(),
                 },
                 Spend::Refused { reason } => SpendView::Refused {
-                    text: format!("Reset refused: {reason}."),
+                    text: private(&format!("Reset refused: {reason}.")),
                 },
             });
         }
