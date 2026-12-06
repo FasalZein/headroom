@@ -1,5 +1,24 @@
 # Headroom: agent notes
 
+## Never on the owner's screen
+
+The owner works on this Mac while agents run. Nothing an agent runs here may open a window, take
+the mouse or keyboard, capture the screen, show a dialog or prompt, or touch the owner's keychain.
+
+Banned locally (run them in CI instead):
+
+- any `scripts/e2e-*.sh` (scripts/e2e-env.sh refuses outside CI; `HEADROOM_E2E_LOCAL=1` only when the owner asks)
+- `osascript` UI automation (System Events clicks, keystrokes, key codes), the `scripts/*.swift` click/key/drag/move helpers, any synthetic input
+- `screencapture`, and starting the `headroom` app or a bundled Headroom.app
+- tests that write the OS keychain: `crates/app/tests/keychain_live.rs` is `#[ignore]`d and runs only in CI or with `HEADROOM_KEYCHAIN_LIVE=1` (owner's request only)
+- `sfltool` (dumpbtm asks for an admin password), `tccutil`, `security` writes, `open <url>`, the `*_sign_in` / `*_live` examples, `notify_probe`
+
+`scripts/verify.sh` is safe locally: it opens no window, prompt or keychain.
+
+CI path: `scripts/ci-e2e.sh <name> [glob]` pushes HEAD to `e2e/<name>`, waits for
+.github/workflows/e2e.yml (macOS GUI runner, scripts one at a time; Linux tray on Xvfb) and downloads
+screenshots and logs to `~/.pi/artifacts/headroom/ci-e2e/<name>/<run id>/`. Read the PNGs there.
+
 Spec: docs/spec.md. Terms: GLOSSARY.md. Decisions: docs/adr/. Build rules: ~/.pi/agent/skills/build-rules/SKILL.md.
 
 ## Verify command

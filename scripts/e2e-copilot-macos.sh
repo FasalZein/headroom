@@ -14,6 +14,12 @@
 set -euo pipefail
 # The app under test never sees the owner's logins: launch it through `isolated`.
 source "$(dirname "$0")/e2e-env.sh"
+# Live only: it reads this Mac's real Copilot logins and the real GitHub API, which a CI runner does
+# not have. Exit 77 is "skipped" in .github/workflows/e2e.yml.
+if [ "${CI:-}" = true ]; then
+  echo "e2e-copilot: SKIP in CI: needs real Copilot logins (apps.json / gh) and the live GitHub API; run by the owner only"
+  exit 77
+fi
 out=${1:?usage: scripts/e2e-copilot-macos.sh <out-dir> [sign-in-wait-seconds]}
 wait_sign_in=${2:-0}
 mkdir -p "$out"

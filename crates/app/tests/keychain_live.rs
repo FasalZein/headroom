@@ -5,6 +5,9 @@
 //! Each test writes synthetic values (never a real token) under a key unique to the run, checks
 //! the entries with the OS's own tool (security, cmdkey, secret-tool) and deletes them. Assertions
 //! never format a secret: `Secret` redacts itself and OS tool output is only searched, not shown.
+//!
+//! `#[ignore]`d: they never run on the owner's Mac by default. scripts/verify.sh runs them with
+//! `--ignored` in CI (CI=true) or when HEADROOM_KEYCHAIN_LIVE=1 is set.
 
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,6 +81,7 @@ fn assert_same(found: Option<Secret>, expected: &Secret, what: &str) {
 // Requirement: write, read back, overwrite and delete one token record on the real OS keychain,
 // leaving no entry behind (checked with the OS tool).
 #[test]
+#[ignore = "writes the OS keychain (macOS can prompt): CI or HEADROOM_KEYCHAIN_LIVE=1 via scripts/verify.sh"]
 fn record_write_read_overwrite_delete() {
     let store = system_store();
     assert!(
@@ -125,6 +129,7 @@ fn record_write_read_overwrite_delete() {
 // Requirement: a record larger than Credential Manager's 2,560 bytes round-trips, split over
 // several entries; a smaller overwrite and a delete leave no piece behind.
 #[test]
+#[ignore = "writes the OS keychain (macOS can prompt): CI or HEADROOM_KEYCHAIN_LIVE=1 via scripts/verify.sh"]
 fn record_over_2560_bytes_round_trips() {
     let store = system_store();
     assert!(

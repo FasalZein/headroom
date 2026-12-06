@@ -6,7 +6,7 @@ screenshots are Retina (2x).
     scripts/region.py diff <a.png> <b.png> <x0> <y0> <x1> <y1>  pixels that differ (any channel > 8)
 
 Prints the count."""
-import struct, sys, zlib
+import os, struct, sys, zlib
 
 def load(path):
     data = open(path, "rb").read()
@@ -50,7 +50,9 @@ def blue(p):
     return p[2] - p[0] > 90 and p[2] > 150
 
 def box(args):
-    return [int(v) * 2 for v in args]
+    # Points to pixels: E2E_SCALE from scripts/e2e-env.sh (2 on Retina, 1 on the CI runner).
+    scale = int(os.environ.get("E2E_SCALE", "2"))
+    return [int(v) * scale for v in args]
 
 mode = sys.argv[1]
 if mode == "blue":

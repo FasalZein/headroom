@@ -25,8 +25,14 @@ The download is trusted only through a key compiled into the app, never through 
 
 Why minisign/ed25519 over SHA256SUMS: one small signature covers every asset, it works the same on all three OSes
 while the builds have no Authenticode or Developer ID signature, and verification needs only the
-dependency-free `minisign-verify` crate (pinned). A GitHub account compromise alone cannot publish an installable
-update without the signing secret.
+dependency-free `minisign-verify` crate (pinned).
+
+What the signature proves, and what it does not (owner decision 2026-12-06: sign automatically, no approval step
+per release): it proves that the release workflow of FasalZein/headroom signed SHA256SUMS. It does not prove the
+assets come from reviewed source. The publish job reads the secret on every tagged release run, so anyone who can
+push a tag or change the workflow or the build can get modified assets signed. Uploading assets to a release by
+hand, or editing them afterwards, cannot produce a valid signature. A protected GitHub environment with a required
+approver would narrow this; the owner chose not to add one for now.
 
 ## Install per OS
 
