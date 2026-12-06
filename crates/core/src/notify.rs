@@ -218,6 +218,9 @@ impl Alert {
 struct Last {
     percent: Percent,
     resets_at: Option<UnixTime>,
+    /// The window length that reading reported: "did not hold at the previous reading" is judged
+    /// by what that reading said (a Provider may omit the length on some reads).
+    duration_secs: Option<u64>,
     at: UnixTime,
 }
 
@@ -325,7 +328,7 @@ fn entered(
     if !holds(w.percent_used, w.resets_at, w.duration_secs, now) {
         return None;
     }
-    if same_cycle(prev, w, now) && holds(prev.percent, prev.resets_at, w.duration_secs, prev.at) {
+    if same_cycle(prev, w, now) && holds(prev.percent, prev.resets_at, prev.duration_secs, prev.at) {
         return None;
     }
     Some(LedgerKey::Near {
@@ -384,6 +387,8 @@ impl Notifier {
             let last = Last {
                 percent: s.percent_used,
                 resets_at: s.resets_at,
+                // History keeps no length; the last Snapshot (below) supplies it when it has one.
+                duration_secs: None,
                 at: s.at,
             };
             let e = n.windows.entry((id, s.window_id.clone())).or_insert(last);
@@ -413,6 +418,7 @@ impl Notifier {
             let last = Last {
                 percent: win.percent_used,
                 resets_at: win.resets_at,
+                duration_secs: win.duration_secs,
                 at,
             };
             let e = self.windows.entry((a.id.clone(), win.id.clone())).or_insert(last);

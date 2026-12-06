@@ -203,9 +203,11 @@ struct Reading {
     percent: f64,
     cycle: usize,
     reset: i64,
+    /// The window length this reading reports (a Provider may omit it on some reads).
+    duration: Option<u64>,
 }
 
-fn snapshot(r: &Reading, period: u64) -> Snapshot {
+fn snapshot(r: &Reading) -> Snapshot {
     Snapshot {
         taken_at: UnixTime(r.at),
         accounts: vec![AccountSnapshot {
@@ -220,7 +222,7 @@ fn snapshot(r: &Reading, period: u64) -> Snapshot {
                     label: "Weekly".into(),
                     percent_used: pct(r.percent),
                     resets_at: Some(UnixTime(r.reset)),
-                    duration_secs: Some(period),
+                    duration_secs: r.duration,
                 }],
                 balances: Vec::new(),
                 reset_credits: None,
@@ -231,7 +233,8 @@ fn snapshot(r: &Reading, period: u64) -> Snapshot {
 
 /// Readings over 1..=4 consecutive cycles of `period`, the later reads of a cycle mostly near its end
 /// (where Use it or lose it applies).
-fn draw_readings(tc: &TestCase, period: u64) -> Vec<Reading> {
+/// With `mixed`, each reading reports the window length or omits it (Codex limit_window_seconds).
+fn draw_readings(tc: &TestCase, period: u64, mixed: bool) -> Vec<Reading> {
     let len = i64::try_from(period).expect("small");
     let cycles = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
     let start = tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40));
@@ -257,6 +260,11 @@ fn draw_readings(tc: &TestCase, period: u64) -> Vec<Reading> {
                 percent: draw_percent(tc),
                 cycle: c,
                 reset,
+                duration: if mixed && tc.draw(gs::booleans()) {
+                    None
+                } else {
+                    Some(period)
+                },
             });
         }
     }
@@ -278,13 +286,12 @@ fn posted(
     notifier: &mut Notifier,
     store: &Store,
     readings: &[Reading],
-    period: u64,
     rules: &Rules,
     kind: fn(&AlertKind) -> bool,
 ) -> Vec<usize> {
     let mut out = Vec::new();
     for r in readings {
-        let alerts = notifier.observe(&snapshot(r, period), rules);
+        let alerts = notifier.observe(&snapshot(r), rules);
         let mut sent: Vec<Alert> = Vec::new();
         notify_each(store, alerts, UnixTime(r.at), &mut |a| sent.push(a.clone())).expect("ledger");
         for a in sent.iter().filter(|a| kind(&a.kind)) {
@@ -308,21 +315,28 @@ fn is_use_it(k: &AlertKind) -> bool {
 
 /// Checks one kind: once per expected cycle, nothing with its switch off, and a replay after a
 /// restart (ledger kept, Notifier from nothing) posts nothing new.
-fn once_per_cycle(tc: &TestCase, kind: fn(&AlertKind) -> bool, on: Rules, holds: &dyn Fn(&Reading, u64) -> bool) {
+/// `holds` gets each reading's own reported window length.
+fn once_per_cycle(
+    tc: &TestCase,
+    kind: fn(&AlertKind) -> bool,
+    on: Rules,
+    mixed: bool,
+    holds: &dyn Fn(&Reading, Option<u64>) -> bool,
+) {
     let period = tc.draw(gs::sampled_from(vec![18_000u64, 86_400, 604_800, 2_592_000]));
-    let readings = draw_readings(tc, period);
-    let want = expected(&readings, &|r| holds(r, period));
+    let readings = draw_readings(tc, period, mixed);
+    let want = expected(&readings, &|r| holds(r, r.duration));
 
     let db = TempDb::new();
     let store = db.open();
-    let got = posted(&mut Notifier::default(), &store, &readings, period, &on, kind);
+    let got = posted(&mut Notifier::default(), &store, &readings, &on, kind);
     assert_eq!(
         got.iter().copied().collect::<BTreeSet<_>>(),
         want,
         "readings {readings:?}"
     );
     assert_eq!(got.len(), want.len(), "each cycle at most once: {got:?}");
-    let replay = posted(&mut Notifier::default(), &store, &readings, period, &on, kind);
+    let replay = posted(&mut Notifier::default(), &store, &readings, &on, kind);
     assert!(replay.is_empty(), "a replay posted {replay:?}");
 
     let off = TempDb::new();
@@ -330,7 +344,6 @@ fn once_per_cycle(tc: &TestCase, kind: fn(&AlertKind) -> bool, on: Rules, holds:
         &mut Notifier::default(),
         &off.open(),
         &readings,
-        period,
         &rules(false, false),
         kind,
     );
@@ -341,8 +354,26 @@ fn once_per_cycle(tc: &TestCase, kind: fn(&AlertKind) -> bool, on: Rules, holds:
 // Running out notifies once per window cycle; the first reading only primes; off by default.
 #[hegel::test(test_cases = 300)]
 fn burning_fast_once_per_cycle(tc: TestCase) {
-    once_per_cycle(&tc, is_burning, rules(true, false), &|r, period| {
-        oracle_bucket(r.percent, Some(r.reset), Some(period), r.at) == PaceBucket::RunningOut
+    once_per_cycle(&tc, is_burning, rules(true, false), false, &|r, d| {
+        oracle_bucket(r.percent, Some(r.reset), d, r.at) == PaceBucket::RunningOut
+    });
+}
+
+// Requirement (spec:238 "did not hold at the previous reading"; review chunk B P1 notify.rs:328):
+// readings of one cycle that report or omit the window length are judged each by its own length,
+// so a reading that newly qualifies after one that did not still notifies.
+#[hegel::test(test_cases = 300)]
+fn burning_fast_once_per_cycle_with_mixed_lengths(tc: TestCase) {
+    once_per_cycle(&tc, is_burning, rules(true, false), true, &|r, d| {
+        oracle_bucket(r.percent, Some(r.reset), d, r.at) == PaceBucket::RunningOut
+    });
+}
+
+// Requirement: as above, for Use it or lose it.
+#[hegel::test(test_cases = 300)]
+fn use_it_or_lose_it_once_per_cycle_with_mixed_lengths(tc: TestCase) {
+    once_per_cycle(&tc, is_use_it, rules(false, true), true, &|r, d| {
+        oracle_unused(r.percent, Some(r.reset), d, r.at)
     });
 }
 
@@ -350,7 +381,7 @@ fn burning_fast_once_per_cycle(tc: TestCase) {
 // day that comes within 24 h of its reset with over 50% left notifies once per cycle.
 #[hegel::test(test_cases = 300)]
 fn use_it_or_lose_it_once_per_cycle(tc: TestCase) {
-    once_per_cycle(&tc, is_use_it, rules(false, true), &|r, period| {
-        oracle_unused(r.percent, Some(r.reset), Some(period), r.at)
+    once_per_cycle(&tc, is_use_it, rules(false, true), false, &|r, d| {
+        oracle_unused(r.percent, Some(r.reset), d, r.at)
     });
 }
