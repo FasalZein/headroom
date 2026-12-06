@@ -471,12 +471,29 @@ fn main() {
         .set(scale)
         .unwrap_or_else(|_| unreachable!("SCALE is set once, in main"));
     build_tray(ui_thread::UiThread::at_launch());
-    notices::install(move |id| {
+    let open_at = move |id: String| {
         let c = ctx();
         open_popup(&c.app, tray_rect(), scale, None);
         // After open_popup, which resets the tab to the Default Tab for ordinary opens.
         c.app.update(move |s, _| at_account(s, id));
-    });
+    };
+    // Test builds: HEADROOM_TEST_NOTIFY_CLICK=<file>: an Account id written to that file is
+    // handled as a click on a notification about it (CI cannot click a banner), through the same
+    // handler as a real click.
+    #[cfg(feature = "test-endpoints")]
+    if let Ok(path) = std::env::var("HEADROOM_TEST_NOTIFY_CLICK") {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                if let Ok(id) = std::fs::read_to_string(&path) {
+                    let _ = std::fs::remove_file(&path);
+                    eprintln!("headroom: test notification click");
+                    open_at(id.trim().to_owned());
+                }
+            }
+        });
+    }
+    notices::install(open_at);
     // Test builds: open the Dashboard at launch (dark-mode e2e runs, where the opaque test popup
     // never fades in).
     #[cfg(feature = "test-endpoints")]

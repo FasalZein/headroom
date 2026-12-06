@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Unify Accounts in the popup on macOS: a fake Proxy Hub (scripts/fake-cliproxy-server.py with
-# CLIPROXY_SECOND_CODEX=1) lists two enabled Codex logins; All usage, right-click the Codex header,
-# "Unify accounts" stores display_prefs.unify_codex = 1 and the Codex section shows one "2 Accounts"
-# card; after a restart it still does. Captures each state.
+# CLIPROXY_SECOND_CODEX=1) lists two enabled Codex logins, each with its own Reset Credits (codex-hub
+# b2: 1, codex-two e5: 2). All usage shows two Codex cards (the test build's "headroom: test popup
+# ... cards=" line); right-click the Codex header, "Unify accounts" stores display_prefs.unify_codex
+# = 1 and the Codex section shows one card. On that card, codex-two's "2 reset credits" row → its
+# first Use → Reset now spends exactly one credit, codex-two's soonest one (the fake hub logs
+# auth_index e5, credit e5-credit_0), none of codex-hub's. After a restart the card is still one.
+# Captures each state.
 #
 #   scripts/e2e-unify-macos.sh <out-dir>
 #
@@ -21,6 +25,7 @@ swiftc -O -o "$bin/window-id" scripts/window-id.swift 2>/dev/null
 swiftc -O -o "$bin/window-bounds" scripts/window-bounds.swift 2>/dev/null
 swiftc -O -o "$bin/click" scripts/click.swift 2>/dev/null
 swiftc -O -o "$bin/key" scripts/key.swift 2>/dev/null
+swiftc -O -o "$bin/ocr-find" scripts/ocr-find.swift 2>/dev/null
 cat > "$tmp/rclick.swift" <<'EOF'
 import CoreGraphics
 import Foundation
@@ -108,10 +113,26 @@ click_until() { # <x> <y0> <y1> <pattern>
   fail "no '$4' from clicks at x $1, y $2..$3"
 }
 
+# The Codex card count in the popup's latest test line (cards=claude:1,codex:2,...).
+codex_cards() { grep 'headroom: test popup ' "$tmp/app.log" | tail -1 | grep -o 'codex:[0-9]*' | cut -d: -f2; }
+# Clicks the text $1 (Vision OCR of a fresh popup screenshot, at or below y $2) in the popup.
+click_text() { # <text> [min-y] <shot name>
+  local xy x y w h
+  shoot "$3"
+  xy=($("$bin/ocr-find" "$out/$3" "$1" "${2:-0}")) || fail "no '$1' in $3"
+  read -r x y w h < <("$bin/window-bounds" "$app")
+  "$bin/click" "$((x + xy[0]))" "$((y + xy[1]))"
+  sleep 2
+  echo "e2e: clicked '$1' at ${xy[*]}"
+  text_y=${xy[1]}
+}
+spends() { cat "$tmp/hub/spends.log" 2>/dev/null || true; }
+
 start
 open_popup
 click_until 117 60 130 "headroom: tab all_usage"
 shoot unify-0-separate.png
+[ "$(codex_cards)" = 2 ] || fail "expected 2 Codex cards before Unify, got '$(codex_cards)'"
 # Right-click down the list; where the Codex header's menu opened, pick its 3rd item (Unify); where
 # another menu opened, Escape closes it (an Escape with no menu would close the popup).
 unified=
@@ -134,11 +155,29 @@ done
 [ -n "$unified" ] || fail "Unify accounts never picked from the Codex menu"
 [ "$(db 'SELECT unify_codex FROM display_prefs')" = 1 ] || fail "unify_codex not stored"
 shoot unify-1-one-card.png
+[ "$(codex_cards)" = 1 ] || fail "expected 1 Codex card after Unify, got '$(codex_cards)'"
+echo "e2e: ok Codex cards 2 -> 1"
+# Spend on the merged card: codex-two's credits (2), its first (soonest) Use, Reset now.
+click_text "2 reset credits" 0 unify-2a-credits.png
+row_y=$text_y
+for _ in $(seq 20); do grep -q 'rate-limit-reset-credits' "$tmp/hub/requests.log" && break; sleep 0.5; done
+sleep 1
+click_text "Use" "$row_y" unify-2b-credit-list.png
+click_text "Reset now" 0 unify-2c-confirm.png
+for _ in $(seq 20); do [ -n "$(spends)" ] && break; sleep 0.5; done
+sleep 2
+shoot unify-2d-spent.png
+echo "e2e: spends: $(spends)"
+[ "$(spends | wc -l | tr -d ' ')" = 1 ] || fail "expected exactly one spend, got: $(spends)"
+python3 -c 'import json,sys; s=json.loads(open(sys.argv[1]).readline()); assert s == {"auth_index": "e5", "credit_id": "e5-credit_0"}, s' "$tmp/hub/spends.log" \
+  || fail "the spend did not use codex-two's soonest credit: $(spends)"
+echo "e2e: ok Use on the merged card spent codex-two's credit e5-credit_0 only"
 kill "$app"; sleep 1
 start
 open_popup
 click_until 117 60 130 "headroom: tab all_usage"
-shoot unify-2-after-restart.png
+shoot unify-3-after-restart.png
 [ "$(db 'SELECT unify_codex FROM display_prefs')" = 1 ] || fail "unify_codex lost on restart"
+[ "$(codex_cards)" = 1 ] || fail "expected 1 Codex card after the restart, got '$(codex_cards)'"
 cp "$tmp/app.log" "$out/app.log"
 echo "e2e: PASS unify"

@@ -34,8 +34,13 @@ FILES = [
     {"id": "codex-off.json", "name": "codex-off.json", "provider": "codex", "auth_index": "d4",
      "email": "codex-off@example.com", "disabled": True},
 ]
-# CLIPROXY_SECOND_CODEX=1 (e2e-unify): a second enabled Codex login, another ChatGPT account.
+# CLIPROXY_SECOND_CODEX=1 (e2e-unify): a second enabled Codex login, another ChatGPT account. Each
+# enabled Codex login then has its own Reset Credits (CREDITS: auth_index -> count): wham/usage
+# reports the count, GET wham/rate-limit-reset-credits lists "<auth_index>-credit_<i>", and each
+# POST .../consume is appended to <dir>/spends.log as {"auth_index", "credit_id"} and answers "reset".
+CREDITS = {}
 if os.environ.get("CLIPROXY_SECOND_CODEX") == "1":
+    CREDITS = {"b2": 1, "e5": 2}
     FILES.append({"id": "codex-two.json", "name": "codex-two.json", "provider": "codex", "auth_index": "e5",
                   "email": "codex-two@example.com", "disabled": False,
                   "id_token": {"chatgpt_account_id": "acct-e2e-2"}})
@@ -67,6 +72,10 @@ class Handler(BaseHTTPRequestHandler):
             call = json.loads(body)
             if call.get("header", {}).get("Authorization") != "Bearer $TOKEN$":
                 return self.reply(400, {"error": "no $TOKEN$ placeholder"})
+            who = call.get("auth_index")
+            wham = "https://chatgpt.com/backend-api/wham/"
+            if who in CREDITS and call["url"].startswith(wham):
+                return self.credits(who, call)
             fixture = UPSTREAM.get(call["url"])
             if fixture is None:
                 return self.reply(200, {"status_code": 404, "header": {}, "body": "not found"})
@@ -74,6 +83,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"status_code": 200, "header": {"Content-Type": ["application/json"]},
                                         "body": f.read()})
         return self.reply(404, {"error": "not found"})
+
+    def credits(self, who, call):
+        """The per-login Reset Credits of CREDITS (see there)."""
+        spends_path = os.path.join(DIR, "spends.log")
+        spent = []
+        if os.path.exists(spends_path):
+            with open(spends_path) as f:
+                spent = [json.loads(line) for line in f if line.strip()]
+        left = [f"{who}-credit_{i}" for i in range(CREDITS[who])
+                if not any(s["auth_index"] == who and s["credit_id"] == f"{who}-credit_{i}" for s in spent)]
+        url = call["url"]
+        if url.endswith("/wham/usage"):
+            with open(os.path.join(ROOT, "codex/plus-both-windows.json")) as f:
+                doc = json.load(f)
+            doc["rate_limit_reset_credits"] = {"available_count": len(left)}
+            out = doc
+        elif url.endswith("/wham/rate-limit-reset-credits"):
+            out = {"credits": [{"id": c, "status": "available", "expires_at": f"2099-01-{10 + i:02d}T00:00:00Z"}
+                               for i, c in enumerate(left)]}
+        elif url.endswith("/wham/rate-limit-reset-credits/consume"):
+            data = json.loads(call.get("data") or "{}")
+            with open(spends_path, "a") as f:
+                f.write(json.dumps({"auth_index": who, "credit_id": data.get("credit_id")}) + "\n")
+            out = {"code": "reset"}
+        else:
+            return self.reply(200, {"status_code": 404, "header": {}, "body": "not found"})
+        return self.reply(200, {"status_code": 200, "header": {"Content-Type": ["application/json"]},
+                                "body": json.dumps(out)})
 
     def do_GET(self):
         self.handle_any("")

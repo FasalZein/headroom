@@ -3,7 +3,10 @@
 # app can post), against the fake Codex server. One Account's primary window goes 70% -> 85% ->
 # 97% -> 97%, the app restarts at 97%, the window has its Window Reset, then the server answers
 # 401. The app log's "notification" lines are the posts; the run fails unless they are exactly one
-# each of: 80%, 95%, Window Reset, login broken.
+# each of: 80%, 95%, Window Reset, login broken. Then a click on the login-broken notification
+# (the test build's HEADROOM_TEST_NOTIFY_CLICK hook, the same handler as a banner click: CI cannot
+# click a banner) must open the popup on All usage at that Account, where ordinary opens show the
+# Default Tab (Priority).
 #
 #   scripts/e2e-notify-macos.sh <out-dir>
 #
@@ -59,7 +62,8 @@ db="$tmp/root/data/io.github.fasalzein.headroom/state.sqlite3"
 
 start_app() {
   isolated "$tmp/home" CODEX_HOME="$tmp/codex" HEADROOM_CODEX_BASE_URL="http://127.0.0.1:$port" \
-    RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 "$app_dir/Contents/MacOS/Headroom" >>"$out/app.log" 2>&1 &
+    RUNE_DIRS_ROOT="$tmp/root" RUNE_PERF_WARN=0 HEADROOM_TEST_NOTIFY_CLICK="$tmp/notify-click" \
+    "$app_dir/Contents/MacOS/Headroom" >>"$out/app.log" 2>&1 &
   app=$!
   pids+=("$app")
 }
@@ -105,9 +109,23 @@ echo "== 401"
 control '{"status": 401}'
 read_now; shot step7-login-broken
 read_now; shot step8-still-broken
+echo "== click the login-broken notification"
+popup_line() { grep 'headroom: test popup ' "$out/app.log" | tail -1; }
+before=$(popup_line)
+echo "before: $before"
+[[ $before == *"tab=priority"* ]] || { echo "e2e-notify: FAIL the popup did not open on Priority before the click"; exit 1; }
+echo "codex:acct-e2e" > "$tmp/notify-click"
+for _ in $(seq 1 20); do [[ $(popup_line) == *"tab=all_usage"* ]] && break; sleep 0.5; done
+sleep 1; shot step9-notification-click
+after=$(popup_line)
+echo "after: $after"
+[[ $after == *"tab=all_usage first=codex:acct-e2e "* ]] \
+  || { echo "e2e-notify: FAIL a notification click did not open All usage at codex:acct-e2e"; exit 1; }
+echo "e2e-notify: ok a notification click opens All usage at its Account"
 stop_app
 
-grep 'headroom: notification [a-z-]*|' "$out/app.log" | sed 's/^.*headroom: notification //' > "$out/notifications.txt"
+# Release builds log no ledger key (it holds the Account id); the test build adds this line.
+grep 'headroom: test notification [a-z-]*|' "$out/app.log" | sed 's/^.*headroom: test notification //' > "$out/notifications.txt"
 echo "-- notifications"; cat "$out/notifications.txt"
 grep 'notification permission' "$out/app.log" | head -1 || true
 want=('threshold|codex:acct-e2e|codex:primary|80|' 'threshold|codex:acct-e2e|codex:primary|95|'

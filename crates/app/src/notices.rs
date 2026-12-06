@@ -86,6 +86,9 @@ fn post(a: &Alert, privacy: bool) {
         .body(body)
         .info(ACCOUNT, a.account_id.clone());
     let posted = rune_notify::post(&n);
+    // Test builds (fake Accounts only): the ledger key, which e2e-notify checks.
+    #[cfg(feature = "test-endpoints")]
+    eprintln!("headroom: test notification {}", a.key.text());
     // The log names the tag and the kind, not the ledger key, label or body (they can hold the
     // Account's name or e-mail).
     eprintln!(

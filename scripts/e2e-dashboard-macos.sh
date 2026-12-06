@@ -238,7 +238,7 @@ state() { # <name> <mode>
     # shellcheck disable=SC2046
     "$TMPDIR/hr-right-click" $(table_point head)
     menu_pick 3
-    expect_log 'account menu codex:acct-e2e: Pin(true)' "Account menu: Pin to menu bar"
+    expect_log 'account menu: Pin(true)' "Account menu: Pin to menu bar"
     db="$tmp/interact/data/io.github.fasalzein.headroom/state.sqlite3"
     echo "e2e: stored pin: $(sqlite3 "$db" "SELECT id, pin FROM accounts WHERE pin IS NOT NULL" 2>&1)"
     shoot "$out/dashboard-interact-pinned-$2.png"
