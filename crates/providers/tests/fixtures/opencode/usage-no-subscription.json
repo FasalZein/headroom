@@ -1,0 +1,6 @@
+{
+  "error": {
+    "type": "EntitlementError",
+    "message": "No OpenCode Go subscription"
+  }
+}

@@ -23,6 +23,11 @@ pub enum ProviderId {
     Claude,
     /// Grok (xAI), the Grok CLI's credits; not Grok Build (that is `Cursor`).
     Grok,
+    Amp,
+    /// Muse Code, Meta's coding agent.
+    Muse,
+    /// OpenCode Go, the OpenCode Console subscription.
+    OpenCode,
 }
 
 impl ProviderId {
@@ -36,6 +41,9 @@ impl ProviderId {
             ProviderId::Zai => "Z.ai",
             ProviderId::Claude => "Claude",
             ProviderId::Grok => "Grok",
+            ProviderId::Amp => "Amp",
+            ProviderId::Muse => "Muse Code",
+            ProviderId::OpenCode => "OpenCode",
         }
     }
 
@@ -50,6 +58,9 @@ impl ProviderId {
             ProviderId::Zai => "zai",
             ProviderId::Claude => "claude",
             ProviderId::Grok => "grok",
+            ProviderId::Amp => "amp",
+            ProviderId::Muse => "muse",
+            ProviderId::OpenCode => "opencode",
         }
     }
 
@@ -64,6 +75,9 @@ impl ProviderId {
             "zai" => Some(ProviderId::Zai),
             "claude" => Some(ProviderId::Claude),
             "grok" => Some(ProviderId::Grok),
+            "amp" => Some(ProviderId::Amp),
+            "muse" => Some(ProviderId::Muse),
+            "opencode" => Some(ProviderId::OpenCode),
             _ => None,
         }
     }
@@ -79,6 +93,9 @@ impl ProviderId {
             ProviderId::Ollama | ProviderId::Zai => "Headroom with a new API key",
             ProviderId::Claude => "Claude Code",
             ProviderId::Grok => "the Grok CLI (grok login)",
+            // Signed in inside Headroom only: the device-code sign-in is the way back.
+            ProviderId::Amp | ProviderId::Muse => "Headroom (Add account)",
+            ProviderId::OpenCode => "the OpenCode CLI (opencode auth login, with a new OpenCode Console API key)",
         }
     }
 }

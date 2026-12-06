@@ -262,6 +262,7 @@ impl CopilotProvider {
             token_url: host.web_url("/login/oauth/access_token"),
             client_id: CLIENT_ID.into(),
             scope: Some(SCOPE.into()),
+            start_fields: Vec::new(),
             headers: vec![("User-Agent".into(), "headroom".into())],
         };
         let token = device_code::sign_in(http, clock, &client, show).map_err(SignInError::Device)?;

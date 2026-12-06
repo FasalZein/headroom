@@ -105,6 +105,7 @@ pub fn device_client() -> DeviceClient {
         token_url: TOKEN_URL.into(),
         client_id: CLIENT_ID.into(),
         scope: Some(SCOPE.into()),
+        start_fields: Vec::new(),
         headers: vec![("User-Agent".into(), "headroom".into())],
     }
 }

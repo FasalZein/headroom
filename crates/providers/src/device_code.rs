@@ -19,6 +19,8 @@ pub struct DeviceClient {
     pub token_url: String,
     pub client_id: String,
     pub scope: Option<String>,
+    /// Extra form fields on the start request (OpenCode: `supports_org_scope=true`).
+    pub start_fields: Vec<(String, String)>,
     /// Extra headers on both requests (some servers answer JSON only with `Accept: application/json`).
     pub headers: Vec<(String, String)>,
 }
@@ -49,6 +51,8 @@ pub struct DeviceToken {
     pub refresh_token: Option<Secret>,
     /// Seconds until the access token expires, where the server says.
     pub expires_in: Option<u64>,
+    /// The workspace the token is scoped to, where the server picks one (OpenCode Console's `org_id`).
+    pub org_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +206,7 @@ pub fn parse_poll_answer(body: &Value, url: &str) -> Result<PollAnswer, DeviceFl
             access_token: Secret::new(token),
             refresh_token: body.get("refresh_token").and_then(Value::as_str).map(Secret::new),
             expires_in: body.get("expires_in").and_then(Value::as_u64),
+            org_id: text(body, "org_id"),
         }));
     }
     match body.get("error").and_then(Value::as_str) {
@@ -227,6 +232,9 @@ pub fn sign_in(
     let mut start_fields = vec![("client_id", client.client_id.as_str())];
     if let Some(scope) = &client.scope {
         start_fields.push(("scope", scope.as_str()));
+    }
+    for (k, v) in &client.start_fields {
+        start_fields.push((k.as_str(), v.as_str()));
     }
     let url = client.start_url.as_str();
     let started = post(http, client, url, &start_fields)?;

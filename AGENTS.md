@@ -210,6 +210,21 @@ ubuntu-latest for every push and pull request.
   "success":false}` for a bad key, and `success:false` with "coding plan" in `msg` for a key without a plan (read as
   no Usage Windows). Z.ai reports no account identity: its Accounts are labelled `Z.ai key …<last 4>`.
 - A Detected Account from an environment variable has `source` = `$NAME` (DetectedAccount.source is a PathBuf).
+- Amp, Muse Code, OpenCode (ticket #15; endpoints and public clients from OpenUsage 98d8243): modules `amp`, `muse`,
+  `opencode` with `device_client()` and `sign_in(http, clock, show)` → `device_account::SignedIn` (label + TokenRecord,
+  `provider_account_id` always set). `DeviceClient.start_fields` carries OpenCode's `supports_org_scope=true`;
+  `DeviceToken.org_id` its workspace. Account ids: Amp = JWT `sub` (token lives 5 min, WorkOS refresh rotates; no
+  refresh code yet), Muse = `user_email`, OpenCode = `<user id>:<org id>` (reads send `x-opencode-org-id`, the plan read
+  `x-org-id`). Amp usage is the `amp usage` text (result.displayText): tier dollars are a Usage Window only when the line
+  names `period A to B`, else a balance; individual credits are a balance. Muse's /muse-code/key answer carries the
+  account's Model API key: errors never quote the body. OpenCode Detected Account: `opencode-go` entry (type `api`)
+  of `$XDG_DATA_HOME|~/.local/share`/opencode/auth.json, label `OpenCode key …<last 4>`, no plan (a key cannot read
+  /console/api/go/status). An idle Session answers `resetsAt = now + 5 h` (±2 s): shown with no reset. 403
+  `EntitlementError` = no Go subscription (no windows). The owner's auth.json key answered 401 `api_key_expired` on
+  2026-12-06. Only OpenCode is read by the app (detected); no tray menu sign-in or signed-in reader for the three yet.
+  Live checks: `--example opencode_live`, `--example device_sign_in -- <amp|muse|opencode>` (stores nothing).
+- `scripts/e2e-opencode-macos.sh <out-dir>`: OpenCode Detected Account in the running app, fake server
+  (`HEADROOM_OPENCODE_BASE_URL`) and live against the owner's auth.json (linked into an empty HOME, read only).
 - Settings schema 3 adds `tray_mode` (`pinned_providers` | `tightest_limit`) and `pinned_providers` (NULL: the first 2
   Providers added, from `Store::providers_in_added_order`, i.e. accounts rowid order; else a JSON list of Provider keys).
 - Backoff is `min(max(Retry-After, 5 min × 2^(n−1)), 60 min)`: a Retry-After over 60 minutes is cut to 60 (spec's cap).

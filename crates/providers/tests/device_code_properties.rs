@@ -70,6 +70,7 @@ fn run(tc: &TestCase) -> Run {
         token_url: TOKEN.into(),
         client_id: "client".into(),
         scope: None,
+        start_fields: Vec::new(),
         headers: Vec::new(),
     };
     let result = device_code::sign_in(&http, &clock, &client, &mut |_| {}).map(|t| t.access_token.expose().to_owned());

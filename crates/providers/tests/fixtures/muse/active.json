@@ -1,0 +1,16 @@
+{
+  "is_subs_active": true,
+  "subs_tier_name": "Muse Pro",
+  "user_email": "muse@example.com",
+  "api_key": "mk-REDACTED-MODEL-KEY-0000",
+  "subs_usage": {
+    "window": {
+      "used_percent": 42.5,
+      "resets_at": 1796520600
+    },
+    "weekly": {
+      "used_percent": 10,
+      "resets_at": 1796860800
+    }
+  }
+}

@@ -28,7 +28,7 @@ use headroom_providers::cursor::{BrowserSignIn, PollOutcome};
 use headroom_providers::device_code::SystemClock;
 use headroom_providers::{
     ClaudeProvider, CodexProvider, CopilotProvider, CursorProvider, DirectTransport, GrokProvider, OllamaProvider,
-    OpenRouterProvider, ZaiProvider,
+    OpenCodeProvider, OpenRouterProvider, ZaiProvider,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, OverlayPlacement, ResizeAnchor, ScreenEdge, Tray, TrayEvent,
@@ -260,6 +260,16 @@ fn grok() -> GrokProvider {
     provider
 }
 
+fn opencode() -> OpenCodeProvider {
+    let provider = OpenCodeProvider::new();
+    #[cfg(feature = "test-endpoints")]
+    let provider = match std::env::var("HEADROOM_OPENCODE_BASE_URL") {
+        Ok(url) => provider.with_base_url(url),
+        Err(_) => provider,
+    };
+    provider
+}
+
 fn claude() -> ClaudeProvider {
     let provider = ClaudeProvider::from_env();
     #[cfg(feature = "test-endpoints")]
@@ -443,7 +453,8 @@ fn start_round(trigger: Trigger) {
         let openrouter = openrouter();
         let claude = claude();
         let grok = grok();
-        let providers: [&dyn Provider; 6] = [&codex, &cursor, &copilot, &openrouter, &claude, &grok];
+        let opencode = opencode();
+        let providers: [&dyn Provider; 7] = [&codex, &cursor, &copilot, &openrouter, &claude, &grok, &opencode];
         let http = DirectTransport::new();
         let mut built = refresh::round(&c.engine, &providers, &http, trigger, &now);
         let signed_in = lock(&c.store).as_ref().map(signed_in_accounts).unwrap_or_default();
