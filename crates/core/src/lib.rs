@@ -5,12 +5,12 @@
 
 pub mod account;
 pub mod alerts;
+pub mod display;
 pub mod http;
 pub mod notify;
 pub mod provider;
 pub mod proxy_hub;
 pub mod refresh;
-pub mod renewal;
 pub mod secret;
 pub mod secret_store;
 pub mod sign_in;
@@ -23,13 +23,12 @@ pub mod update;
 pub mod usage;
 
 pub use account::{AccountId, AccountRecord};
-pub use alerts::{AlertThresholds, lead_days};
+pub use alerts::AlertThresholds;
 pub use http::{HttpRequest, HttpResponse, HttpTransport, RecordedTransport, TransportError};
 pub use provider::{
     ApiKeyProvider, DetectedAccount, DetectionError, KeyIdentity, KeyRead, Provider, ProviderError, ProviderId,
     SignInMethod,
 };
-pub use renewal::{CivilDate, InvalidDate, Recurrence, RenewalSchedule};
 pub use secret::Secret;
 pub use secret_store::{
     AccountKey, AccountKeyError, ChunkedStore, ChunkedStoreError, EntryStore, MAX_ENTRY_BYTES, MemoryEntries,
@@ -38,8 +37,8 @@ pub use secret_store::{
 pub use sign_in::{SignInError, SignedIn, sign_in_with_api_key, sign_in_with_api_key_then};
 pub use snapshot::{AccountSnapshot, AccountSource, AccountStatus, Snapshot};
 pub use store::{
-    Appearance, HistorySample, MAX_PINNED, PinRefused, PopupCorner, PopupShortcut, RefreshInterval, RenewalDate,
-    Settings, Store, StoreError, TimeFormat,
+    Appearance, HistorySample, MAX_PINNED, PinRefused, PopupCorner, PopupShortcut, RefreshInterval, Settings, Store,
+    StoreError, TimeFormat,
 };
 pub use token_record::{RecordError, TokenRecord};
 pub use usage::{Allowance, Balance, Percent, PercentError, Reading, Span, UnixTime, UsageReport, UsageWindow};

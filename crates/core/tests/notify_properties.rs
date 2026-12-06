@@ -1,20 +1,16 @@
-//! Property tests (Hegel) for the notification rules (ticket #20): thresholds, Window Resets,
-//! Renewal Dates and broken logins against the notification ledger in a real state store.
+//! Property tests (Hegel) for the notification rules (ticket #20): thresholds, Window Resets
+//! and broken logins against the notification ledger in a real state store.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::NaiveDate;
 use std::cell::{Cell, RefCell};
 
-use headroom_core::notify::{
-    Alert, AlertKind, Ledger, LedgerKey, Notifier, Rules, SAME_CYCLE_SECS, notify_each, renewal_targets,
-};
+use headroom_core::notify::{Alert, AlertKind, Ledger, LedgerKey, Notifier, Rules, SAME_CYCLE_SECS, notify_each};
 use headroom_core::{
-    AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, CivilDate, Percent, ProviderError,
-    ProviderId, Recurrence, RenewalDate, RenewalSchedule, Snapshot, Store, StoreError, UnixTime, UsageReport,
-    UsageWindow,
+    AccountSnapshot, AccountSource, AccountStatus, Percent, ProviderError, ProviderId, Snapshot, Store, StoreError,
+    UnixTime, UsageReport, UsageWindow,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -56,17 +52,12 @@ fn pct(v: f64) -> Percent {
     Percent::clamped(v).expect("finite")
 }
 
-fn rules(lead: u16) -> Rules {
+fn rules() -> Rules {
     Rules {
         thresholds: vec![pct(80.0), pct(95.0)],
-        renewal_lead_days: lead,
         burning_fast: false,
         use_it_or_lose_it: false,
     }
-}
-
-fn today() -> CivilDate {
-    CivilDate::new(2026, 1, 1).expect("valid")
 }
 
 /// One Account's status at one read.
@@ -117,7 +108,7 @@ fn snapshot(at: i64, read: &Read) -> Snapshot {
 fn run(notifier: &mut Notifier, store: &Store, reads: &[(i64, Read)]) -> Vec<Alert> {
     let mut posted = Vec::new();
     for (at, read) in reads {
-        let alerts = notifier.observe(&snapshot(*at, read), &[], &rules(3), today());
+        let alerts = notifier.observe(&snapshot(*at, read), &rules());
         posted.extend(unsent(store, alerts, UnixTime(*at)).expect("ledger"));
     }
     posted
@@ -181,7 +172,7 @@ fn expected_thresholds(reads: &[(i64, Read, usize)]) -> BTreeSet<(usize, u32)> {
 fn posted_thresholds(notifier: &mut Notifier, store: &Store, reads: &[(i64, Read, usize)]) -> Vec<(usize, u32)> {
     let mut out = Vec::new();
     for (at, read, cycle) in reads {
-        let alerts = notifier.observe(&snapshot(*at, read), &[], &rules(3), today());
+        let alerts = notifier.observe(&snapshot(*at, read), &rules());
         for a in unsent(store, alerts, UnixTime(*at)).expect("ledger") {
             if let AlertKind::Threshold { threshold, .. } = a.kind {
                 out.push((*cycle, threshold.value() as u32));
@@ -253,7 +244,7 @@ fn window_reset_once_per_cycle(tc: TestCase) {
     let mut got = Vec::new();
     let mut prev_cycle = None;
     for (at, read, cycle) in &reads {
-        let alerts = n.observe(&snapshot(*at, read), &[], &rules(3), today());
+        let alerts = n.observe(&snapshot(*at, read), &rules());
         for a in unsent(&store, alerts, UnixTime(*at)).expect("ledger") {
             if matches!(a.kind, AlertKind::WindowReset { .. }) {
                 got.push(prev_cycle.expect("a reset needs an earlier reading"));
@@ -314,124 +305,12 @@ fn login_broken_once_per_transition(tc: TestCase) {
     assert!(run(&mut Notifier::new(Some(&stored), &[]), &store, last).is_empty());
 }
 
-fn naive(d: CivilDate) -> NaiveDate {
-    NaiveDate::from_ymd_opt(d.year(), d.month() as u32, d.day() as u32).expect("valid")
-}
-
-fn civil(d: NaiveDate) -> CivilDate {
-    use chrono::Datelike;
-    CivilDate::new(d.year(), d.month() as u8, d.day() as u8).expect("valid")
-}
-
-// Requirement (spec): a Renewal Date notifies once when it is N days away (or less, for a date set
-// closer than N) and once on the day, per renewal cycle, checked once a day or many times a day.
-#[hegel::test(test_cases = 200)]
-fn renewal_soon_and_on_the_day_once_per_cycle(tc: TestCase) {
-    let lead = tc.draw(gs::integers::<u16>().max_value(10));
-    let start = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid")
-        + chrono::Days::new(tc.draw(gs::integers::<u64>().max_value(400)));
-    let anchor = start + chrono::Days::new(tc.draw(gs::integers::<u64>().max_value(60)));
-    let recurrence = tc.draw(gs::sampled_from(vec![
-        Recurrence::Once,
-        Recurrence::Monthly,
-        Recurrence::Yearly,
-    ]));
-    let days = tc.draw(gs::integers::<u64>().min_value(1).max_value(120));
-    let checks = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
-    let hidden = tc.draw(gs::booleans());
-    let renewal = RenewalDate {
-        account_id: AccountId::new(ACCOUNT),
-        schedule: RenewalSchedule {
-            anchor: civil(anchor),
-            recurrence,
-        },
-    };
-    let account = AccountRecord {
-        id: AccountId::new(ACCOUNT),
-        provider: ProviderId::Codex,
-        source: AccountSource::Detected,
-        label: "Work plan".into(),
-        hidden,
-    };
-    let targets = renewal_targets(std::slice::from_ref(&renewal), std::slice::from_ref(&account));
-    let db = TempDb::new();
-    let store = db.open();
-    let mut n = Notifier::default();
-    let empty = Snapshot {
-        taken_at: UnixTime(0),
-        accounts: Vec::new(),
-    };
-    let mut soon = Vec::new();
-    let mut on_day = Vec::new();
-    for d in 0..days {
-        let today = start + chrono::Days::new(d);
-        for _ in 0..checks {
-            let alerts = n.observe(&empty, &targets, &rules(lead), civil(today));
-            for a in unsent(&store, alerts, UnixTime(0)).expect("ledger") {
-                // Requirement: the reminder names the Account's label and Provider, not its id.
-                assert_eq!((a.label.as_str(), a.provider), ("Work plan", ProviderId::Codex));
-                match a.kind {
-                    AlertKind::RenewalSoon { date, days } => {
-                        assert_eq!((naive(date) - today).num_days(), days);
-                        assert!(days >= 1 && days <= i64::from(lead));
-                        soon.push(date);
-                    }
-                    AlertKind::RenewalToday { date } => {
-                        assert_eq!(naive(date), today);
-                        on_day.push(date);
-                    }
-                    other => panic!("unexpected alert {other:?}"),
-                }
-            }
-        }
-    }
-    // Oracle: the occurrences (chrono month arithmetic from the anchor) inside the checked days.
-    let end = start + chrono::Days::new(days - 1);
-    let step = match recurrence {
-        Recurrence::Once => 0,
-        Recurrence::Monthly => 1,
-        Recurrence::Yearly => 12,
-    };
-    let mut occurrences = Vec::new();
-    for k in 0.. {
-        let Some(d) = anchor.checked_add_months(chrono::Months::new(k * step)) else {
-            break;
-        };
-        if d > end + chrono::Days::new(u64::from(lead)) {
-            break;
-        }
-        occurrences.push(d);
-        if step == 0 {
-            break;
-        }
-    }
-    let want_day: Vec<NaiveDate> = occurrences
-        .iter()
-        .copied()
-        .filter(|d| *d >= start && *d <= end)
-        .collect();
-    // A reminder comes on the first checked day inside [date - lead, date - 1], if any.
-    let want_soon: Vec<NaiveDate> = occurrences
-        .iter()
-        .copied()
-        .filter(|d| lead > 0 && *d > start && *d - chrono::Days::new(u64::from(lead)) <= end)
-        .collect();
-    // Requirement (owner decision): a hidden Account gets no notification of any kind.
-    let (want_day, want_soon) = if hidden {
-        (Vec::new(), Vec::new())
-    } else {
-        (want_day, want_soon)
-    };
-    assert_eq!(on_day.iter().map(|d| naive(*d)).collect::<Vec<_>>(), want_day);
-    assert_eq!(soon.iter().map(|d| naive(*d)).collect::<Vec<_>>(), want_soon);
-}
-
 // ---- Restart after a failed last read (review of #20, P1) ----
 
 /// What the app does with one read: store it (Snapshot + history), then evaluate and post.
 fn app_read(n: &mut Notifier, store: &Store, s: &Snapshot) -> Vec<Alert> {
     store.record_read(s).expect("record read");
-    let alerts = n.observe(s, &[], &rules(3), today());
+    let alerts = n.observe(s, &rules());
     unsent(store, alerts, s.taken_at).expect("ledger")
 }
 
@@ -567,12 +446,7 @@ fn drifting_reset_time_never_reposts_through_the_ledger_alone(tc: TestCase) {
     let at = reset - 5_000;
     let first = unsent(
         &store,
-        Notifier::default().observe(
-            &one_window(at, percent, Some(reset), Some(18_000)),
-            &[],
-            &rules(3),
-            today(),
-        ),
+        Notifier::default().observe(&one_window(at, percent, Some(reset), Some(18_000)), &rules()),
         UnixTime(at),
     )
     .expect("ledger");
@@ -581,9 +455,7 @@ fn drifting_reset_time_never_reposts_through_the_ledger_alone(tc: TestCase) {
         &store,
         Notifier::default().observe(
             &one_window(at + 60, percent, Some(reset + drift), Some(18_000)),
-            &[],
-            &rules(3),
-            today(),
+            &rules(),
         ),
         UnixTime(at + 60),
     )
@@ -658,7 +530,7 @@ fn a_ledger_error_posts_everything_marked_before_it(tc: TestCase) {
         taken_at: UnixTime(at),
         accounts,
     };
-    let alerts = Notifier::default().observe(&snap, &[], &rules(3), today());
+    let alerts = Notifier::default().observe(&snap, &rules());
     let db = TempDb::new();
     let ledger = FlakyLedger {
         store: db.open(),
@@ -686,7 +558,7 @@ fn ledger_keys_never_collide_across_ids(tc: TestCase) {
         if let AccountStatus::Ok(r) = &mut s.accounts[0].status {
             r.windows[0].id = w.to_owned();
         }
-        let alerts = Notifier::default().observe(&s, &[], &rules(3), today());
+        let alerts = Notifier::default().observe(&s, &rules());
         alerts.iter().map(|x| x.key.text()).collect::<Vec<_>>()
     };
     if (a1.as_str(), w1.as_str()) != (a2.as_str(), w2.as_str()) {

@@ -4,19 +4,19 @@ Status: live. This file is the only authoritative copy of the Headroom specifica
 
 ## Problem Statement
 
-I pay for several metered AI Subscriptions at once (Claude, Codex/ChatGPT, Cursor, GitHub Copilot, Grok and others), often with more than one Account per Provider. Each Provider puts its own Usage Windows on each Account (a 5-hour window, a weekly window, a model-scoped weekly window, monthly credits), and each one has its own Window Reset. Each Subscription also has its own Renewal Date. To know whether I can keep working on an Account, or which Account to switch to, I have to open several web dashboards or CLIs, and none of them tells me about the others. I find out that I hit a limit when work stops. I forget Renewal Dates. I don't notice when a login on one of my Accounts broke. Spending a Reset Credit means finding the right page at the right moment.
+I pay for several metered AI Subscriptions at once (Claude, Codex/ChatGPT, Cursor, GitHub Copilot, Grok and others), often with more than one Account per Provider. Each Provider puts its own Usage Windows on each Account (a 5-hour window, a weekly window, a model-scoped weekly window, monthly credits), and each one has its own Window Reset. To know whether I can keep working on an Account, or which Account to switch to, I have to open several web dashboards or CLIs, and none of them tells me about the others. I find out that I hit a limit when work stops. I don't notice when a login on one of my Accounts broke. Spending a Reset Credit means finding the right page at the right moment.
 
 The existing tools don't cover this. OpenUsage is macOS only and no longer reads logins that are already on the machine. My herdr usage-limits mod lives inside herdr, covers three Providers, and depends on a running CLIProxyAPI.
 
 ## Solution
 
-Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune. It asks each Provider for the usage of each Account directly and shows, in one place, how much of every Usage Window is left and when it resets, and when every Subscription renews.
+Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune. It asks each Provider for the usage of each Account directly and shows, in one place, how much of every Usage Window is left and when it resets.
 
 - **Tray icon.** Always present: one tray item with no icon on macOS, only text (layout in docs/design.md): the percent used of each **Pinned Account** (its tightest Usage Window), in pin order, e.g. "67%  28%"; with no Pinned Account shown, the percent of the tightest Usage Window across all shown Accounts; "–" without a fresh reading. Up to 3 Accounts are pinned, in Settings → General or from the popup's account header menu; none are pinned by default. On macOS and Linux the percent is tray text; on Windows (no tray title) the first percent is drawn into the icon. Clicking the item, or the global shortcut (default ⌘⇧U on macOS, Ctrl+Shift+U on Windows, Ctrl+Alt+U on Linux; changed or cleared in Settings → General), opens the **tray popup**, a borderless window placed under the icon (Linux, which reports no tray position, uses a screen-corner fallback). The popup lists Accounts grouped by Provider with their Usage Windows, Window Reset times, Reset Credits and status, and refreshes when it opens.
-- **Dashboard window.** Usage across all Providers and Accounts, history charts of Usage Window percentages over time, a renewal calendar of Renewal Dates and Window Resets, and system-wide metrics (Accounts by status, tightest windows, upcoming Window Resets and renewals, pace).
-- **Settings window.** Accounts (add, sign in, remove or hide, Proxy Hub), Renewal Dates, notification thresholds, refresh interval, launch at login.
+- **Dashboard window.** Usage across all Providers and Accounts, history charts of Usage Window percentages over time, 7-day refill lanes of upcoming Window Resets, and system-wide metrics (Accounts by status, tightest windows, upcoming Window Resets, pace).
+- **Settings window.** Accounts (add, sign in, remove or hide, Proxy Hub), notification thresholds, refresh interval, launch at login.
 - **Account Sources.** An Account comes from an in-app sign-in (browser OAuth, device code or API key, as each Provider allows), from a login already on this machine (a Detected Account, whose token Headroom reads and never refreshes), or from a Proxy Hub (CLIProxyAPI management API).
-- **Notifications** when a Usage Window passes 80% and 95% (adjustable), when a Usage Window resets, 3 days before and on a Renewal Date (adjustable), when an Account's login is broken, and (switched on in Settings → Alerts) when a Usage Window is Burning fast or is Use it or lose it.
+- **Notifications** when a Usage Window passes 80% and 95% (adjustable), when a Usage Window resets, when an Account's login is broken, and (switched on in Settings → Alerts) when a Usage Window is Burning fast or is Use it or lose it.
 - **Spend a Reset Credit** (Claude, Codex) from the popup, always behind a confirm dialog.
 - **Usage Feed.** A local, read-only JSON copy of the current usage data, so other tools on this machine (herdr first) can show it without asking Providers themselves.
 - Tokens for Accounts added in Headroom live in the OS keychain. Headroom refreshes usage every 5 minutes and when the popup opens; the interval is adjustable.
@@ -46,8 +46,8 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 
 17. As a subscriber, I want a Dashboard window with usage across all Providers and Accounts, so that I can see everything at once on a bigger surface.
 18. As a subscriber, I want history charts of each Usage Window's percentage over time, so that I can see how fast I use each one.
-19. As a subscriber, I want a renewal calendar that shows Renewal Dates and upcoming Window Resets, so that I can see what is coming this week and this month.
-20. As a subscriber, I want system-wide metrics such as Accounts by status, the tightest Usage Windows ranked, the next Window Resets and the next Renewal Dates, so that I can decide where to work next.
+19. ~~A renewal calendar of Renewal Dates and Window Resets.~~ *Removed (owner decision 2026-12-06: Renewal Dates dropped from Headroom).* Upcoming Window Resets show in the Dashboard's 7-day refill lanes.
+20. As a subscriber, I want system-wide metrics such as Accounts by status, the tightest Usage Windows ranked, and the next Window Resets, so that I can decide where to work next.
 21. As a subscriber, I want pace shown for each Usage Window (how much of the window's time has passed compared with how much of it is used), so that I can tell whether I will run out before the Window Reset.
 22. As a subscriber, I want to open the Dashboard from the popup and from the tray menu, so that it is easy to reach.
 
@@ -93,19 +93,17 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 51. As a subscriber, I want a notification when a Usage Window passes 80% and again at 95%, so that I can slow down or switch Accounts in time.
 52. As a subscriber, I want to change those thresholds, so that they fit how I work.
 53. As a subscriber, I want a notification when a Usage Window resets, so that I know I can go back to it.
-54. As a subscriber, I want a notification 3 days before a Renewal Date and on the day, so that I can cancel or top up in time.
-55. As a subscriber, I want to change how many days ahead the renewal notification comes, so that it fits my habits.
+54. ~~A notification before and on a Renewal Date.~~ *Removed (owner decision 2026-12-06: Renewal Dates dropped from Headroom).*
+55. ~~Renewal reminder lead days.~~ *Removed (owner decision 2026-12-06: Renewal Dates dropped from Headroom).*
 56. As a subscriber, I want a notification when an Account's login breaks, so that I fix it before I need it.
 57. As a subscriber, I want each notification sent once per event, not again on every refresh or after a restart, so that notifications stay useful.
 58. As a subscriber, I want clicking a notification to open the relevant view, so that I can act on it.
 58a. As a subscriber, I want to be told when a limit would run out before it resets at my current pace (Burning fast), so that I slow down in time.
 58b. As a subscriber, I want to be told when a weekly or monthly limit resets within 24 hours with over half left (Use it or lose it), so that I do not waste it.
 
-### Renewal Dates
+### Renewal Dates (removed)
 
-59. As a subscriber, I want to enter each Subscription's Renewal Date by hand, so that Headroom can remind me (Providers don't report it).
-60. As a subscriber, I want to say whether a Renewal Date repeats monthly or yearly, so that I don't re-enter it every cycle.
-61. As a subscriber, I want to clear a Renewal Date, so that a cancelled Subscription stops reminding me.
+59–61. ~~Enter, repeat and clear a Renewal Date per Subscription.~~ *Removed (owner decision 2026-12-06: Renewal Dates dropped from Headroom).* The numbers stay so later stories keep theirs.
 
 ### Reset Credits
 
@@ -116,10 +114,10 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 
 ### Settings and app lifecycle
 
-66. As a subscriber, I want a Settings window for Accounts, Renewal Dates, notification thresholds, refresh interval and launch at login, so that everything is configurable in one place.
+66. As a subscriber, I want a Settings window for Accounts, notification thresholds, refresh interval and launch at login, so that everything is configurable in one place.
 67. As a subscriber, I want Headroom to launch at login if I turn that on, so that it is always running.
 68. As a macOS user, I want Headroom to run without a Dock icon, so that it behaves like a menu-bar app.
-69. As a subscriber, I want my Accounts, hidden items, Renewal Dates and settings kept across restarts, so that I set them up once.
+69. As a subscriber, I want my Accounts, hidden items and settings kept across restarts, so that I set them up once.
 70. As a subscriber, I want the popup to show the last known data immediately after launch while the first refresh runs, so that it is useful at once.
 71. As a subscriber, I want to quit Headroom from the tray menu, so that I can stop it.
 
@@ -152,7 +150,7 @@ Headroom is a fast tray app for macOS, Windows and Linux, built in Rust on Rune.
 ### Workspace and crates
 
 - One Cargo workspace. Crates:
-  - **core**: the domain model (Provider, Account, Subscription, Usage Window, Window Reset, Reset Credit, Renewal Date, Account Source, Detected Account), the Provider trait, the Snapshot (current usage of every Account), the refresh scheduler, notification rules, the local state store, and the secret-store interface. Core does not depend on Rune's UI, on any Provider module's internals, or on the Usage Feed.
+  - **core**: the domain model (Provider, Account, Subscription, Usage Window, Window Reset, Reset Credit, Account Source, Detected Account), the Provider trait, the Snapshot (current usage of every Account), the refresh scheduler, notification rules, the local state store, and the secret-store interface. Core does not depend on Rune's UI, on any Provider module's internals, or on the Usage Feed.
   - **providers**: one module per Provider behind the Provider trait (Claude, Codex, Cursor, Copilot, Grok, Devin, Amp, Muse Code, Ollama, OpenCode, OpenRouter, Z.ai), plus the shared sign-in flows (browser OAuth with loopback redirect and PKCE, device code, API key) and the Proxy Hub Account Source.
   - **feed**: the Usage Feed writer. It depends on core; core does not depend on it (ADR 0004).
   - **app**: the Rune binary: tray, tray popup, Dashboard, Settings, notifications (rune-notify), launch at login (rune::login_item), and the rune::credentials secret-store backend. It wires core, providers and feed together.
@@ -214,7 +212,7 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 
 ### Local state store
 
-- One local state store in the OS app data directory holds non-secret state: Accounts (id, Provider, Account Source, label, hidden flag), Renewal Dates, settings (refresh interval, notification thresholds, renewal lead days, launch at login), the last Snapshot (so the popup shows data at launch), the notification ledger (which events were already notified), and usage history samples for the charts.
+- One local state store in the OS app data directory holds non-secret state: Accounts (id, Provider, Account Source, label, hidden flag), settings (refresh interval, notification thresholds, launch at login), the last Snapshot (so the popup shows data at launch), the notification ledger (which events were already notified), and usage history samples for the charts.
 - Storage: one SQLite database (rusqlite with bundled SQLite) with a schema version and forward migrations. Secrets never go here.
 - Usage history: one sample per Usage Window per successful read (time, percent used, Window Reset time), kept for 90 days, then pruned. No cost or token counts (out of scope).
 
@@ -234,7 +232,6 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 - Rules, evaluated after every refresh against the notification ledger:
   - a Usage Window's percent used crosses a threshold (default 80% and 95%, adjustable) upward: one notification per threshold per window cycle (a cycle ends at its Window Reset);
   - a Usage Window has its Window Reset (a fresh reading after the previous Window Reset time shows it emptied): one notification;
-  - a Renewal Date is N days away (default 3, adjustable) and on the day: one notification each per renewal cycle;
   - an Account's login becomes broken: one notification per transition from working to broken;
   - Burning fast (switch in Settings → Alerts, off by default): the Usage Window's pace turns Running out, by OpenUsage 98d8243's rule (`notify::pace_bucket`): spent (rounded percent left 0), or with the window at least a minute and 1% gone and before its reset, the projection used ÷ elapsed share is over the limit, or within it with under 1% to spare (at least 5% used); a projection at most 90% is healthy;
   - Use it or lose it (switch, off by default): a window longer than a day whose Window Reset is at most 24 h ahead with over 50% left (rounded), OpenUsage's `isUnusedNearReset`; never a session window;
@@ -249,7 +246,7 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 ### Usage Feed
 
 - Its own crate (ADR 0004). After every refresh it writes one JSON file in the OS app data directory, atomically (write a temporary file in the same directory, then rename), readable only by the current user.
-- Contents: schema version, generation time, and per Account: id, Provider, label, Account Source, Subscription name, Renewal Date if set, status (ok, stale, backing off, login broken, unexpected response), last successful read time, Usage Windows (id, label, percent used, Window Reset time, duration), Reset Credit count, and money balances. Times as RFC 3339 UTC; the Renewal Date as an RFC 3339 full-date. Never tokens, keys or hub secrets.
+- Contents: schema version, generation time, and per Account: id, Provider, label, Account Source, Subscription name, status (ok, stale, backing off, login broken, unexpected response), last successful read time, Usage Windows (id, label, percent used, Window Reset time, duration), Reset Credit count, and money balances. Times as RFC 3339 UTC (schema 2; schema 1 also carried a Renewal Date). Never tokens, keys or hub secrets.
 - The format is a contract with outside tools: a breaking change bumps the schema version. The file path and schema are documented in the repository.
 
 ### UI
@@ -259,6 +256,15 @@ From research-rune.md (OpenUsage v0.8 sources) and herdr-usage-recon.md (the own
 - Tray popup: a borderless, non-activating window (Rune launcher panel or overlay) placed under the icon using Tray::rect(); on Linux, where Tray::rect() is None, a configurable screen corner (default top right). On GNOME the icon needs a tray extension.
 - Dashboard and Settings are ordinary Rune windows.
 - Visual design (layout, colours, icon, chart style, reset-time format) comes from the Design direction ticket, produced by a separate design agent with the owner. Every ticket that builds designed UI is blocked by it. The walking skeleton's popup is an unstyled plain list and is replaced by the designed popup.
+
+### OpenUsage parity: view-model logic (no drawing yet)
+
+Pure logic the UI rebuild wires up; rules from OpenUsage 98d8243 (docs/dashboard.md and its Models).
+
+- **Display preferences** (`headroom_core::display::DisplayPrefs`, store table `display_prefs`, migration 13; `Store::display_prefs` / `save_display_prefs`): Reset Display (Countdown, default | Exact Time), Amount Display (Used | Left, default, as OpenUsage), Default Tab (Priority, default | All usage), Privacy Mode (off), Unify Accounts per Provider (Claude, Codex only; off). `toggled()` flips each display. `headroom::display::row_text` gives a limit row its amount and reset in the chosen format and the other format as the tooltip; countdowns use OpenUsage's two-unit format ("4h 12m", "3mo 17d"), exact times today / weekday / date; a passed reset reads "soon".
+- **Priority** (`headroom::priority::board`): sections Pinned, Running Out, Use It or Lose It, All Clear, Needs Attention, Used Up. Pins are Pinned Accounts (all their current limits). Running Out = percent used at or past the warn threshold, ranked by runway (linear projection), then least left; Used Up by soonest reset; Use It or Lose It = over 50% left of a window longer than a day resetting within 24 h, off unless its setting is on. Ties keep the user's order. Burning Fast and zero balances are not modelled yet.
+- **Unify Accounts** (`headroom::unify::cards`): a Provider's Accounts as one card; each limit once at the average percent used of the Accounts reporting it (used up only when all are), soonest reset, no pace; Reset Credits add up and `credit_owners` keeps each Account's count so Use spends the named Account's credit.
+- **Privacy Mode** (`headroom::privacy`): `applies(mode, &dyn ScreenShare)`; `redact` masks the whole name while it applies and strips every e-mail for shared cards. `SystemScreenShare` answers false on every OS for now (open question 9).
 
 ### Packaging and CI
 
@@ -292,7 +298,7 @@ An example-based test is written only where none of the three kinds reaches the 
 - Test seams, highest first (proposed; fewer is better):
   1. **The running app, observed through the Usage Feed file and the tray text**, with Provider endpoints pointed at a local fake server (test-only feature). This is the main end-to-end seam for non-UI slices: scheduler, backoff, login broken, Account Sources, notifications rules feeding real posts.
   2. **The Provider trait with an injected HTTP transport** serving recorded responses. Seam for every Provider module (mapping, error typing, never-refresh for Detected Accounts: the fake records every request, and no token-endpoint request may appear for a Detected Account) and for the Proxy Hub transport.
-  3. **Core pure logic**: the refresh lifecycle transition function, backoff, tightest-window selection, notification rules against the ledger, Renewal Date recurrence, Usage Feed serialisation. Property tests with Hegel.
+  3. **Core pure logic**: the refresh lifecycle transition function, backoff, tightest-window selection, notification rules against the ledger, Usage Feed serialisation. Property tests with Hegel.
   4. **The secret-store interface against live OS stores** (macOS Keychain, Windows Credential Manager, Linux Secret Service): live integration tests, the one place where example-based tests are the right kind.
   - UI slices are tested end-to-end by driving the running app and comparing with the Design direction.
 - Modules tested: core (property), each Provider module (differential + property on mapping invariants), Proxy Hub transport (differential against recorded CLIProxyAPI responses), feed (property: round trip and schema; end-to-end: file written atomically while the app runs), app (end-to-end), secret store (live), packaging (CI builds each installer and launches the app headless with a version/self-check flag on each OS).
@@ -327,6 +333,8 @@ An example-based test is written only where none of the three kinds reaches the 
 
 4. **Balance-only Providers.** OpenRouter, Amp, Ollama and similar report a balance with no span of time. The glossary has no term for it. Proposed: show it as an Account detail; the owner may add a glossary term.
 5. **Remote Proxy Hubs.** v1 accepts loopback URLs only (as herdr does). Allow HTTPS remote hubs later?
+9. **Screen-share detection.** OpenUsage reads macOS's private SkyLight flag `SLSIsScreenWatcherPresent` through `dlsym`, which needs `unsafe` (forbidden workspace-wide) or a Rune API. Windows and Linux have no general signal. Until decided, Privacy Mode never applies by itself.
+10. **Share card as PNG.** OpenUsage copies a card or the Priority tab as a picture (e-mails left out). Rune at the pinned rev (a4221e7) has no headless render-to-PNG and no clipboard-image API, so it is not built. The UI step needs one of them from Rune, or a separate rasteriser; `privacy::redact(.., hide_emails = true)` is ready for the card text.
 8. **Walking skeleton vs Design direction.** The walking skeleton's popup is an unstyled list and is not blocked by Design direction; the designed popup is.
 
 ### Sources

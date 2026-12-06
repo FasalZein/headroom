@@ -109,6 +109,19 @@ where
     })
 }
 
+/// A Reset Credit's expiry: month, day and the clock time on the user's clock ("Mar 5, 14:00", or
+/// "Mar 5, 2:00pm" on a 12-hour clock). None for a time chrono cannot place.
+pub fn expiry_label<Tz: TimeZone>(at: UnixTime, tz: &Tz, h24: bool) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = DateTime::from_timestamp(at.0, 0)?.with_timezone(tz);
+    Some(
+        at.format(if h24 { "%b %-d, %H:%M" } else { "%b %-d, %-I:%M%P" })
+            .to_string(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +198,28 @@ mod tests {
         assert_eq!(elapsed_share(reset.map(UnixTime), None, UnixTime(now)), None);
         assert_eq!(elapsed_share(reset.map(UnixTime), Some(0), UnixTime(now)), None);
         assert_eq!(elapsed_share(None, Some(3600), UnixTime(now)), None);
+    }
+
+    // Requirement (Reset Credits listed one by one): each credit's expiry shows its month, day and
+    // clock time in the local zone on the user's 12/24-hour clock.
+    #[hegel::test(test_cases = 1000)]
+    fn expiry_label_reads_back(tc: TestCase) {
+        let t = tc.draw(gs::integers::<i64>().min_value(0).max_value(4_000_000_000));
+        let offset_min = tc.draw(gs::integers::<i32>().min_value(-14 * 60).max_value(14 * 60));
+        let tz = FixedOffset::east_opt(offset_min * 60).expect("within ±14h");
+        let h24 = tc.draw(gs::booleans());
+        let label = expiry_label(UnixTime(t), &tz, h24).expect("in range");
+        let at = DateTime::from_timestamp(t, 0).expect("in range").with_timezone(&tz);
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][at.month0() as usize];
+        let time = if h24 {
+            format!("{:02}:{:02}", at.hour(), at.minute())
+        } else {
+            let (pm, h12) = at.hour12();
+            format!("{h12}:{:02}{}", at.minute(), if pm { "pm" } else { "am" })
+        };
+        assert_eq!(label, format!("{month} {}, {time}", at.day()));
     }
 
     // Requirement (design Layout, Reset time): under 24 h a countdown that reads back to the

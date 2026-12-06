@@ -1,5 +1,5 @@
 //! The alert settings the Settings window edits (docs/design.md, Alerts): a warn and a critical
-//! threshold, each 1–100 % with warn below critical, and the renewal lead days (0 or more).
+//! threshold, each 1–100 % with warn below critical.
 
 use crate::Percent;
 
@@ -47,9 +47,4 @@ impl AlertThresholds {
             .map(|v| Percent::clamped(f64::from(v)).unwrap_or_else(|_| unreachable!("1..=100 is finite")))
             .collect()
     }
-}
-
-/// Renewal lead days as entered: None for a negative count or one over a year.
-pub fn lead_days(days: i64) -> Option<u16> {
-    (0..=366).contains(&days).then_some(days as u16)
 }

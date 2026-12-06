@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use headroom_core::{
-    AccountSnapshot, AccountSource, AccountStatus, Balance, CivilDate, DetectionError, Percent, ProviderError,
-    ProviderId, Snapshot, UnixTime, UsageReport, UsageWindow,
+    AccountSnapshot, AccountSource, AccountStatus, Balance, DetectionError, Percent, ProviderError, ProviderId,
+    Snapshot, UnixTime, UsageReport, UsageWindow,
 };
 use headroom_feed::{Feed, Stored};
 use serde_json::{Value, json};
@@ -43,17 +43,11 @@ fn documented_example() -> Value {
     serde_json::from_str(&doc[start..start + len]).expect("the documented example is JSON")
 }
 
-/// 2026-12-19, the documented example's `renewal_date`.
-fn renewal() -> CivilDate {
-    CivilDate::new(2026, 12, 19).expect("valid date")
-}
-
-// Requirement: the Snapshot and stored Renewal Date behind the documented example give exactly
-// the documented JSON.
+// Requirement: the Snapshot and stored last read behind the documented example give exactly the
+// documented JSON (schema 2: no `renewal_date` key).
 #[test]
 fn documented_example_is_what_headroom_writes() {
     let stored = Stored {
-        renewals: vec![("codex:acct-123".into(), renewal())],
         last_reads: vec![("codex:acct-123".into(), UnixTime(TAKEN_AT))],
     };
     let written = feed_json_with(
@@ -98,7 +92,6 @@ fn no_read(id: &str, source: &str, status: &str) -> Value {
         "label": "someone@example.com",
         "source": source,
         "subscription": null,
-        "renewal_date": null,
         "status": status,
         "last_read_at": null,
         "windows": [],
@@ -158,7 +151,7 @@ fn failed_reads_use_documented_strings_and_explicit_nulls() {
         ),
     ]);
     let expected = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": "2026-12-05T23:11:53Z",
         "accounts": [
             no_read("codex:a", "signed_in", "stale"),
@@ -206,14 +199,12 @@ fn window_without_reset_or_duration_has_explicit_nulls() {
 }
 
 // Requirement (ticket #28): a failed read keeps the last successful read time from the state
-// store, an Account with a Renewal Date shows its next one as a full-date, and Reset Credits and
-// balances of a successful read are written.
+// store, and Reset Credits and balances of a successful read are written.
 #[test]
-fn stored_last_read_renewal_credits_and_balances() {
+fn stored_last_read_credits_and_balances() {
     /// 2026-12-05T22:11:53Z, one hour before TAKEN_AT.
     const EARLIER: i64 = TAKEN_AT - 3600;
     let stored = Stored {
-        renewals: vec![("codex:a".into(), renewal())],
         last_reads: vec![
             ("codex:a".into(), UnixTime(EARLIER)),
             ("claude:b".into(), UnixTime(EARLIER)),
@@ -251,10 +242,9 @@ fn stored_last_read_renewal_credits_and_balances() {
         &stored,
     );
     let mut a = no_read("codex:a", "signed_in", "stale");
-    a["renewal_date"] = json!("2026-12-19");
     a["last_read_at"] = json!("2026-12-05T22:11:53Z");
     let expected = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at": "2026-12-05T23:11:53Z",
         "accounts": [
             a,
@@ -264,8 +254,7 @@ fn stored_last_read_renewal_credits_and_balances() {
                 "label": "someone@example.com",
                 "source": "detected",
                 "subscription": "max",
-                "renewal_date": null,
-                "status": "ok",
+                        "status": "ok",
                 "last_read_at": "2026-12-05T23:11:53Z",
                 "windows": [],
                 "reset_credits": 3,

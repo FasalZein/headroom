@@ -3,9 +3,9 @@
 # 1. launches the app (test-only endpoint override, fake Codex login, RUNE_DIRS_ROOT so the real
 #    app data directory is untouched) against a fake Codex server that reports 2 Reset Credits, and
 #    waits for a feed with status ok;
-# 2. quits, stores a Renewal Date for the Account in the state store, stops the fake server;
+# 2. quits and stops the fake server;
 # 3. launches again: the read fails (network), and the feed must keep the first launch's
-#    last_read_at, show the Renewal Date, and say stale.
+#    last_read_at, say stale, and (schema 2) carry no renewal_date key.
 # No clicks: the app reads once at launch. HOME is an empty directory and every other Provider's
 # endpoint override points at a closed local port, so no real login on this machine is read from a
 # live server.
@@ -73,8 +73,6 @@ cp "$feed" "$out/feed-ok.json"
 first_read=$(field last_read_at)
 kill "$app"; wait "$app" 2>/dev/null || true
 
-renewal=$(python3 -c 'import datetime; print(datetime.date.today() + datetime.timedelta(days=10))')
-sqlite3 "$data/state.sqlite3" "INSERT INTO renewal_dates (account_id, date, recurrence) VALUES ('codex:acct-e2e', '$renewal', 'once')"
 kill "$server"; wait "$server" 2>/dev/null || true
 rm "$feed"
 sleep 1
@@ -90,6 +88,6 @@ ok=1
   && echo "e2e: Reset Credits 2 in the feed" || { echo "e2e: FAIL reset_credits"; ok=0; }
 [ "$(field last_read_at)" = "$first_read" ] && [ "$first_read" != None ] \
   && echo "e2e: failed read kept last_read_at $first_read" || { echo "e2e: FAIL last_read_at $(field last_read_at) != $first_read"; ok=0; }
-[ "$(field renewal_date)" = "$renewal" ] \
-  && echo "e2e: renewal_date $renewal" || { echo "e2e: FAIL renewal_date $(field renewal_date) != $renewal"; ok=0; }
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d["schema_version"] != 2 or any("renewal_date" in a for a in d["accounts"]))' "$out/feed-failed.json" \
+  && echo "e2e: schema 2, no renewal_date" || { echo "e2e: FAIL schema_version or renewal_date"; ok=0; }
 [ "$ok" = 1 ] && echo "e2e: feed stored fields OK"

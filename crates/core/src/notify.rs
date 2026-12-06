@@ -10,11 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::account::AccountRecord;
 use crate::provider::{ProviderError, ProviderId};
-use crate::renewal::{CivilDate, RenewalSchedule};
 use crate::snapshot::{AccountSnapshot, AccountStatus, Snapshot};
-use crate::store::{HistorySample, RenewalDate, Settings, Store, StoreError};
+use crate::store::{HistorySample, Settings, Store, StoreError};
 use crate::usage::{Percent, UnixTime, UsageWindow};
 
 /// Two Window Reset times at most this far apart belong to the same window cycle (some Providers
@@ -22,12 +20,10 @@ use crate::usage::{Percent, UnixTime, UsageWindow};
 /// ledger compares reset times by this distance, so no rounding edge can split one cycle.
 pub const SAME_CYCLE_SECS: i64 = 600;
 
-/// What the rules are evaluated with: the settings' thresholds, renewal lead days and the
-/// Burning fast and Use it or lose it switches.
+/// What the rules are evaluated with: the settings' thresholds and the Burning fast and Use it or lose it switches.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
     pub thresholds: Vec<Percent>,
-    pub renewal_lead_days: u16,
     pub burning_fast: bool,
     pub use_it_or_lose_it: bool,
 }
@@ -36,7 +32,6 @@ impl Rules {
     pub fn from_settings(s: &Settings) -> Self {
         Self {
             thresholds: s.thresholds.clone(),
-            renewal_lead_days: s.renewal_lead_days,
             burning_fast: s.notify_burning_fast,
             use_it_or_lose_it: s.notify_use_it_or_lose_it,
         }
@@ -168,10 +163,6 @@ pub enum AlertKind {
     },
     /// A Usage Window had its Window Reset.
     WindowReset { window: String },
-    /// A Renewal Date is `days` days away (1 up to the lead days).
-    RenewalSoon { date: CivilDate, days: i64 },
-    /// A Renewal Date is today.
-    RenewalToday { date: CivilDate },
     /// The Account's login went from working to broken.
     LoginBroken,
     /// A Usage Window would run out before its Window Reset at the current pace.
@@ -199,9 +190,6 @@ impl Alert {
                 format!("{who} {window} passed {}%", threshold.value().round())
             }
             AlertKind::WindowReset { window } => format!("{who} {window} window reset"),
-            AlertKind::RenewalSoon { days: 1, .. } => format!("{who} renews tomorrow"),
-            AlertKind::RenewalSoon { days, .. } => format!("{who} renews in {days} days"),
-            AlertKind::RenewalToday { .. } => format!("{who} renews today"),
             AlertKind::LoginBroken => format!("{who} login broken"),
             AlertKind::BurningFast { window } => format!("{who} {window} burning fast"),
             AlertKind::UseItOrLoseIt { window, .. } => format!("{who} {window}: use it or lose it"),
@@ -215,9 +203,6 @@ impl Alert {
                 format!("{label}: {}% used", percent_used.value().round())
             }
             AlertKind::WindowReset { .. } => format!("{label}: usage starts again from empty"),
-            AlertKind::RenewalSoon { date, .. } | AlertKind::RenewalToday { date } => {
-                format!("{label}: Renewal Date {date}")
-            }
             AlertKind::LoginBroken => format!("{label}: sign in again to keep reading usage"),
             AlertKind::BurningFast { .. } => format!("{label}: may run out before the limit resets"),
             AlertKind::UseItOrLoseIt { percent_left, .. } => format!(
@@ -226,31 +211,6 @@ impl Alert {
             ),
         }
     }
-}
-
-/// A Renewal Date to remind about: a stored, shown Account's, with its label and Provider.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RenewalTarget {
-    pub account_id: String,
-    pub provider: ProviderId,
-    pub label: String,
-    pub schedule: RenewalSchedule,
-}
-
-/// The Renewal Dates of stored Accounts that are not hidden (hidden Accounts never notify).
-pub fn renewal_targets(renewals: &[RenewalDate], accounts: &[AccountRecord]) -> Vec<RenewalTarget> {
-    renewals
-        .iter()
-        .filter_map(|r| {
-            let a = accounts.iter().find(|a| a.id == r.account_id && !a.hidden)?;
-            Some(RenewalTarget {
-                account_id: a.id.as_str().to_owned(),
-                provider: a.provider,
-                label: a.label.clone(),
-                schedule: r.schedule,
-            })
-        })
-        .collect()
 }
 
 /// A Usage Window's last reading.
@@ -412,36 +372,6 @@ fn login_alert(last_working: Option<UnixTime>, a: &AccountSnapshot) -> Option<Al
     Some(alert(a, key, AlertKind::LoginBroken))
 }
 
-/// Rule: a Renewal Date 1 to N days away, and on the day: once each per renewal cycle.
-fn renewal_alerts(renewals: &[RenewalTarget], lead_days: u16, today: CivilDate) -> Vec<Alert> {
-    let mut out = Vec::new();
-    for r in renewals {
-        let Some(date) = r.schedule.next_on_or_after(today) else {
-            continue;
-        };
-        let days = today.days_until(date);
-        let id = part(&r.account_id);
-        let (key, kind) = if days == 0 {
-            (format!("renewal-day|{id}|{date}"), AlertKind::RenewalToday { date })
-        } else if days <= i64::from(lead_days) {
-            (
-                format!("renewal-soon|{id}|{date}"),
-                AlertKind::RenewalSoon { date, days },
-            )
-        } else {
-            continue;
-        };
-        out.push(Alert {
-            key: LedgerKey::Exact(key),
-            account_id: r.account_id.clone(),
-            provider: r.provider,
-            label: r.label.clone(),
-            kind,
-        });
-    }
-    out
-}
-
 impl Notifier {
     /// Rebuilt from the latest history sample of each Usage Window (every successful read stores
     /// one) and the last Snapshot: an Account with any successful read counts as working.
@@ -492,16 +422,10 @@ impl Notifier {
         }
     }
 
-    /// The events `snapshot` (on local day `today`) makes notify-worthy, and remembers its
-    /// readings. The same event always has the same ledger key; sending each once is the ledger's
-    /// job ([`notify_each`]). Pass only shown Accounts and their [`renewal_targets`].
-    pub fn observe(
-        &mut self,
-        snapshot: &Snapshot,
-        renewals: &[RenewalTarget],
-        rules: &Rules,
-        today: CivilDate,
-    ) -> Vec<Alert> {
+    /// The events `snapshot` makes notify-worthy, and remembers its readings. The same event
+    /// always has the same ledger key; sending each once is the ledger's job ([`notify_each`]).
+    /// Pass only shown Accounts.
+    pub fn observe(&mut self, snapshot: &Snapshot, rules: &Rules) -> Vec<Alert> {
         let now = snapshot.taken_at;
         let mut out = Vec::new();
         for a in &snapshot.accounts {
@@ -527,7 +451,6 @@ impl Notifier {
                 _ => {}
             }
         }
-        out.extend(renewal_alerts(renewals, rules.renewal_lead_days, today));
         out
     }
 }

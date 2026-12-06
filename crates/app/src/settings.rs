@@ -1,12 +1,12 @@
 //! The Settings window (docs/design.md, Settings window; tickets #22 and #23): Accounts (list,
-//! hide/show, rename, remove, Renewal Date, Add account sheet with Found on this Mac, Sign in and
-//! Proxy Hub), Alerts (thresholds, renewal lead days) and General (refresh interval, launch at
-//! login, Pinned Accounts). Every change saves at once to the state store; there is no Save button.
+//! hide/show, rename, remove, Add account sheet with Found on this Mac, Sign in and Proxy Hub),
+//! Alerts (thresholds) and General (refresh interval, launch at login, Pinned Accounts). Every
+//! change saves at once to the state store; there is no Save button.
 
 use headroom::hairline::{self, Ink, space, ty};
 use headroom_core::{
-    AccountId, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, CivilDate, PinRefused,
-    Recurrence, RefreshInterval, RenewalDate, RenewalSchedule, Settings, Store, TimeFormat, lead_days,
+    AccountId, AccountRecord, AccountSource, AccountStatus, AlertThresholds, Appearance, PinRefused, RefreshInterval,
+    Settings, Store, TimeFormat,
 };
 use rune::{App, AppSpec, Cx, El, TextEdit, Tx, WindowSpec, col, row, text, text_input};
 
@@ -48,13 +48,11 @@ struct Row {
     /// The plan, or the login error.
     detail: Option<String>,
     login_broken: bool,
-    renewal: Option<RenewalSchedule>,
 }
 
 /// An open inline editor on one Account row.
 enum Editing {
-    Rename(String, TextEdit),
-    Renewal(String, TextEdit, Recurrence, rune_headless::DatePickerState),
+    Rename(String, Box<TextEdit>),
     /// The remove confirmation for an in-app Account.
     Remove(String),
 }
@@ -179,7 +177,7 @@ fn init(tab: Tab) -> State {
     s
 }
 
-/// Reads Accounts, Renewal Dates and settings from the state store.
+/// Reads Accounts and settings from the state store.
 fn reload(s: &mut State) {
     let guard = lock(&ctx().store);
     let Some(store) = guard.as_ref() else {
@@ -207,7 +205,6 @@ fn reload(s: &mut State) {
 
 fn rows(store: &Store) -> Result<Vec<Row>, String> {
     let accounts = store.accounts().map_err(|e| e.to_string())?;
-    let renewals = store.renewals().map_err(|e| e.to_string())?;
     let snapshot = store.last_snapshot().map_err(|e| e.to_string())?;
     let mut rows: Vec<Row> = accounts
         .into_iter()
@@ -225,12 +222,10 @@ fn rows(store: &Store) -> Result<Vec<Row>, String> {
                 Some(AccountStatus::Disabled { reason }) => (Some(format!("Disabled: {reason}")), false),
                 None => (None, false),
             };
-            let renewal = renewals.iter().find(|r| r.account_id == record.id).map(|r| r.schedule);
             Row {
                 record,
                 detail,
                 login_broken,
-                renewal,
             }
         })
         .collect();

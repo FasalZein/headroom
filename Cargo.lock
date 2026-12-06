@@ -1379,7 +1379,6 @@ dependencies = [
 name = "headroom-core"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hegeltest",
  "minisign-verify",
  "rusqlite",

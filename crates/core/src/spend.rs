@@ -123,10 +123,11 @@ pub enum Answer {
 pub enum Spend {
     /// Reading which Reset Credits the Account has (reads only).
     Listing,
-    /// The confirm panel is open on `offers[selected]`; nothing is sent.
+    /// The listed Reset Credits, one row each; `selected` is the row whose Use opened the confirm
+    /// step (`None`: only the list shows). Nothing is sent.
     Armed {
         offers: Vec<Offer>,
-        selected: usize,
+        selected: Option<usize>,
     },
     /// The listing read failed or found nothing to spend.
     Unavailable {
@@ -159,8 +160,10 @@ pub enum SpendEvent {
     UseCredit,
     /// The Reset Credits the listing read found (or why it found none).
     Listed(Result<Vec<Offer>, Answer>),
-    /// The user picked another kind in the confirm panel.
+    /// The user pressed Use on the credit row `offers[i]`: its confirm step opens.
     Select(usize),
+    /// The user collapsed the credit list.
+    Collapse,
     /// The user pressed Reset now; `fresh` is used only when no pending spend is stored.
     Confirm { fresh: SpendKey },
     /// Cancel, Escape or OK.
@@ -208,7 +211,7 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
         }
         (None | Some(Done | Refused { .. } | Unavailable { .. }), E::UseCredit) => (Some(Listing), Effect::List),
         (Some(Listing), E::Listed(Ok(offers))) if !offers.is_empty() => {
-            (Some(Armed { offers, selected: 0 }), Effect::None)
+            (Some(Armed { offers, selected: None }), Effect::None)
         }
         (Some(Listing), E::Listed(Ok(_))) => (
             Some(Unavailable {
@@ -219,18 +222,38 @@ pub fn step(state: Option<Spend>, event: SpendEvent) -> (Option<Spend>, Effect) 
         (Some(Listing), E::Listed(Err(Answer::Refused(reason) | Answer::Unsettled(reason)))) => {
             (Some(Unavailable { reason }), Effect::None)
         }
-        (Some(Armed { offers, .. }), E::Select(i)) if i < offers.len() => {
-            (Some(Armed { offers, selected: i }), Effect::None)
-        }
-        (Some(Armed { mut offers, selected }), E::Confirm { fresh }) => send(Pending {
+        (Some(Armed { offers, .. }), E::Select(i)) if i < offers.len() => (
+            Some(Armed {
+                offers,
+                selected: Some(i),
+            }),
+            Effect::None,
+        ),
+        (
+            Some(Armed {
+                mut offers,
+                selected: Some(i),
+            }),
+            E::Confirm { fresh },
+        ) => send(Pending {
             key: fresh,
-            offer: offers.swap_remove(selected),
+            offer: offers.swap_remove(i),
         }),
+        // Cancel on a row's confirm step goes back to the list.
+        (
+            Some(Armed {
+                offers,
+                selected: Some(_),
+            }),
+            E::Cancel,
+        ) => (Some(Armed { offers, selected: None }), Effect::None),
         // Reset now or Try again on a stored pending spend: the same key and credit.
         (Some(Held { pending }), E::Confirm { .. } | E::Retry) | (Some(Failed { pending, .. }), E::Retry) => {
             send(pending)
         }
-        (Some(Listing | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Cancel) => (None, Effect::None),
+        (Some(Listing | Armed { .. } | Unavailable { .. } | Done | Refused { .. }), E::Cancel | E::Collapse) => {
+            (None, Effect::None)
+        }
         // Cancel on a spend that may have gone through keeps it stored and reads the credits again.
         (Some(Failed { pending, .. }), E::Cancel) => (Some(Held { pending }), Effect::ReadAgain),
         (Some(Spending { .. }), E::Answer(Answer::Done)) => (Some(Done), Effect::Clear),

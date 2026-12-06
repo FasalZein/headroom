@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # End-to-end flow for the Dashboard window (#24) on macOS against the fake Codex server, in light
 # and dark (HEADROOM_APPEARANCE, test-endpoints builds only):
-#   populated   one Codex Account, 5-hour 42% (refills in 3 h) and weekly 88% (refills in 4 d), a
-#               Renewal Date 13 days ahead; opened from the popup's Dashboard button. (The tray
+#   populated   one Codex Account, 5-hour 42% (refills in 3 h) and weekly 88% (refills in 4 d);
+#               opened from the popup's Dashboard button. (The tray
 #               menu's Open Dashboard is not driven here: a posted Control-click did not open the
 #               Rune tray menu on 2026-12-06 with several Headroom runs in the menu bar.)
 #               Expected metrics: "1 of 2 limits over 80%", Tightest: weekly 88% then 5-hour 42%,
-#               Next refills: 5-hour (3h 0m) then weekly, Renewals: Codex e2e… · 13d,
+#               Next refills: 5-hour (3h 0m) then weekly,
 #               Accounts: 1 account · 1 OK.
 #   live        the same window after the server answers 97% / 12% and the Dashboard's Refresh
 #               runs, without reopening: 5-hour 97% (critical) heads Tightest.
@@ -142,13 +142,7 @@ state() { # <name> <mode>
   case $1 in
   populated)
     control '{"status":200,"used":42,"weekly":88}'
-    export ROOT="$tmp/renew-$2"; start "$2" "$tmp/codex"
-    db="$ROOT/data/io.github.fasalzein.headroom/state.sqlite3"
-    for _ in $(seq 30); do [ -s "$db" ] && break; sleep 0.5; done
-    stop
-    # Entered two months back, monthly: the calendar shows this month's repeat (13 days ahead).
-    sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v-2m -v+13d +%F)', 'monthly')"
-    start "$2" "$tmp/codex"; unset ROOT
+    start "$2" "$tmp/codex"
     open_dash "$2"
     echo "e2e: windows after opening the Dashboard: $(windows)"
     echo "e2e: Dashboard opened count: $(grep -c "Dashboard opened" "$tmp/app.log" || true)"
@@ -175,7 +169,6 @@ state() { # <name> <mode>
         sqlite3 "$db" "INSERT OR REPLACE INTO usage_history VALUES ('codex:acct-e2e', '$w', $((t0 - m * 3600)), $(( 80 - m * 3 )), $((t0 + 3 * 86400)))"
       done
     done
-    sqlite3 "$db" "INSERT INTO renewal_dates VALUES ('codex:acct-e2e', '$(date -v+3d +%F)', 'monthly')"
     start "$2" "$tmp/codex"; unset ROOT; sleep 2
     shoot "$out/dashboard-history-$2.png"
     row_click 1; shoot "$out/dashboard-drawer-$2.png"

@@ -16,8 +16,6 @@ minisign-verify.workspace = true
 hegeltest.workspace = true
 # Differential reference for update version order.
 semver = "=1.0.28"
-# Differential reference for Renewal Date recurrence (month-end clamping).
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

@@ -22,8 +22,7 @@ seed() {
     ('claude:work@example.com','claude','signed_in','work@example.com',0),
     ('codex:acct-1','codex','detected','me@example.com',0),
     ('openrouter:key','openrouter','signed_in','OpenRouter key',0),
-    ('copilot:github.com/octocat','copilot','detected','octocat',1);
-    INSERT OR REPLACE INTO renewal_dates (account_id, date, recurrence) VALUES ('claude:work@example.com','2026-12-19','monthly');"
+    ('copilot:github.com/octocat','copilot','detected','octocat',1);"
 }
 run() { # appearance page
   isolated "$tmp/home" HEADROOM_APPEARANCE="$1" HEADROOM_TEST_SETTINGS="$2" \

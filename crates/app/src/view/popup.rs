@@ -130,11 +130,6 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                     .key(format!("acct-{k}-pinned"))
                     .single_line()
             }))
-            .children(a.renews.clone().map(|r| {
-                label(r, ty::SMALL, ink.muted)
-                    .key(format!("acct-{k}-renews"))
-                    .single_line()
-            }))
             // Secondary click: "Pin to menu bar" / "Unpin from menu bar". Where Rune has no native
             // menu (Linux) the click toggles the pin directly.
             .on_secondary_press(move |_: &mut S, at, tx| {
@@ -173,7 +168,7 @@ pub(super) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
         );
     }
     if a.reset_credits.is_some() || a.spend.is_some() {
-        c = c.child(credit_el::<S>(a, a.reset_credits, "Use credit", ink, &actions.credit));
+        c = c.child(credit_el::<S>(a, a.reset_credits, ink, &actions.credit));
     }
     c
 }

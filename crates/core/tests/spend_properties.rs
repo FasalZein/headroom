@@ -50,9 +50,15 @@ impl World {
         // the fresh key; Reset now or Try again on a stored pending spend sends it again under
         // its stored key.
         let must_send = match (&self.state, &event) {
-            (Some(Spend::Armed { offers, selected }), SpendEvent::Confirm { fresh }) => Some(Pending {
+            (
+                Some(Spend::Armed {
+                    offers,
+                    selected: Some(i),
+                }),
+                SpendEvent::Confirm { fresh },
+            ) => Some(Pending {
                 key: fresh.clone(),
-                offer: offers[*selected].clone(),
+                offer: offers[*i].clone(),
             }),
             (Some(Spend::Held { pending }), SpendEvent::Confirm { .. } | SpendEvent::Retry)
             | (Some(Spend::Failed { pending, .. }), SpendEvent::Retry) => {
@@ -160,7 +166,7 @@ fn never_a_second_key_while_a_spend_is_unsettled(tc: TestCase) {
     };
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(60));
     for _ in 0..steps {
-        let event = match tc.draw(gs::integers::<u8>().max_value(7)) {
+        let event = match tc.draw(gs::integers::<u8>().max_value(8)) {
             0 => SpendEvent::UseCredit,
             1 => {
                 if tc.draw(gs::booleans()) {
@@ -183,6 +189,7 @@ fn never_a_second_key_while_a_spend_is_unsettled(tc: TestCase) {
                 w.restart();
                 continue;
             }
+            7 => SpendEvent::Collapse,
             _ => SpendEvent::Answer(Answer::Unsettled("late".into())),
         };
         w.apply(&tc, event);
@@ -210,6 +217,46 @@ fn cancel_before_confirm_sends_nothing(tc: TestCase) {
         assert_eq!(e, Effect::None, "a cancelled panel produced {e:?}");
         s = next;
     }
+}
+
+// Requirement (one row per Reset Credit, each with Use behind the confirm step; spec #63): listing
+// the credits arms nothing, Reset now sends only the credit whose Use was pressed, and Cancel on
+// its confirm step goes back to the list with nothing sent.
+#[hegel::test(test_cases = 500)]
+fn reset_now_spends_only_the_row_whose_use_was_pressed(tc: TestCase) {
+    let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+    let offers: Vec<Offer> = (0..n)
+        .map(|i| Offer {
+            credit: format!("c{i}"),
+            ..offer(&tc)
+        })
+        .collect();
+    let (s, _) = step(None, SpendEvent::UseCredit);
+    let (s, _) = step(s, SpendEvent::Listed(Ok(offers.clone())));
+    let (s, e) = step(
+        s,
+        SpendEvent::Confirm {
+            fresh: SpendKey::new("k0").unwrap(),
+        },
+    );
+    assert_eq!(e, Effect::None, "Reset now with no row's Use pressed sent a spend");
+    let i = tc.draw(gs::integers::<usize>().max_value(n - 1));
+    let (s, _) = step(s, SpendEvent::Select(i));
+    let (s, e) = step(s, SpendEvent::Cancel);
+    assert_eq!(e, Effect::None, "Cancel on the confirm step produced {e:?}");
+    assert!(s.is_some(), "Cancel on the confirm step closed the list");
+    let j = tc.draw(gs::integers::<usize>().max_value(n - 1));
+    let (s, _) = step(s, SpendEvent::Select(j));
+    let key = SpendKey::new("k1").unwrap();
+    let (_, e) = step(s, SpendEvent::Confirm { fresh: key.clone() });
+    assert_eq!(
+        e,
+        Effect::Send(Pending {
+            key,
+            offer: offers[j].clone()
+        }),
+        "Reset now did not spend the chosen row's credit"
+    );
 }
 
 // Requirement: SpendKey::fresh always makes a key the Providers accept, and a new one each time.

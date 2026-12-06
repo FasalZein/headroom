@@ -4,7 +4,6 @@
 use chrono::{DateTime, Local, NaiveDate};
 use headroom::hairline::{self, Ink, Limit, label, space, ty};
 use headroom::limits::{self, Pace};
-use headroom_core::renewal::CivilDate;
 use headroom_core::{
     AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Balance, ProviderError,
     ProviderId, Snapshot, UnixTime, UsageReport,
@@ -43,10 +42,6 @@ pub struct Input<'a> {
     /// Provider order for the sections.
     pub order: &'a [ProviderId],
     pub now: UnixTime,
-    /// Each Account's next Renewal Date.
-    pub renewals: &'a [(String, CivilDate)],
-    /// Today in the local zone, for "Renews Dec 19 · 13d".
-    pub today: CivilDate,
     /// 24-hour clock (system setting).
     pub h24: bool,
     /// Providers whose sign-in Headroom can start (Settings → Add account).
@@ -88,8 +83,6 @@ pub struct AccountView {
     pub id: String,
     pub label: String,
     pub plan: Option<String>,
-    /// "Renews Dec 19 · 13d".
-    pub renews: Option<String>,
     pub notice: Option<Notice>,
     pub limits: Vec<Limit>,
     pub balances: Vec<String>,
@@ -107,11 +100,11 @@ pub struct AccountView {
 pub enum SpendView {
     /// Reading the Account's Reset Credits.
     Listing,
-    /// The confirm panel; `kinds` lists the kinds to pick from when there is more than one.
-    Armed {
-        question: String,
-        kinds: Vec<String>,
-        selected: usize,
+    /// The expanded list: one row per Reset Credit, each with Use. `confirm` is the row whose Use
+    /// opened the confirm step and its question.
+    Credits {
+        rows: Vec<CreditRow>,
+        confirm: Option<(usize, String)>,
     },
     Resetting {
         question: String,
@@ -130,6 +123,13 @@ pub enum SpendView {
     Refused {
         text: String,
     },
+}
+
+/// One Reset Credit in the expanded list: its kind ("weekly") and expiry ("Mar 5, 14:00").
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreditRow {
+    pub kind: String,
+    pub expires: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,14 +176,16 @@ pub struct CreditActions {
     pub cancel: fn(&str),
     pub confirm: fn(&str),
     pub retry: fn(&str),
+    /// Use on credit row i: opens its confirm step.
     pub select: fn(&str, usize),
+    /// Collapses the expanded credit list.
+    pub collapse: fn(&str),
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Header, Input, as_stored, model};
     use headroom::limits::Level;
-    use headroom_core::renewal::CivilDate;
     use headroom_core::{
         AccountId, AccountRecord, AccountSnapshot, AccountSource, AccountStatus, AlertThresholds, Percent, ProviderId,
         Snapshot, UnixTime, UsageReport, UsageWindow,
@@ -243,8 +245,6 @@ mod tests {
             order: &[ProviderId::Codex],
             now: UnixTime(now),
             broken_since: &|_| None,
-            renewals: &[],
-            today: CivilDate::new(2026, 12, 6).expect("valid"),
             h24: true,
             sign_in: &[],
             thresholds: AlertThresholds::DEFAULT,
@@ -338,8 +338,6 @@ mod tests {
             order: &[ProviderId::Claude],
             now: UnixTime(now),
             broken_since: &|_| None,
-            renewals: &[],
-            today: CivilDate::new(2026, 12, 6).expect("valid"),
             h24: true,
             sign_in: &[],
             thresholds: t,

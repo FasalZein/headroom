@@ -13,11 +13,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, SecondsFormat};
-use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, CivilDate, ProviderError, Snapshot, UnixTime};
+use headroom_core::{AccountSnapshot, AccountSource, AccountStatus, ProviderError, Snapshot, UnixTime};
 use serde::{Deserialize, Serialize};
 
 /// The schema version every feed file carries. Bump it on any breaking change.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The feed file's name inside the app data directory.
 pub const FILE_NAME: &str = "usage-feed.json";
@@ -40,8 +40,6 @@ pub struct FeedAccount {
     pub source: FeedSource,
     /// Subscription name where the Provider reports it.
     pub subscription: Option<String>,
-    /// The next Renewal Date (RFC 3339 full-date, such as `2026-12-19`) when the user set one.
-    pub renewal_date: Option<String>,
     pub status: FeedStatus,
     /// Last successful read, RFC 3339 UTC; null when this Account has no successful read.
     pub last_read_at: Option<String>,
@@ -67,8 +65,6 @@ pub struct FeedBalance {
 /// What the local state store adds to a Snapshot, keyed by Account id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stored {
-    /// Each Account's next Renewal Date on or after today.
-    pub renewals: Vec<(String, CivilDate)>,
     /// Each Account's last successful read, kept across failed reads.
     pub last_reads: Vec<(String, UnixTime)>,
 }
@@ -136,8 +132,7 @@ impl Feed {
         Self::with_store(snapshot, &Stored::default(), now)
     }
 
-    /// The feed for `snapshot` with each Account's next Renewal Date and its last successful read
-    /// from the state store (`stored`), generated at `now`.
+    /// The feed for `snapshot` with each Account's last successful read from the state store (`stored`), generated at `now`.
     pub fn with_store(snapshot: &Snapshot, stored: &Stored, now: UnixTime) -> Result<Self, TimeOutOfRange> {
         Ok(Self {
             schema_version: SCHEMA_VERSION,
@@ -206,11 +201,6 @@ fn account(a: &AccountSnapshot, taken_at: UnixTime, stored: &Stored) -> Result<F
             AccountSource::ProxyHub => FeedSource::ProxyHub,
         },
         subscription: report.and_then(|r| r.subscription.clone()),
-        renewal_date: stored
-            .renewals
-            .iter()
-            .find(|(id, _)| *id == a.id)
-            .map(|(_, d)| d.to_string()),
         status,
         last_read_at: last_read.map(rfc3339).transpose()?,
         windows,

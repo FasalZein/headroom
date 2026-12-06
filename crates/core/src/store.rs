@@ -1,6 +1,6 @@
 //! The local state store: one SQLite database in the OS app data directory with a schema
 //! version (`PRAGMA user_version`) and forward migrations. It holds non-secret state only:
-//! Accounts, Renewal Dates, settings, the last Snapshot, the notification ledger and usage
+//! Accounts, settings, the last Snapshot, the notification ledger and usage
 //! history samples. Tokens and keys never go here (spec, "Local state store").
 
 use std::fmt;
@@ -13,7 +13,6 @@ use crate::update::{Channel, Version};
 use crate::account::{AccountId, AccountRecord, AccountSource};
 use crate::provider::ProviderId;
 use crate::proxy_hub::HubUrl;
-use crate::renewal::{CivilDate, Recurrence, RenewalSchedule};
 use crate::snapshot::{AccountStatus, Snapshot};
 use crate::usage::{Percent, UnixTime};
 
@@ -107,6 +106,23 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE settings ADD COLUMN notify_burning_fast INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE settings ADD COLUMN notify_use_it_or_lose_it INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE settings ADD COLUMN time_format TEXT NOT NULL DEFAULT 'auto';",
+    // 13: display preferences (OpenUsage parity): reset and amount display, Default Tab, Privacy
+    // Mode, Unify Accounts per Provider. No row: the defaults.
+    "CREATE TABLE display_prefs (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        reset_display TEXT NOT NULL,
+        amount_display TEXT NOT NULL,
+        default_tab TEXT NOT NULL,
+        privacy_mode INTEGER NOT NULL,
+        unify_claude INTEGER NOT NULL,
+        unify_codex INTEGER NOT NULL
+    );",
+    // 14: Renewal Dates removed (owner decision): their table, their lead-days setting and their
+    // notification ledger keys (`renewal-soon|…`, `renewal-day|…`).
+    "DROP TABLE renewal_dates;
+    ALTER TABLE settings DROP COLUMN renewal_lead_days;
+    DELETE FROM notification_ledger
+     WHERE substr(event_key, 1, 13) = 'renewal-soon|' OR substr(event_key, 1, 12) = 'renewal-day|';",
 ];
 
 /// The schema version this build writes.
@@ -331,8 +347,6 @@ pub struct Settings {
     pub refresh_interval: RefreshInterval,
     /// Usage Window percentages that trigger a notification (default 80 and 95).
     pub thresholds: Vec<Percent>,
-    /// Days before a Renewal Date that its notification comes (default 3).
-    pub renewal_lead_days: u16,
     pub launch_at_login: bool,
     pub linux_popup_corner: PopupCorner,
     /// Days usage history samples are kept (default 90).
@@ -352,7 +366,6 @@ impl Default for Settings {
         Self {
             refresh_interval: RefreshInterval(300),
             thresholds: vec![pct(80.0), pct(95.0)],
-            renewal_lead_days: 3,
             launch_at_login: false,
             linux_popup_corner: PopupCorner::TopRight,
             history_retention_days: 90,
@@ -363,13 +376,6 @@ impl Default for Settings {
             time_format: TimeFormat::Auto,
         }
     }
-}
-
-/// A Subscription's Renewal Date, kept per Account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenewalDate {
-    pub account_id: AccountId,
-    pub schedule: RenewalSchedule,
 }
 
 /// One Usage Window's percent at one successful read.
@@ -498,7 +504,7 @@ impl Store {
         }
     }
 
-    /// Removes the Account with its Renewal Date, history and notification ledger entries (signed
+    /// Removes the Account with its history and notification ledger entries (signed
     /// in again, it is notified as a new Account).
     ///
     /// Its pending Reset Credit spend stays: a row there is a request that may have reached the
@@ -508,7 +514,6 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(sql("begin remove account"))?;
         for stmt in [
             "DELETE FROM accounts WHERE id = ?1",
-            "DELETE FROM renewal_dates WHERE account_id = ?1",
             "DELETE FROM usage_history WHERE account_id = ?1",
         ] {
             tx.execute(stmt, [id.as_str()]).map_err(sql("remove account"))?;
@@ -620,55 +625,6 @@ impl Store {
         Ok(out)
     }
 
-    // Renewal Dates
-
-    pub fn set_renewal(&self, r: &RenewalDate) -> Result<(), StoreError> {
-        self.conn
-            .execute(
-                "INSERT INTO renewal_dates (account_id, date, recurrence) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (account_id) DO UPDATE SET date = ?2, recurrence = ?3",
-                params![
-                    r.account_id.as_str(),
-                    r.schedule.anchor.to_string(),
-                    r.schedule.recurrence.key()
-                ],
-            )
-            .map_err(sql("set renewal date"))?;
-        Ok(())
-    }
-
-    pub fn clear_renewal(&self, id: &AccountId) -> Result<(), StoreError> {
-        self.conn
-            .execute("DELETE FROM renewal_dates WHERE account_id = ?1", [id.as_str()])
-            .map_err(sql("clear renewal date"))?;
-        Ok(())
-    }
-
-    /// Every Renewal Date, ordered by Account id.
-    pub fn renewals(&self) -> Result<Vec<RenewalDate>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT account_id, date, recurrence FROM renewal_dates ORDER BY account_id")
-            .map_err(sql("list renewal dates"))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-            })
-            .map_err(sql("list renewal dates"))?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, date, rec) = row.map_err(sql("list renewal dates"))?;
-            out.push(RenewalDate {
-                account_id: AccountId::new(id),
-                schedule: RenewalSchedule {
-                    anchor: CivilDate::parse(&date).map_err(|_| bad("renewal_dates.date", &date))?,
-                    recurrence: Recurrence::from_key(&rec).ok_or_else(|| bad("renewal_dates.recurrence", &rec))?,
-                },
-            });
-        }
-        Ok(out)
-    }
-
     // Reset Credit spends
 
     /// Stores the Account's pending spend before its request is sent; an existing one is kept
@@ -756,7 +712,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
+                "SELECT refresh_interval_secs, thresholds, launch_at_login,
                         linux_popup_corner, history_retention_days, appearance, popup_shortcut,
                         notify_burning_fast, notify_use_it_or_lose_it, time_format
                  FROM settings WHERE id = 1",
@@ -765,26 +721,24 @@ impl Store {
                     Ok((
                         r.get::<_, u32>(0)?,
                         r.get::<_, String>(1)?,
-                        r.get::<_, u16>(2)?,
-                        r.get::<_, bool>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, u16>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        (r.get::<_, bool>(8)?, r.get::<_, bool>(9)?, r.get::<_, String>(10)?),
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, u16>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        (r.get::<_, bool>(7)?, r.get::<_, bool>(8)?, r.get::<_, String>(9)?),
                     ))
                 },
             )
             .optional()
             .map_err(sql("read settings"))?;
-        let Some((interval, thresholds, lead, login, corner, retention, appearance, shortcut, more)) = row else {
+        let Some((interval, thresholds, login, corner, retention, appearance, shortcut, more)) = row else {
             return Ok(Settings::default());
         };
         Ok(Settings {
             refresh_interval: RefreshInterval::from_secs(interval)
                 .ok_or_else(|| bad("settings.refresh_interval_secs", interval))?,
             thresholds: serde_json::from_str(&thresholds).map_err(|_| bad("settings.thresholds", &thresholds))?,
-            renewal_lead_days: lead,
             launch_at_login: login,
             linux_popup_corner: PopupCorner::from_key(&corner)
                 .ok_or_else(|| bad("settings.linux_popup_corner", &corner))?,
@@ -801,18 +755,17 @@ impl Store {
         let thresholds = serde_json::to_string(&s.thresholds).map_err(|e| bad("settings.thresholds", e))?;
         self.conn
             .execute(
-                "INSERT INTO settings (id, refresh_interval_secs, thresholds, renewal_lead_days, launch_at_login,
+                "INSERT INTO settings (id, refresh_interval_secs, thresholds, launch_at_login,
                                        linux_popup_corner, history_retention_days, appearance, popup_shortcut,
                                        notify_burning_fast, notify_use_it_or_lose_it, time_format)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET refresh_interval_secs = ?1, thresholds = ?2,
-                   renewal_lead_days = ?3, launch_at_login = ?4, linux_popup_corner = ?5,
-                   history_retention_days = ?6, appearance = ?7, popup_shortcut = ?8,
-                   notify_burning_fast = ?9, notify_use_it_or_lose_it = ?10, time_format = ?11",
+                   launch_at_login = ?3, linux_popup_corner = ?4,
+                   history_retention_days = ?5, appearance = ?6, popup_shortcut = ?7,
+                   notify_burning_fast = ?8, notify_use_it_or_lose_it = ?9, time_format = ?10",
                 params![
                     s.refresh_interval.secs(),
                     thresholds,
-                    s.renewal_lead_days,
                     s.launch_at_login,
                     s.linux_popup_corner.key(),
                     s.history_retention_days,
@@ -824,6 +777,61 @@ impl Store {
                 ],
             )
             .map_err(sql("save settings"))?;
+        Ok(())
+    }
+
+    /// The saved display preferences, or the defaults when none were saved.
+    pub fn display_prefs(&self) -> Result<crate::display::DisplayPrefs, StoreError> {
+        use crate::display::{AmountDisplay, DefaultTab, DisplayPrefs, ResetDisplay, Unify};
+        let row = self
+            .conn
+            .query_row(
+                "SELECT reset_display, amount_display, default_tab, privacy_mode, unify_claude, unify_codex
+                 FROM display_prefs WHERE id = 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, bool>(4)?,
+                        r.get::<_, bool>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql("read display prefs"))?;
+        let Some((reset, amount, tab, privacy_mode, claude, codex)) = row else {
+            return Ok(DisplayPrefs::default());
+        };
+        Ok(DisplayPrefs {
+            reset: ResetDisplay::from_key(&reset).ok_or_else(|| bad("display_prefs.reset_display", &reset))?,
+            amount: AmountDisplay::from_key(&amount).ok_or_else(|| bad("display_prefs.amount_display", &amount))?,
+            default_tab: DefaultTab::from_key(&tab).ok_or_else(|| bad("display_prefs.default_tab", &tab))?,
+            privacy_mode,
+            unify: Unify { claude, codex },
+        })
+    }
+
+    pub fn save_display_prefs(&self, p: &crate::display::DisplayPrefs) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO display_prefs (id, reset_display, amount_display, default_tab, privacy_mode,
+                                            unify_claude, unify_codex)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET reset_display = ?1, amount_display = ?2, default_tab = ?3,
+                   privacy_mode = ?4, unify_claude = ?5, unify_codex = ?6",
+                params![
+                    p.reset.key(),
+                    p.amount.key(),
+                    p.default_tab.key(),
+                    p.privacy_mode,
+                    p.unify.claude,
+                    p.unify.codex
+                ],
+            )
+            .map_err(sql("save display prefs"))?;
         Ok(())
     }
 

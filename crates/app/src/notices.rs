@@ -6,10 +6,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
-use chrono::{Datelike, Local};
+use chrono::Local;
 use headroom::keychain::BUNDLE_ID;
-use headroom_core::notify::{Alert, Notifier, Rules, notify_each, renewal_targets};
-use headroom_core::{CivilDate, Snapshot, Store, UnixTime};
+use headroom_core::notify::{Alert, Notifier, Rules, notify_each};
+use headroom_core::{Snapshot, Store, UnixTime};
 
 /// The user-info key a notification carries its Account id under.
 const ACCOUNT: &str = "account";
@@ -50,19 +50,10 @@ pub fn after_read(notifier: &Mutex<Notifier>, store: &Store, shown: &Snapshot) {
         Ok(s) => s,
         Err(e) => return eprintln!("headroom: notifications skipped: {e}"),
     };
-    let renewals = match (store.renewals(), store.accounts()) {
-        (Ok(r), Ok(accounts)) => renewal_targets(&r, &accounts),
-        (Err(e), _) | (_, Err(e)) => return eprintln!("headroom: notifications skipped: {e}"),
-    };
-    let Some(today) = local_today() else {
-        return eprintln!("headroom: notifications skipped: the local date is out of range");
-    };
-    let alerts = notifier.lock().unwrap_or_else(|e| e.into_inner()).observe(
-        shown,
-        &renewals,
-        &Rules::from_settings(&settings),
-        today,
-    );
+    let alerts = notifier
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe(shown, &Rules::from_settings(&settings));
     if let Err(e) = notify_each(store, alerts, now(), &mut post) {
         eprintln!("headroom: notifications stopped: {e}");
     }
@@ -87,11 +78,6 @@ fn post(a: &Alert) {
         a.title(),
         a.body()
     );
-}
-
-fn local_today() -> Option<CivilDate> {
-    let d = Local::now().date_naive();
-    CivilDate::new(d.year(), u8::try_from(d.month()).ok()?, u8::try_from(d.day()).ok()?).ok()
 }
 
 fn now() -> UnixTime {
