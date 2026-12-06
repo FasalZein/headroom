@@ -89,13 +89,19 @@ fn post(a: &Alert, privacy: bool) {
     a.key.text().hash(&mut h);
     let tag = format!("headroom-{:016x}", h.finish());
     let (title, body) = banner(a, privacy);
-    let n = rune_notify::Notification::new(tag.clone(), title)
-        .body(body)
+    let n = rune_notify::Notification::new(tag.clone(), title.clone())
+        .body(body.clone())
         .info(ACCOUNT, a.account_id.clone());
     let posted = rune_notify::post(&n);
-    // Test builds (fake Accounts only): the ledger key, which e2e-notify checks.
+    // Test builds (fake Accounts only): the ledger key, post's return and the banner text, which
+    // e2e-notify and e2e-pace-alerts check (whether the OS shows it is the permission line).
     #[cfg(feature = "test-endpoints")]
-    eprintln!("headroom: test notification {}", a.key.text());
+    eprintln!(
+        "headroom: test notification {} posted={posted} title={title:?} body={body:?}",
+        a.key.text()
+    );
+    #[cfg(not(feature = "test-endpoints"))]
+    let _ = (&title, &body);
     // The log names the tag and the kind, not the ledger key, label or body (they can hold the
     // Account's name or e-mail).
     eprintln!(

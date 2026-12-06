@@ -8,7 +8,8 @@ Each GET /backend-api/wham/usage reads <dir>/control.json, such as
 "<unix time> <path> <status>" to <dir>/requests.log. "shape": "changed" answers 200 with a body
 that lacks rate_limit's windows' fields (a changed response shape). "delay" (seconds) holds the
 answer back; "primary_reset_in" (seconds, default 3 h) sets the first window's Window Reset, or
-"reset_at" (unix time) fixes it.
+"reset_at" (unix time) fixes it; "weekly" (percent used) and "weekly_reset_at" (unix time, default
+4 days ahead) do the same for the second window.
 
 Reset Credits (ticket #27): "credits" (count) adds rate_limit_reset_credits to wham/usage and
 answers GET .../wham/rate-limit-reset-credits with that many credits (credit_0 … credit_<n-1>,
@@ -110,7 +111,7 @@ class H(BaseHTTPRequestHandler):
                     "primary_window": {"used_percent": c.get("used", 0), "limit_window_seconds": 18000,
                                        "reset_at": int(c.get("reset_at", now + int(c.get("primary_reset_in", 3 * 3600))))},
                     "secondary_window": {"used_percent": c.get("weekly", 5), "limit_window_seconds": 604800,
-                                         "reset_at": now + 4 * 86400},
+                                         "reset_at": int(c.get("weekly_reset_at", now + 4 * 86400))},
                 },
             }
             if "credits" in c:
