@@ -74,6 +74,8 @@ struct Popup {
     last_ok: Vec<view::LastOk>,
     /// The Account a clicked notification is about: listed first in its Provider.
     focus: Option<String>,
+    /// Whether the popup has had focus since it last opened: a blur closes it only after that.
+    popup_focus: PopupFocus,
     /// Login-broken Accounts with the time their login stopped working.
     broken_since: Vec<(String, UnixTime)>,
     /// Each Account's next Renewal Date (state store).
@@ -142,6 +144,7 @@ fn init() -> Popup {
         next_due: None,
         interval,
         focus: None,
+        popup_focus: PopupFocus::Opened,
         broken_since: Vec::new(),
         renewals: Vec::new(),
         schedules: Vec::new(),
@@ -896,7 +899,35 @@ fn status_word(status: &headroom_core::AccountStatus) -> String {
     }
 }
 
-fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
+/// The popup's focus since it last opened. On X11 with no activation token a window manager may
+/// map the popup without focus and report it unfocused; that blur must not close it, or the popup
+/// unmaps as soon as it maps (seen under openbox, #19). A blur after it had focus closes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupFocus {
+    /// Opened, not focused yet.
+    Opened,
+    /// Has had focus since it opened.
+    Focused,
+}
+
+impl PopupFocus {
+    /// Applies a native focus transition; true when the popup must close (a blur after focus).
+    fn on_focus(&mut self, focused: bool) -> bool {
+        match (focused, *self) {
+            (true, _) => {
+                *self = PopupFocus::Focused;
+                false
+            }
+            (false, PopupFocus::Focused) => true,
+            (false, PopupFocus::Opened) => false,
+        }
+    }
+}
+
+/// Opens the popup. `token`: the activation token the tray host forwarded with the click
+/// (`ProvideXdgActivationToken`), so the window manager lets the popup take focus.
+fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32, token: Option<String>) {
+    app.update(|s, _| s.popup_focus = PopupFocus::Opened);
     match rect {
         Some(rect) => {
             let icon = place::Rect::from_xywh(rect);
@@ -951,8 +982,18 @@ fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32) {
             },
         ),
     }
-    eprintln!("headroom: popup opened, tray rect {rect:?}");
-    app.open();
+    eprintln!(
+        "headroom: popup opened, tray rect {rect:?}, activation token {}",
+        if token.is_some() { "forwarded" } else { "none" }
+    );
+    match token {
+        Some(token) => app.activate(token),
+        None => {
+            app.open();
+            // No token: ask for focus too (X11 _NET_ACTIVE_WINDOW); a blur before focus keeps it open.
+            app.focus();
+        }
+    }
     start_round(Trigger::PopupOpen);
 }
 
@@ -1042,8 +1083,10 @@ fn main() {
         .accessory()
         .fit_content_height()
         .configured_options(options)
-        .on_focus(|_, focused, tx| {
-            if !focused {
+        .on_focus(|s, focused, tx| {
+            let close = s.popup_focus.on_focus(focused);
+            eprintln!("headroom: popup focus {focused}, {:?}, close {close}", s.popup_focus);
+            if close {
                 tx.close_window();
             }
         });
@@ -1068,7 +1111,7 @@ fn main() {
         let c = ctx();
         c.app.update(move |s, _| s.focus = Some(id));
         let rect = lock(&c.trays).first().and_then(|(_, t)| t.rect());
-        open_popup(&c.app, rect, scale);
+        open_popup(&c.app, rect, scale, None);
     });
     // Test builds: open the Dashboard at launch (dark-mode e2e runs, where the opaque test popup
     // never fades in).
@@ -1150,9 +1193,13 @@ fn build_trays(targets: Vec<TrayTarget>) {
                 TrayEvent::Menu(id) if id == "refresh" => start_round(Trigger::RefreshNow),
                 TrayEvent::Menu(id) if id == "dashboard" => open_dashboard(),
                 TrayEvent::Menu(id) if id == "settings" => open_settings(),
-                TrayEvent::Activate { .. } | TrayEvent::Menu(_) => {
+                TrayEvent::Activate { token } => {
                     let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
-                    open_popup(&c.app, rect, scale());
+                    open_popup(&c.app, rect, scale(), token);
+                }
+                TrayEvent::Menu(_) => {
+                    let rect = lock(&c.trays).get(i).and_then(|(_, t)| t.rect());
+                    open_popup(&c.app, rect, scale(), None);
                 }
                 _ => {}
             }
@@ -1246,6 +1293,27 @@ mod tests {
 
     // Requirement (docs/design.md, Tray: "No accounts: one meter item, empty"): with no Account
     // stored, the default Pinned providers mode shows one item, not two stand-in Providers.
+    // Requirement (#19, Linux popup): after the popup opens, a blur closes it only when a focus came
+    // before it; a blur while it was never focused (X11 map without focus) keeps it open.
+    #[hegel::test(test_cases = 300)]
+    fn popup_closes_only_on_blur_after_focus(tc: hegel::TestCase) {
+        let events: Vec<bool> = tc.draw(hegel::generators::vecs(hegel::generators::booleans()).max_size(12));
+        let mut state = PopupFocus::Opened;
+        let mut seen_focus = false;
+        for focused in events {
+            let close = state.on_focus(focused);
+            assert_eq!(
+                close,
+                !focused && seen_focus,
+                "event {focused} after focus seen {seen_focus}"
+            );
+            seen_focus |= focused;
+            if close {
+                break;
+            }
+        }
+    }
+
     #[test]
     fn no_accounts_one_tray_item() {
         assert_eq!(
