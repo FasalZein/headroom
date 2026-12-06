@@ -50,6 +50,8 @@ pub struct Input<'a> {
     pub thresholds: AlertThresholds,
     /// Reset and amount formats, Privacy Mode (`headroom::interact`).
     pub prefs: headroom_core::display::DisplayPrefs,
+    /// Pinned Account ids (Priority's Pinned section).
+    pub pinned: &'a [String],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,9 +158,39 @@ pub struct Model {
     /// The display preferences: the footer menu shows Privacy Mode checked, the Provider menu the
     /// Unify switch.
     pub prefs: headroom_core::display::DisplayPrefs,
+    /// The tab shown: the Default Tab until the segmented control picks the other.
+    pub tab: headroom_core::display::DefaultTab,
+    pub priority: Priority,
 }
 
-/// Actions the popup's controls run.
+/// One limit row of the Priority tab: "Claude Work" above the row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PriorityRow {
+    pub key: String,
+    pub account_id: String,
+    /// Provider and Account name (redacted under Privacy Mode).
+    pub who: String,
+    pub limit: Limit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrioritySection {
+    pub title: &'static str,
+    pub rows: Vec<PriorityRow>,
+}
+
+/// The Priority tab: sections from `priority::board`, then All clear, Needs attention, Used up.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Priority {
+    /// Pinned, Running out, Use it or lose it (non-empty ones).
+    pub sections: Vec<PrioritySection>,
+    pub all_clear: bool,
+    /// (who, why) per Account that needs attention.
+    pub notices: Vec<(String, String)>,
+    pub used_up: Vec<PriorityRow>,
+    /// The whole tab's line when nothing can be listed.
+    pub empty: Option<&'static str>,
+}
 pub struct Actions {
     pub refresh: fn(),
     /// Starts Headroom's sign-in for a Provider (the tray menu's Add account).
@@ -178,6 +210,8 @@ pub struct Actions {
     pub account: fn(&str, headroom::interact::AccountAction),
     /// A Provider header menu pick.
     pub provider: fn(ProviderId, headroom::interact::ProviderAction),
+    /// The segmented control: show this tab now.
+    pub tab: fn(headroom_core::display::DefaultTab),
     pub update: UpdateActions,
 }
 
@@ -256,6 +290,7 @@ mod tests {
             sign_in: &[],
             thresholds: AlertThresholds::DEFAULT,
             prefs,
+            pinned: &[],
         });
         let a = &m.sections[0].accounts[0];
         let want = headroom::display::row_text(&w, UnixTime(now), prefs.reset, prefs.amount, &chrono::Local, true);
@@ -265,6 +300,27 @@ mod tests {
         assert_eq!(l.reset, want.reset);
         assert_eq!(l.reset_tip, want.reset_tooltip);
         assert_eq!(a.label == headroom::privacy::MASK, prefs.privacy_mode, "{}", a.label);
+        // Priority tab (priority::board): a limit at or past warn is under Running out, a used-up
+        // one under Used up, and its row names the Account (masked under Privacy Mode).
+        let pri = &m.priority;
+        let titles: Vec<&str> = pri.sections.iter().map(|s| s.title).collect();
+        let order = ["Pinned", "Running out", "Use it or lose it"];
+        assert!(
+            titles
+                .windows(2)
+                .all(|t| order.iter().position(|o| *o == t[0]) < order.iter().position(|o| *o == t[1]))
+        );
+        let all_rows: Vec<&super::PriorityRow> =
+            pri.sections.iter().flat_map(|s| &s.rows).chain(&pri.used_up).collect();
+        if (100.0 - pct).round() <= 0.0 {
+            assert_eq!(pri.used_up.len(), 1, "{pri:?}");
+        } else if pct >= f64::from(AlertThresholds::DEFAULT.warn()) {
+            assert_eq!(titles, ["Running out"], "{pri:?}");
+        }
+        for r in &all_rows {
+            assert_eq!(r.account_id, "codex:a");
+            assert_eq!(r.who.contains("a@example.com"), !prefs.privacy_mode, "{}", r.who);
+        }
         if prefs.privacy_mode {
             // No name anywhere in the popup, the header's next refill included.
             assert!(!format!("{m:?}").contains("a@example.com"), "{m:?}");
@@ -327,6 +383,7 @@ mod tests {
             sign_in: &[],
             thresholds: AlertThresholds::DEFAULT,
             prefs: DisplayPrefs::default(),
+            pinned: &[],
         });
         let limits = &m.sections[0].accounts[0].limits;
         assert_eq!(limits.len(), windows.len());
@@ -421,6 +478,7 @@ mod tests {
             sign_in: &[],
             thresholds: t,
             prefs: DisplayPrefs::default(),
+            pinned: &[],
         });
         // A window is current until its reset time has come (a reset at now has passed).
         let current = |reset: &Option<i64>| reset.is_none_or(|r| r > now);

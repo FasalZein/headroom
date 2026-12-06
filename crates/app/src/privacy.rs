@@ -1,51 +1,10 @@
-//! Privacy Mode (OpenUsage `HideFromScreenShareSetting`, docs/spec.md): while it is on and the
-//! screen is being shared or recorded, every view model shows no Account names or e-mails and the
-//! tray shows no names. `redact` is the one redaction function the view models call.
-
-use std::sync::atomic::{AtomicBool, Ordering};
+//! Privacy Mode (OpenUsage `HideFromScreenShareSetting`, docs/spec.md): a manual switch on every OS
+//! (owner decision 2026-12-06: no screen-share detection). While it is on, every view model shows no
+//! Account names or e-mails and the tray shows no names. `redact` is the one redaction function the
+//! view models call (through `interact::shown_name` / `card_name`).
 
 /// What a redacted name or e-mail reads.
 pub const MASK: &str = "•••";
-
-/// Is anything capturing the screen right now?
-pub trait ScreenShare: Send + Sync {
-    fn is_screen_shared(&self) -> bool;
-}
-
-/// The system probe. OpenUsage reads macOS's window-server flag `SLSIsScreenWatcherPresent`
-/// (falling back to `CGSIsScreenWatcherPresent`) through `dlsym`; that needs `unsafe`, which
-/// this workspace forbids (`unsafe_code = "forbid"`), and Rune has no capture API at the pinned
-/// rev. Windows and Linux offer no general signal either. So for now it always answers false:
-/// Privacy Mode then never applies by itself (docs/spec.md, open question).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemScreenShare;
-
-impl ScreenShare for SystemScreenShare {
-    fn is_screen_shared(&self) -> bool {
-        false
-    }
-}
-
-/// A switchable fake for tests.
-#[derive(Debug, Default)]
-pub struct FakeScreenShare(pub AtomicBool);
-
-impl FakeScreenShare {
-    pub fn set(&self, shared: bool) {
-        self.0.store(shared, Ordering::SeqCst);
-    }
-}
-
-impl ScreenShare for FakeScreenShare {
-    fn is_screen_shared(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-/// Whether redaction applies now: Privacy Mode on and the screen shared.
-pub fn applies(privacy_mode: bool, screen: &dyn ScreenShare) -> bool {
-    privacy_mode && screen.is_screen_shared()
-}
 
 /// Every whitespace-separated word holding an `@` becomes `MASK`, so no e-mail address
 /// survives, whatever surrounds it.
@@ -127,16 +86,5 @@ mod tests {
         let plain = tc.draw(gs::text().max_size(20)).replace('@', "");
         assert_eq!(redact(&plain, false, true), plain);
         assert_eq!(redact(&name, false, false), name);
-    }
-
-    // Requirement (docs/spec.md, Privacy Mode): it applies only while on and the screen is shared.
-    #[test]
-    fn applies_only_while_on_and_shared() {
-        let fake = FakeScreenShare::default();
-        assert!(!applies(true, &fake));
-        fake.set(true);
-        assert!(applies(true, &fake));
-        assert!(!applies(false, &fake));
-        assert!(!applies(true, &SystemScreenShare));
     }
 }

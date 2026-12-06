@@ -95,6 +95,8 @@ struct Popup {
     popup_focus: PopupFocus,
     /// Login-broken Accounts with the time their login stopped working.
     broken_since: Vec<(String, UnixTime)>,
+    /// The tab the segmented control picked since the popup opened; None: the Default Tab.
+    tab: Option<headroom_core::display::DefaultTab>,
     /// Usage history samples of the last 31 days (state store), for the Dashboard charts.
     history: headroom::history::Index,
     /// The Dashboard limit row whose drawer is open: Account id and Usage Window index.
@@ -171,6 +173,7 @@ fn init() -> Popup {
         focus: None,
         popup_focus: PopupFocus::Opened,
         broken_since: Vec::new(),
+        tab: None,
         history: headroom::history::Index::new(),
         dash_selected: None,
         dash_range: headroom::history::Range::default(),

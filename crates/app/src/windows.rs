@@ -28,6 +28,7 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         flip: flip_display,
         account: account_action,
         provider: provider_action,
+        tab: show_tab,
         update: crate::updates::ACTIONS,
     };
     view::popup::<Popup>(
@@ -144,6 +145,7 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
             order.push(p);
         }
     }
+    let pinned: Vec<String> = s.pinned.iter().map(|p| p.as_str().to_owned()).collect();
     let mut model = view::model(&view::Input {
         snapshot: shown,
         last_ok: &s.last_ok,
@@ -157,7 +159,11 @@ pub(super) fn model_of(s: &Popup, shown: Option<&Snapshot>) -> view::Model {
         sign_in: &SIGN_IN,
         thresholds: *lock(&THRESHOLDS),
         prefs: *lock(&PREFS),
+        pinned: &pinned,
     });
+    if let Some(tab) = s.tab {
+        model.tab = tab;
+    }
     for a in model.sections.iter_mut().flat_map(|sec| sec.accounts.iter_mut()) {
         a.pinned = s.pinned.iter().any(|p| p.as_str() == a.id);
     }
@@ -229,6 +235,12 @@ pub(crate) fn account_action(id: &str, action: headroom::interact::AccountAction
         // Not offered: the menu builds it only with a card renderer (can_share).
         A::ShareScreenshot => {}
     }
+}
+
+/// The popup's segmented control: shows the tab until the popup closes (the Default Tab setting
+/// picks the tab it opens on).
+pub(crate) fn show_tab(tab: headroom_core::display::DefaultTab) {
+    ctx().app.update(move |s, _| s.tab = Some(tab));
 }
 
 /// A Provider header menu pick.
@@ -311,7 +323,10 @@ pub(super) fn keep_popup_open() -> bool {
 /// Opens the popup. `token`: the activation token the tray host forwarded with the click
 /// (`ProvideXdgActivationToken`), so the window manager lets the popup take focus.
 pub(super) fn open_popup(app: &AppHandle<Popup>, rect: Option<[i32; 4]>, scale: f32, token: Option<String>) {
-    app.update(|s, _| s.popup_focus = PopupFocus::Opened);
+    app.update(|s, _| {
+        s.popup_focus = PopupFocus::Opened;
+        s.tab = None;
+    });
     match rect {
         Some(rect) => {
             let icon = place::Rect::from_xywh(rect);
@@ -399,8 +414,12 @@ pub(super) fn open_add_account() {
 #[cfg(feature = "test-endpoints")]
 pub(crate) fn snap_popup(state: &str) {
     use headroom_core::display::{AmountDisplay, DisplayPrefs, ResetDisplay};
-    let mut prefs = DisplayPrefs::default();
+    let mut prefs = DisplayPrefs {
+        default_tab: headroom_core::display::DefaultTab::AllUsage,
+        ..DisplayPrefs::default()
+    };
     match state {
+        "priority" => prefs.default_tab = headroom_core::display::DefaultTab::Priority,
         "flipped" => {
             prefs.reset = ResetDisplay::ExactTime;
             prefs.amount = AmountDisplay::Used;
@@ -435,15 +454,27 @@ pub(crate) fn snap_popup(state: &str) {
         };
         let snap = Snapshot {
             taken_at: UnixTime(t - 30),
+            // The mockup's data (docs/design/mockups.html key 1), for a same-scale comparison.
             accounts: vec![
+                acct(
+                    "claude:personal",
+                    ProviderId::Claude,
+                    "Personal",
+                    "Max 20x",
+                    vec![
+                        w("five_hour", "Session", 62.0, 6_480, 18_000),
+                        w("seven_day", "Weekly", 41.0, 259_200, 604_800),
+                        w("seven_day_opus", "Fable weekly", 73.0, 259_200, 604_800),
+                    ],
+                ),
                 acct(
                     "claude:work",
                     ProviderId::Claude,
                     "work@example.com",
-                    "Max",
+                    "Max 5x",
                     vec![
-                        w("five_hour", "Session", 41.0, 7_920, 18_000),
-                        w("seven_day", "Weekly", 86.0, 259_200, 604_800),
+                        w("five_hour", "Session", 91.0, 1_320, 18_000),
+                        w("seven_day", "Weekly", 58.0, 432_000, 604_800),
                     ],
                 ),
                 acct(
@@ -452,8 +483,9 @@ pub(crate) fn snap_popup(state: &str) {
                     "Personal",
                     "Plus",
                     vec![
-                        w("primary", "5-hour", 22.0, 1_320, 18_000),
-                        w("secondary", "Weekly", 97.0, 86_400, 604_800),
+                        w("primary", "5-hour", 34.0, 11_100, 18_000),
+                        w("secondary", "Weekly", 88.0, 200_000, 604_800),
+                        w("tertiary", "Monthly", 100.0, 900_000, 2_592_000),
                     ],
                 ),
             ],
@@ -467,10 +499,12 @@ pub(crate) fn snap_popup(state: &str) {
             interval_secs: 300,
             order: &[ProviderId::Claude, ProviderId::Codex],
             now: UnixTime(t),
-            h24: true,
+            // "flipped" also shows the 12-hour clock: the widest reset text ("Thu 11:54am").
+            h24: !matches!(std::env::var("HEADROOM_SNAP_POPUP").as_deref(), Ok("flipped")),
             sign_in: &SIGN_IN,
             thresholds: headroom_core::AlertThresholds::DEFAULT,
             prefs: *lock(&PREFS),
+            pinned: &["claude:work".to_owned()],
         });
         let actions = view::Actions {
             refresh: || {},
@@ -484,6 +518,7 @@ pub(crate) fn snap_popup(state: &str) {
             flip: |_| {},
             account: |_, _| {},
             provider: |_, _| {},
+            tab: |_| {},
             update: crate::updates::ACTIONS,
         };
         view::popup::<()>(&model, None, &ink, false, 700.0, &actions, None)

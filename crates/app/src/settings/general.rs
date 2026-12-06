@@ -90,6 +90,24 @@ pub(super) fn general_tab(s: &State, ink: &Ink) -> El {
             ink,
         ))
         .child(setting_row(
+            "default-tab",
+            "Default tab",
+            Some("The popup opens on this tab."),
+            segmented(
+                "default-tab",
+                &[
+                    (headroom_core::display::DefaultTab::Priority, "Priority"),
+                    (headroom_core::display::DefaultTab::AllUsage, "All usage"),
+                ],
+                crate::windows::PREFS
+                    .lock()
+                    .map_or(headroom_core::display::DefaultTab::Priority, |p| p.default_tab),
+                ink,
+                |_, v| crate::windows::flip_display(headroom::interact::Toggle::Tab(v)),
+            ),
+            ink,
+        ))
+        .child(setting_row(
             "privacy",
             "Privacy Mode",
             Some("Hides account names and e-mails in every Headroom window."),

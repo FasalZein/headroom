@@ -248,12 +248,23 @@ pub fn popup<S: 'static>(
             .child(hairline::hairline("hair-top", ink))
             .child(first_fetch_el(ink));
     }
+    let has_rows = !m.sections.is_empty();
+    if has_rows {
+        root = root.child(tabs_el::<S>(m.tab, ink, actions.tab));
+    }
     let mut list = col()
         .key("providers")
         .w_full()
         .max_h(max_list_h)
         .scroll(ScrollSpec::default());
-    for s in &m.sections {
+    if has_rows && m.tab == headroom_core::display::DefaultTab::Priority {
+        list = list.child(priority_el::<S>(&m.priority, ink, actions));
+    }
+    for s in m
+        .sections
+        .iter()
+        .filter(|_| m.tab == headroom_core::display::DefaultTab::AllUsage)
+    {
         let (provider, prefs, on_provider) = (s.provider, m.prefs, actions.provider);
         list = list.child(hairline::hairline(&format!("hair-{}", s.provider.key()), ink));
         let mut sec = col()
@@ -312,21 +323,34 @@ pub fn popup<S: 'static>(
         row()
             .key("footer")
             .w_full()
-            .px(space::INSET)
-            .py(10.0)
+            .pl(space::INSET)
+            .pr(10.0)
+            .py(8.0)
             .items_center()
-            .gap(space::ITEM)
+            .gap(2.0)
             .child(
                 label(m.footer.clone(), ty::SMALL, ink.muted)
                     .key("footer-updated")
                     .grow(1.0),
             )
             .child(close_after::<S>(
-                hairline::button_sm("dashboard", "Dashboard", ink),
+                headroom::kit::icon_button(
+                    "dashboard",
+                    headroom::kit::UiIcon::Dashboard,
+                    "Open Dashboard",
+                    headroom::kit::Look::Rest,
+                    ink,
+                ),
                 actions.dashboard,
             ))
             .child(close_after::<S>(
-                hairline::button_sm("settings", "Settings", ink),
+                headroom::kit::icon_button(
+                    "settings",
+                    headroom::kit::UiIcon::Settings,
+                    "Open Settings",
+                    headroom::kit::Look::Rest,
+                    ink,
+                ),
                 actions.settings,
             ))
             .child(footer_menu::<S>(m.prefs.privacy_mode, ink, actions.flip)),
@@ -355,4 +379,75 @@ fn footer_menu<S: 'static>(privacy: bool, ink: &Ink, flip: fn(headroom::interact
             }
         });
     })
+}
+
+/// The Priority | All usage segmented control under the header (OpenUsage tabs, Hairline look).
+fn tabs_el<S: 'static>(
+    tab: headroom_core::display::DefaultTab,
+    ink: &Ink,
+    show: fn(headroom_core::display::DefaultTab),
+) -> El {
+    use headroom_core::display::DefaultTab;
+    let current = usize::from(tab == DefaultTab::AllUsage);
+    row()
+        .key("tabs")
+        .w_full()
+        .px(space::INSET)
+        .pb(10.0)
+        .child(headroom::kit::segmented(
+            "tab",
+            &["Priority", "All usage"],
+            current,
+            headroom::kit::Look::Rest,
+            ink,
+            move |i, seg| {
+                let t = if i == 0 {
+                    DefaultTab::Priority
+                } else {
+                    DefaultTab::AllUsage
+                };
+                seg.on_press_tx(move |_: &mut S, _: &mut Tx| show(t))
+            },
+        ))
+}
+
+/// The Priority tab: one titled block per section, each row "Provider Account" over its limit row.
+fn priority_el<S: 'static>(p: &Priority, ink: &Ink, actions: &Actions) -> El {
+    let mut c = col().key("priority").w_full().px(space::INSET).pb(8.0);
+    let rows = |mut c: El, rows: &[PriorityRow]| {
+        for r in rows {
+            c = c
+                .child(
+                    label(r.who.clone(), ty::SMALL, ink.muted)
+                        .key(format!("{}-who", r.key))
+                        .single_line()
+                        .truncate()
+                        .pt(4.0),
+                )
+                .child(hairline::limit_row_with::<S>(&r.key, &r.limit, ink, Some(actions.flip)));
+        }
+        c
+    };
+    c = c.child(hairline::hairline("hair-pri", ink));
+    if let Some(e) = p.empty {
+        return c.child(label(e, ty::SMALL, ink.muted).key("pri-empty").pt(12.0));
+    }
+    for s in &p.sections {
+        c = rows(c.child(headroom::kit::section_header(s.title, ink)), &s.rows);
+    }
+    if p.all_clear {
+        c = c
+            .child(headroom::kit::section_header("All clear", ink))
+            .child(label("Nothing is running out.", ty::SMALL, ink.muted).key("pri-clear"));
+    }
+    if !p.notices.is_empty() {
+        c = c.child(headroom::kit::section_header("Needs attention", ink));
+        for (i, (who, why)) in p.notices.iter().enumerate() {
+            c = c.child(label(format!("{who}: {why}"), ty::SMALL, ink.muted).key(format!("pri-note-{i}")));
+        }
+    }
+    if !p.used_up.is_empty() {
+        c = rows(c.child(headroom::kit::section_header("Used up", ink)), &p.used_up);
+    }
+    c
 }

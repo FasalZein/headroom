@@ -107,7 +107,21 @@ pub(super) fn limits_of(
     report
         .windows
         .iter()
-        .map(|w| {
+        .map(|w| limit_of(w, now, stale, h24, thresholds, prefs))
+        .collect()
+}
+
+/// One Usage Window as a limit row under the display preferences.
+pub(super) fn limit_of(
+    w: &headroom_core::UsageWindow,
+    now: UnixTime,
+    stale: bool,
+    h24: bool,
+    thresholds: AlertThresholds,
+    prefs: &headroom_core::display::DisplayPrefs,
+) -> Limit {
+    {
+        {
             let current = w.is_current(now);
             let elapsed = limits::elapsed_share(w.resets_at, w.duration_secs, now).filter(|_| current);
             let percent = current.then(|| w.percent_used.value());
@@ -124,8 +138,95 @@ pub(super) fn limits_of(
                 stale,
                 thresholds,
             }
+        }
+    }
+}
+
+/// The Priority tab (priority::board, OpenUsage section order: Pinned, Running out, Use it or lose
+/// it, All clear, Needs attention, Used up) for the shown Accounts in the user's order.
+pub(super) fn priority_of(accounts: &[&AccountSnapshot], input: &Input) -> Priority {
+    use headroom::priority::{self, BoardAccount, ReadStatus};
+    let board_accounts: Vec<BoardAccount> = accounts
+        .iter()
+        .map(|a| {
+            let (limits, status) = match &a.status {
+                AccountStatus::Ok(r) => (r.windows.clone(), ReadStatus::Current),
+                AccountStatus::Failed(e) => (Vec::new(), ReadStatus::Unavailable(e.to_string())),
+                AccountStatus::Unreadable(e) => (Vec::new(), ReadStatus::Unavailable(e.to_string())),
+                AccountStatus::Disabled { reason } => (Vec::new(), ReadStatus::Unavailable(reason.clone())),
+            };
+            BoardAccount {
+                id: a.id.clone(),
+                limits,
+                pinned: input.pinned.contains(&a.id),
+                unified: false,
+                members: Vec::new(),
+                status,
+            }
         })
-        .collect()
+        .collect();
+    let b = priority::board(&board_accounts, input.now, input.thresholds, true);
+    let who = |id: &str| {
+        accounts.iter().find(|a| a.id == id).map_or_else(String::new, |a| {
+            format!(
+                "{} {}",
+                a.provider.name(),
+                headroom::interact::shown_name(&a.label, &input.prefs)
+            )
+        })
+    };
+    let row = |n: usize, id: &str, w: &headroom_core::UsageWindow| PriorityRow {
+        key: format!("pri-{n}"),
+        account_id: id.to_owned(),
+        who: who(id),
+        limit: limit_of(w, input.now, false, input.h24, input.thresholds, &input.prefs),
+    };
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        n
+    };
+    let mut sections = Vec::new();
+    let mut push = |title: &'static str, rows: Vec<PriorityRow>| {
+        if !rows.is_empty() {
+            sections.push(PrioritySection { title, rows });
+        }
+    };
+    push(
+        "Pinned",
+        b.pinned.iter().map(|p| row(next(), &p.account, &p.window)).collect(),
+    );
+    push(
+        "Running out",
+        b.attention.iter().map(|i| row(next(), &i.account, &i.window)).collect(),
+    );
+    push(
+        "Use it or lose it",
+        b.use_it_or_lose_it
+            .iter()
+            .map(|i| row(next(), &i.account, &i.window))
+            .collect(),
+    );
+    let used_up: Vec<PriorityRow> = b.used_up.iter().map(|i| row(next(), &i.account, &i.window)).collect();
+    let all_clear = b.shows_clear_row;
+    let notices = b
+        .notices
+        .iter()
+        .map(|(id, why)| (who(id), headroom::interact::shown_name(why, &input.prefs)))
+        .collect();
+    let empty = match b.summary {
+        priority::Summary::WaitingForUsage => Some("Waiting for the first readings…"),
+        priority::Summary::NoReportedLimits => Some("No account reports a limit."),
+        priority::Summary::Unavailable => Some("No account could be read."),
+        priority::Summary::AllClear | priority::Summary::Listed => None,
+    };
+    Priority {
+        sections,
+        all_clear,
+        notices,
+        used_up,
+        empty,
+    }
 }
 
 pub(super) fn account_view(a: &AccountSnapshot, input: &Input) -> AccountView {
@@ -245,6 +346,8 @@ pub fn model(input: &Input) -> Model {
         interval_secs: input.interval_secs,
         thresholds: input.thresholds,
         prefs: input.prefs,
+        tab: input.prefs.default_tab,
+        priority: Priority::default(),
     };
     let Some(snapshot) = input.snapshot else {
         return done(Header::FirstFetch);
@@ -280,6 +383,11 @@ pub fn model(input: &Input) -> Model {
                 .collect(),
         })
         .collect();
+    let ordered: Vec<&AccountSnapshot> = sections
+        .iter()
+        .flat_map(|s| snapshot.accounts.iter().filter(move |a| a.provider == s.provider))
+        .collect();
+    let priority = priority_of(&ordered, input);
     let offline = snapshot
         .accounts
         .iter()
@@ -329,5 +437,7 @@ pub fn model(input: &Input) -> Model {
         interval_secs: input.interval_secs,
         thresholds: input.thresholds,
         prefs: input.prefs,
+        tab: input.prefs.default_tab,
+        priority,
     }
 }

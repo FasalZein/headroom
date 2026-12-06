@@ -363,7 +363,7 @@ Provider must choose). Settings offscreen: `scripts/snap-settings.sh <out> [acco
 build, `HEADROOM_SNAP_SETTINGS=<page>` seeds a temp store and renders through Rune `--snap`; no title bar, headless ignores
 `fit_content_height` so the script trims the empty bottom). Tooltips: `El::help` + `kit::TOOLTIP_DELAY_SECS` (400 ms); the
 bubble look is `kit::tooltip_look`, installed by `hairline::focus_ring`; CI proof `scripts/e2e-tooltip-macos.sh`.
-Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy]` (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
+Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy priority]` (fixture = mockup key 1 data) (test-endpoints build, `HEADROOM_SNAP_POPUP=<state>`,
 `windows::snap_popup`: a fixed Snapshot under each display-preference state, light + dark). Gallery, offscreen with no window: `cargo run -p headroom --example kit_gallery -- --snap
 <png> --size 1240x1240` (Rune headless `--snap` renders the view to PNG; also usable for any view in CI or a busy Mac).
 
@@ -506,45 +506,5 @@ Popup offscreen: `scripts/snap-popup.sh <out> [default flipped privacy]` (test-e
   POST api.devin.ai/auth/cli/token `{code, code_verifier}` → `{token}`, stored as `devin-session-token$<token>`
   with no expiry or refresh, Account `devin:<email>[/<teamId>]`. `oauth::Loopback` is the shared redirect listener.
   test-endpoints: `HEADROOM_DEVIN_BASE_URL` (usage server), `HEADROOM_DEVIN_TOKEN_URL`.
-- e2e scripts launch the app through `isolated <empty-home> [NAME=value…] <cmd>` from `scripts/e2e-env.sh` (sourced
-  by every `scripts/e2e-*.sh`; verify.sh fails a script that does not): empty HOME (which also drops the macOS login
-  keychain from `security`'s search list), CLAUDE_CONFIG_DIR/CODEX_HOME/GROK_HOME inside it, login variables unset,
-  RUNE_CREDENTIALS=memory, RUNE_LOGIN_ITEM=memory, RUNE_DIRS_ROOT required. It execs: use it with `&` or in a
-  subshell. The OpenCode live state runs only with HEADROOM_E2E_LIVE=1; the Copilot script no longer sees the
-  owner's gh login (its live state needs the sign-in wait).
-- e2e scripts: other workers' headroom e2e runs may be up at the same time; address the app through System Events by
-  pid (`first process whose unix id is $app`), not by the name "headroom" (that clicked another run's tray item).
-- Provider facts (checked live 2026-12-05 for OpenRouter; Ollama and Z.ai from OpenUsage v0.8 98d8243 + their 401 answers):
-  Ollama usage is /api/balance (GET) and identity/plan /api/me (POST, keys `Email`/`Plan` capitalised); /api/usage
-  is spend history only and is not read. OpenRouter /api/v1/credits answers 403 to a workspace-scoped management key
-  (no balance then); limits reset per UTC day/week (Monday)/month. Z.ai answers HTTP 200 with `{"code":401,
-  "success":false}` for a bad key, and `success:false` with "coding plan" in `msg` for a key without a plan (read as
-  no Usage Windows). Z.ai reports no account identity: its Accounts are labelled `Z.ai key …<last 4>`.
-- A Detected Account from an environment variable has `source` = `$NAME` (DetectedAccount.source is a PathBuf).
-- Amp, Muse Code, OpenCode (ticket #15; endpoints and public clients from OpenUsage 98d8243): modules `amp`, `muse`,
-  `opencode` with `device_client()` and `sign_in(http, clock, show)` → `device_account::SignedIn` (label + TokenRecord,
-  `provider_account_id` always set). `DeviceClient.start_fields` carries OpenCode's `supports_org_scope=true`;
-  `DeviceToken.org_id` its workspace. Account ids: Amp = JWT `sub` (token lives 5 min, WorkOS refresh rotates;
-  `AmpProvider::refresh`), Muse = `user_email`, OpenCode = `<user id>:<org id>` (reads send `x-opencode-org-id`, the plan read
-  `x-org-id`). Amp usage is the `amp usage` text (result.displayText): tier dollars are a Usage Window only when the line
-  names `period A to B`, else a balance; individual credits are a balance. Muse's /muse-code/key answer carries the
-  account's Model API key: errors never quote the body. OpenCode Detected Account: `opencode-go` entry (type `api`)
-  of `$XDG_DATA_HOME|~/.local/share`/opencode/auth.json, label `OpenCode key …<last 4>`, no plan (a key cannot read
-  /console/api/go/status). An idle Session answers `resetsAt = now + 5 h` (±2 s): shown with no reset. 403
-  `EntitlementError` = no Go subscription (no windows). The owner's auth.json key answered 401 `api_key_expired` on
-  2026-12-06. Only OpenCode is read by the app (detected); no tray menu sign-in or signed-in reader for the three yet.
-  Live checks: `--example opencode_live`, `--example device_sign_in -- <amp|muse|opencode>` (stores nothing).
-- `scripts/e2e-opencode-macos.sh <out-dir>`: OpenCode Detected Account in the running app, fake server
-  (`HEADROOM_OPENCODE_BASE_URL`) and live against the owner's auth.json (linked into an empty HOME, read only).
-- Settings schema 3 added `tray_mode` and `pinned_providers`; since schema 9 (Pinned Accounts, `accounts.pin`) nothing
-  reads or writes them (the columns stay: never edit a released migration).
-- Backoff is `min(max(Retry-After, 5 min × 2^(n−1)), 60 min)`: a Retry-After over 60 minutes is cut to 60 (spec's cap).
-  Refresh now retries a broken login but not an Account backing off.
-- Rune at the pinned rev, several live `Tray`s: each `Tray::new` creates its own `NSStatusItem` (tray/macos.rs,
-  `statusItemWithLength`) or SNI item; give each a distinct `TraySpec` id. Seen running: the e2e pinned scenario showed two
-  items side by side (2026-12-06).
-- Rune tray light/dark before any window: on macOS the icon is a template image and `set_title` sets the
-  `NSStatusBarButton` title, which AppKit recolours itself, so the tray needs no appearance event. Windows numbered
-  icons (state colours) will need one; `Cx::system_dark()` exists only inside a window's view.
-- Rune: there is no `App::tray` (README is wrong); use `rune::Tray::new`. `Tray::rect()` is None on Linux and
-  stale until the status item is laid out; read it at click time.
+
+[Showing lines 1-508 of 551 (50.0KB limit). Use offset=509 to continue.]

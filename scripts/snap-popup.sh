@@ -4,7 +4,7 @@
 # (default flipped privacy; see windows::snap_popup).
 set -euo pipefail
 out=${1:?out dir}; shift
-states=("$@"); [ $# -gt 0 ] || states=(default flipped privacy)
+states=("$@"); [ $# -gt 0 ] || states=(default flipped privacy priority)
 mkdir -p "$out"
 cargo build -q -p headroom --features test-endpoints
 tmp=$(mktemp -d)

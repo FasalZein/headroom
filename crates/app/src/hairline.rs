@@ -155,7 +155,8 @@ pub mod space {
     /// Limit row grid: label 88 · bar 1fr · % 34 · reset 70.
     pub const COL_LABEL: f32 = 88.0;
     pub const COL_PERCENT: f32 = 34.0;
-    pub const COL_RESET: f32 = 70.0;
+    /// Wide enough for the longest reset text at FIGURE (12 pt mono, 7.2 pt a character): "Thu 11:54am".
+    pub const COL_RESET: f32 = 82.0;
 }
 
 /// JetBrains Mono Regular and Medium (SIL OFL 1.1, crates/app/fonts/OFL.txt), v2.304.
