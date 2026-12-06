@@ -89,7 +89,6 @@ const NOOP: view::Actions = view::Actions {
         collapse: |_| {},
     },
     escape: |_| false,
-    pin: |_, _| {},
     flip: |_| {},
     account: |_, _| {},
     provider: |_, _| {},

@@ -246,6 +246,11 @@ ubuntu-latest for every push and pull request.
   Codex server: confirm panel, Escape cancels the panel, Escape again closes the drawer with the focus ring on the
   row (`Tx::focus(row key, true)`), Reset now spends once. Dashboard click points: 5-hour row (300, 332), Use reset
   credit (1100, 720), Reset now (1103, 776) in window points.
+- `scripts/snap-keyboard.sh <out-dir>` (safe locally, headless `--script` + `--tree`, `scripts/headless-focus.py` lists Tab
+  stops): every kit control is a Tab stop (`hairline::focus_ring` sets `Cx::web_focus` + `Cx::press_on_return`; apps set
+  `tab_visits_controls(true)`), the Add account sheet is a modal (Escape = Done). Linux has no native pop-up menus:
+  every `Tx::popup_menu` goes to `App::on_popup_menu` and draws `hairline::fallback_menu` in the window (Settings
+  `State::menu`, popup/Dashboard `Popup::menu`).
 - `scripts/e2e-keyboard-macos.sh <out-dir>`: hover fill on a sheet tile, grip focus + Down/Up reorder (stored) and
   the focus ring. Rune at the pinned rev supports all of it: `Cx::focus_ring` (every focusable control; set by
   `hairline::focus_ring` in the popup, Dashboard and Settings views), `El::hover_fill`, `hover_group_pointer` +

@@ -79,6 +79,8 @@ pub struct State {
     shortcut: rune_headless::ShortcutRecorderState,
     /// A row drag in progress: (row index it started on, index it would land on).
     drag: Option<(usize, usize)>,
+    /// A pop-up menu drawn in the window where the platform has no native menus (Linux).
+    menu: Option<rune::PopupMenuRequest>,
 }
 
 /// Test builds: opens Settings at a named page (accounts, alerts, general, add).
@@ -160,6 +162,8 @@ pub fn snap(page: &str) {
         ..AppSpec::new(tab.name(), (WIDTH, 900.0), || init(Tab::Accounts), view)
     })
     .init(move || State { sheet, ..init(tab) })
+    .tab_visits_controls(true)
+    .on_popup_menu(|s: &mut State, req, _| s.menu = Some(req))
     .run();
 }
 
@@ -213,6 +217,8 @@ pub fn open_with(tx: &mut Tx, tab: Tab, sheet: bool) {
     let spec = AppSpec::new(tab.name(), (WIDTH, 520.0), || init(Tab::Accounts), view);
     let app = App::new(spec)
         .init(move || State { sheet, ..init(tab) })
+        .tab_visits_controls(true)
+        .on_popup_menu(|s: &mut State, req, _| s.menu = Some(req))
         .app_id(headroom::keychain::BUNDLE_ID)
         .keep_running()
         // A standard title bar showing the tab name (Rune's default draws content under it).
@@ -242,6 +248,7 @@ fn init(tab: Tab) -> State {
         login_item: rune::LoginItemStatus::Disabled,
         sign_in: None,
         drag: None,
+        menu: None,
         shortcut: rune_headless::ShortcutRecorderState::new(crate::hotkey::current()),
     };
     reload(&mut s);
@@ -377,6 +384,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .pt(20.0)
                 .child(add_sheet(s, &ink)),
         );
+    }
+    if let Some(req) = &s.menu {
+        page = page.child(hairline::fallback_menu(req, &ink, |s: &mut State| s.menu = None));
     }
     page
 }

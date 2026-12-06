@@ -23,7 +23,6 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         add_account: open_add_account,
         credit: CREDIT,
         escape: reset_spend::escape,
-        pin: pin_account,
         flip: flip_display,
         account: account_action,
         provider: provider_action,
@@ -52,6 +51,14 @@ pub(super) fn view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         &actions,
         crate::updates::view().as_ref(),
     )
+    .children(menu_layer(s, false, dark))
+}
+
+/// The in-window pop-up menu (Linux) of the popup (`dashboard` false) or the Dashboard.
+fn menu_layer(s: &Popup, dashboard: bool, dark: bool) -> Option<El> {
+    let (from_dashboard, req) = s.menu.as_ref()?;
+    (*from_dashboard == dashboard)
+        .then(|| hairline::fallback_menu(req, &hairline::Ink::of(dark), |s: &mut Popup| s.menu = None))
 }
 
 /// The Reset Credit panel's actions, in the popup and in the Dashboard drawer.
@@ -156,7 +163,7 @@ pub(super) fn dashboard_view(s: &Popup, cx: &mut Cx<Popup>) -> El {
         provider: provider_action,
         limit: limit_action,
     };
-    dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions)
+    dashboard::window::<Popup>(&input, &hairline::Ink::of(dark), &actions).children(menu_layer(s, true, dark))
 }
 
 /// The window id of row `i` of Account `account` in the Dashboard's model.
@@ -209,6 +216,9 @@ pub(super) fn snap_dashboard(state: &str) {
         s.dash_selected = detail.then(|| ("codex:personal".to_owned(), "codex:secondary".to_owned()));
         s
     })
+    .tab_visits_controls(true)
+    // The snap window is the Dashboard: its in-window menus (Linux, or a headless script) draw here.
+    .on_popup_menu(|s: &mut Popup, req, _| s.menu = Some((true, req)))
     .run();
 }
 
@@ -915,7 +925,6 @@ pub(crate) fn snap_popup(state: &str) {
             add_account: || {},
             credit: CREDIT,
             escape: |_| false,
-            pin: |_, _| {},
             flip: |_| {},
             account: |_, _| {},
             provider: |_, _| {},

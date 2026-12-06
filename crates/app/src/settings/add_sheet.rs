@@ -159,13 +159,7 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
         headroom::kit::Look::Rest,
         ink,
     )
-    .on_press(|s: &mut State| {
-        s.sheet = false;
-        s.api_key = None;
-        s.message = None;
-        s.sign_in = None;
-        reload(s);
-    });
+    .on_press(close_sheet);
     // The 480 wide sheet: raised, radius 12, sheet shadow, 20 inset, Done bottom right.
     col()
         .key("add-sheet")
@@ -177,6 +171,8 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
         .shadow(20.0, 50.0, rune::Color::BLACK.alpha(0.4))
         .role("dialog")
         .label("Add account")
+        // A modal sheet: Tab stays inside it, Escape closes it as Done does (docs/design.md).
+        .modal(false, close_sheet)
         .child(hairline::label(
             "Add account",
             rune::tok::TextStyle::new(15.0, 600.0),
@@ -190,6 +186,15 @@ pub(super) fn add_sheet(s: &State, ink: &Ink) -> El {
         .child(heading("Proxy Hub"))
         .child(hub)
         .child(row().w_full().pt(18.0).justify_end().child(done))
+}
+
+/// Done / Escape: closes the sheet.
+fn close_sheet(s: &mut State) {
+    s.sheet = false;
+    s.api_key = None;
+    s.message = None;
+    s.sign_in = None;
+    reload(s);
 }
 
 /// Width of the Add account sheet (docs/design.md).

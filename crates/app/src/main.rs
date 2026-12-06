@@ -106,6 +106,9 @@ struct Popup {
     dash_selected: Option<(String, String)>,
     /// The Dashboard's history range.
     dash_range: headroom::history::Range,
+    /// A pop-up menu drawn in the window where the platform has no native menus (Linux), and
+    /// whether the Dashboard (not the popup) asked for it.
+    menu: Option<(bool, rune::PopupMenuRequest)>,
     /// JetBrains Mono registered (first poll).
     fonts_added: bool,
 }
@@ -180,6 +183,7 @@ fn init() -> Popup {
         history: headroom::history::Index::new(),
         dash_selected: None,
         dash_range: headroom::history::Range::default(),
+        menu: None,
         fonts_added: false,
     }
 }
@@ -397,6 +401,10 @@ fn main() {
         .accessory()
         .fit_content_height()
         .configured_options(options)
+        .tab_visits_controls(true)
+        .on_popup_menu(|s: &mut Popup, req, tx| {
+            s.menu = Some((tx.window_key() == Some("dashboard"), req));
+        })
         .on_reopen(|_, _, _| {
             // A second launch of the app: show the popup of this one.
             if let (Some(c), Some(scale)) = (CTX.get(), SCALE.get()) {

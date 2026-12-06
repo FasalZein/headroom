@@ -3,7 +3,7 @@
 
 use rune::color::hex;
 use rune::tok::TextStyle;
-use rune::{Align, Color, El, col, row, text};
+use rune::{Align, Color, El, Tx, col, row, text};
 
 use crate::limits::Level;
 use headroom_core::AlertThresholds;
@@ -366,9 +366,60 @@ pub fn button_sm(key: &str, label: &str, ink: &Ink) -> El {
 
 /// The keyboard focus ring of every control in a window (docs/design.md, Buttons: "Focus: 2 px
 /// `fill` ring with a 2 px offset on every control"). Call it on every run of the view.
+/// Every pressable control (button, tab, checkbox, switch, radio, combobox role with `on_press`)
+/// is a Tab stop in document order (`Cx::web_focus`); Space and Return press the focused one.
 pub fn focus_ring<S>(cx: &mut rune::Cx<S>, ink: &Ink) {
     cx.focus_ring(2.0, 2.0, ink.fill);
+    cx.web_focus();
+    cx.press_on_return();
     cx.help_look(crate::kit::tooltip_look(ink));
+}
+
+/// The in-window menu for a pop-up or context menu on a platform without native ones (Linux:
+/// Rune's `App::on_popup_menu` hands the request to the app, `rune::popup_menu_supported` is
+/// false there). Drawn as the kit menu under its anchor; a pick or Escape / outside click answers
+/// the original `Tx::popup_menu` callback through `Tx::resolve_popup_menu`. `close` clears
+/// the request from the state.
+pub fn fallback_menu<S: 'static>(req: &rune::PopupMenuRequest, ink: &Ink, close: fn(&mut S)) -> El {
+    let items: Vec<&rune::PopupItem> = req
+        .menu()
+        .entries()
+        .iter()
+        .filter_map(|e| match e {
+            rune::PopupEntry::Item(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    let rows: Vec<crate::kit::MenuItem<'_>> = items
+        .iter()
+        .map(|i| crate::kit::MenuItem {
+            label: i.title(),
+            checked: i.is_checked(),
+            destructive: false,
+            highlighted: false,
+        })
+        .collect();
+    let ids: Vec<(String, bool)> = items.iter().map(|i| (i.id().to_owned(), i.is_enabled())).collect();
+    let (x, y) = match req.anchor_rect() {
+        Some([x, y, _, h]) => (x, y + h + 4.0),
+        None => (req.point().x, req.point().y),
+    };
+    crate::kit::menu("fallback-menu", &rows, ink, move |i, e| {
+        let (id, enabled) = ids[i].clone();
+        if !enabled {
+            return e.opacity(crate::kit::DISABLED).disabled(true);
+        }
+        e.focusable(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            close(s);
+            tx.resolve_popup_menu(Some(&id));
+        })
+    })
+    .absolute(x, y)
+    .min_w(req.min_width().max(160.0))
+    .modal_tx(true, move |s: &mut S, tx: &mut Tx| {
+        close(s);
+        tx.resolve_popup_menu(None);
+    })
 }
 
 /// A 26 pt square icon button with an accessible label (the kit's, at rest).
@@ -389,4 +440,84 @@ pub fn skeleton(key: &str, w: f32, h: f32, ink: &Ink) -> El {
 /// Text in a role style.
 pub fn label(s: impl Into<String>, style: TextStyle, color: Color) -> El {
     text(s).font(style).color(color)
+}
+
+/// The in-window menu (Linux, where Rune has no native pop-up menus): a pick and a dismissal each
+/// answer the original Tx::popup_menu callback once (review chunk C, settings.rs:477 / popup.rs:304).
+#[cfg(test)]
+mod fallback_menu_tests {
+    use rune::{App, AppSpec, Cx, Env, Key, KeyEvent, PopupItem, PopupMenu, PopupMenuRequest, Tx};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Demo {
+        menu: Option<PopupMenuRequest>,
+        picks: Vec<Option<String>>,
+    }
+
+    fn view(s: &Demo, cx: &mut Cx<Demo>) -> El {
+        let ink = Ink::of(false);
+        focus_ring(cx, &ink);
+        let mut page = col().key("page").w(400.0).h(300.0).child(
+            row()
+                .key("open")
+                .size(120.0, 28.0)
+                .role("button")
+                .label("Refresh every")
+                .on_press_tx(|_: &mut Demo, tx: &mut Tx| {
+                    let menu = PopupMenu::new()
+                        .item(PopupItem::new("5", "5 minutes"))
+                        .item(PopupItem::new("15", "15 minutes").checked(true));
+                    tx.popup_menu(menu, "open", |s: &mut Demo, picked, _| {
+                        s.picks.push(picked.map(str::to_owned))
+                    });
+                }),
+        );
+        if let Some(req) = &s.menu {
+            page = page.child(fallback_menu(req, &ink, |s: &mut Demo| s.menu = None));
+        }
+        page
+    }
+
+    fn runtime() -> rune::Runtime<Demo> {
+        App::new(AppSpec::new("fallback", (400.0, 300.0), Demo::default, view))
+            .in_window_popup_menus(true)
+            .on_popup_menu(|s: &mut Demo, req, _| s.menu = Some(req))
+            .headless_runtime((400.0, 300.0), Env::new(false, 1.0))
+    }
+
+    fn click(rt: &mut rune::Runtime<Demo>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} not mounted"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn a_pick_in_the_in_window_menu_reaches_the_callback() {
+        let mut rt = runtime();
+        rt.frame(0.0);
+        click(&mut rt, "open");
+        assert!(rt.find("fallback-menu").is_some(), "menu drawn in the window");
+        click(&mut rt, "fallback-menu-0");
+        assert_eq!(rt.state.picks, [Some("5".to_owned())]);
+        assert!(rt.find("fallback-menu").is_none(), "menu closes after a pick");
+    }
+
+    #[test]
+    fn escape_dismisses_the_in_window_menu_with_no_pick() {
+        let mut rt = runtime();
+        rt.frame(0.0);
+        click(&mut rt, "open");
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Default::default(),
+        });
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.picks, [None]);
+        assert!(rt.find("fallback-menu").is_none());
+    }
 }

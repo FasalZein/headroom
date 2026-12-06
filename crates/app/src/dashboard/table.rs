@@ -33,16 +33,13 @@ pub(super) fn flips<S: 'static>(e: El, tip: Option<String>, t: Toggle, flip: fn(
 }
 
 /// Attaches a right-click menu of `entries`; `run` gets the picked action. Without native
-/// popup menus (Rune on some Linux desktops) the click does nothing.
+/// popup menus (Linux) the menu is drawn in the window (hairline::fallback_menu).
 pub(super) fn with_menu<S: 'static, A: Copy + 'static>(
     e: El,
     entries: Vec<Entry<A>>,
     run: impl Fn(A) + Clone + 'static,
 ) -> El {
     e.on_secondary_press(move |_: &mut S, at, tx| {
-        if !rune::popup_menu_supported() {
-            return;
-        }
         let (entries, run) = (entries.clone(), run.clone());
         let menu = interact::popup_menu(&entries);
         tx.popup_menu(menu, at, move |_: &mut S, picked, _| {

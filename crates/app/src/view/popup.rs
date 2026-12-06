@@ -122,7 +122,7 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                 .single_line(),
         );
     }
-    let (id, pinned, pin, on_account) = (a.id.clone(), a.pinned, actions.pin, actions.account);
+    let (id, pinned, on_account) = (a.id.clone(), a.pinned, actions.account);
     let menu = headroom::interact::AccountMenu { pinned, ..a.menu };
     let mut c = col().key(format!("acct-{k}")).w_full().gap(0.0).child(
         row()
@@ -137,16 +137,9 @@ pub(crate) fn account_el<S: 'static>(a: &AccountView, ink: &Ink, actions: &Actio
                     .key(format!("acct-{k}-pinned"))
                     .single_line()
             }))
-            // Secondary click: the account menu (interact::account_menu). Where Rune has no popup
-            // menu (Linux) the click toggles the pin directly.
+            // Secondary click: the account menu (interact::account_menu); in-window on Linux
+            // (hairline::fallback_menu).
             .on_secondary_press(move |_: &mut S, at, tx| {
-                if !rune::popup_menu_supported() {
-                    // A merged card is no stored Account: nothing to pin.
-                    if !menu.merged {
-                        pin(&id, !pinned);
-                    }
-                    return;
-                }
                 eprintln!("headroom: account menu open");
                 let entries = headroom::interact::account_menu(menu);
                 let id = id.clone();
@@ -305,9 +298,6 @@ pub fn popup<S: 'static>(
                     .gap(6.0)
                     .items_center()
                     .on_secondary_press(move |_: &mut S, at, tx| {
-                        if !rune::popup_menu_supported() {
-                            return;
-                        }
                         eprintln!("headroom: provider menu open {}", provider.key());
                         let entries = headroom::interact::provider_menu(provider, &prefs);
                         tx.popup_menu(
@@ -398,8 +388,7 @@ pub fn popup<S: 'static>(
     )
 }
 
-/// The footer's More menu: the manual Privacy Mode switch (checked while on). Where Rune has no
-/// popup menu (Linux) a click flips it directly.
+/// The footer's More menu: the manual Privacy Mode switch (checked while on); in-window on Linux.
 fn footer_menu<S: 'static>(privacy: bool, ink: &Ink, flip: fn(headroom::interact::Toggle)) -> El {
     use headroom::interact::Toggle;
     headroom::kit::icon_button(
@@ -410,9 +399,6 @@ fn footer_menu<S: 'static>(privacy: bool, ink: &Ink, flip: fn(headroom::interact
         ink,
     )
     .on_press_tx(move |_: &mut S, tx: &mut Tx| {
-        if !rune::popup_menu_supported() {
-            return flip(Toggle::Privacy);
-        }
         let menu = rune::PopupMenu::new().item(rune::PopupItem::new("privacy", "Privacy Mode").checked(privacy));
         tx.popup_menu(menu, "footer-more", move |_: &mut S, picked, _| {
             if picked == Some("privacy") {
@@ -519,9 +505,6 @@ fn limit_menu_el<S: 'static>(
     row.on_secondary_press(move |_: &mut S, at, tx| {
         eprintln!("headroom: limit menu open");
         let entries = headroom::interact::limit_menu(pinned);
-        if !rune::popup_menu_supported() {
-            return on_pick(&account, &window, headroom::interact::LimitAction::Pin(!pinned));
-        }
         let (account, window) = (account.clone(), window.clone());
         tx.popup_menu(
             headroom::interact::popup_menu(&entries),

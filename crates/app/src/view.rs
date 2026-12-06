@@ -211,8 +211,6 @@ pub struct Actions {
     pub credit: CreditActions,
     /// Escape: cancels an open Reset Credit panel; false when none is open (the popup closes).
     pub escape: fn(&[String]) -> bool,
-    /// Pins (true) or unpins an Account to the menu bar (account header context menu).
-    pub pin: fn(&str, bool),
     /// A click on a reset time or an amount: flips every row's format (persisted).
     pub flip: fn(headroom::interact::Toggle),
     /// An account header menu pick, by Account id.
