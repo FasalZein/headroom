@@ -342,6 +342,7 @@ pub(crate) fn check_dir(_dir: &Path) -> Result<(), String> {
 pub(crate) fn private_stage(parent: &Path) -> Result<PathBuf, String> {
     check_dir(parent)?;
     let dir = parent.join(unique_name(".headroom-update"));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -699,11 +700,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 
+    #[cfg(target_os = "macos")]
     fn bundle(at: &Path, marker: &str) {
         std::fs::create_dir_all(at.join("Contents/MacOS")).expect("bundle");
         std::fs::write(at.join("Contents/MacOS/Headroom"), marker).expect("exe");
     }
 
+    #[cfg(target_os = "macos")]
     fn marker(app: &Path) -> String {
         std::fs::read_to_string(app.join("Contents/MacOS/Headroom")).expect("read marker")
     }
