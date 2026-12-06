@@ -288,9 +288,14 @@ ubuntu-latest for every push and pull request.
   id `<provider>:unified`, failed Accounts stay separate) to the shown Snapshot before the model, so header, lanes,
   table, rail and drawer agree (Hegel property in dashboard/shown.rs). Amounts and resets come from
   `display::row_text`; a click calls `windows::flip_display` (`interact::toggle_saved`, `windows::PREFS`), the other
-  format is the 400 ms tooltip. Right-click: Account header `interact::account_menu`, limit row `limit_menu` (Pin only:
-  a limit's Pin pins its Account; per-limit Hide has no stored form), merged Account `provider_menu`; handlers
-  `windows::account_action` / `provider_action`. Offscreen: `scripts/snap-dashboard.sh <out> [table detail flipped
+  format is the 400 ms tooltip. Right-click: Account header `interact::account_menu`, limit row `limit_menu` (pin to
+  Priority / hide, `windows::limit_action`, limit_prefs), merged Account `provider_menu`; handlers
+  `windows::account_action` / `provider_action`. Rows find their Usage Window by `Limit.window_id` (hidden limits
+  leave the model, so a model index is not a report index). Drawer Reset Credit panel: while open (list, confirm,
+  sending, answer) it sits right under the figure so the confirm step is in view at 1180x760 (a Rune
+  `scroll_into_view` on the not-yet-built Cancel did nothing, run 47645157765); a merged row shows one panel per
+  owning Account (`dashboard::credit_owners` → `Input.credit_owners`, decorated by owner id), so Use spends the
+  owner's credit. Burn chart: y-axis gutter `Y_GUTTER`, shaded area as 2 pt columns, "Now" above the plot. Offscreen: `scripts/snap-dashboard.sh <out> [table detail flipped
   privacy unify]` (test-endpoints, `HEADROOM_SNAP_DASHBOARD`, the mockup's Accounts from `dashboard/fixture.rs`).
 - `scripts/e2e-dashboard-macos.sh <out-dir> [state ...]` (MODES="light dark"): Dashboard states against the fake Codex
   server; `interact` (light) clicks the amount and reset and drives the Account and limit menus (scripts/right-click.swift,
