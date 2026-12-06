@@ -9,7 +9,8 @@
 #
 # Click points are window points with the 32 pt title bar (from scripts/snap-settings.sh renders):
 # tabs y 64 (Alerts 360, General 448); Burning fast switch (671, 263), Use it or lose it (671, 308);
-# Time format Auto (527, 402), 12-hour (584, 402), 24-hour (652, 402). Popup: reset column x 324.
+# Time format Auto (527, 402), 12-hour (584, 402), 24-hour (652, 402); Default tab All usage
+# (650, 447), so the popup opens on its limit rows. Popup: reset column x 324.
 set -euo pipefail
 source "$(dirname "$0")/e2e-env.sh"
 out=${1:?usage: scripts/e2e-alerts-settings-macos.sh <out-dir>}
@@ -113,6 +114,8 @@ ok "Burning fast and Use it or lose it stored on"
 # 2. General: 12-hour.
 click_at 448 64; shot 03-general
 [ "$(q 'SELECT time_format FROM settings')" = auto ] || fail "time format default $(q 'SELECT time_format FROM settings')"
+click_at 650 447
+[ "$(q 'SELECT default_tab FROM display_prefs')" = all_usage ] || fail "Default tab All usage not stored"
 click_at 584 402
 [ "$(q 'SELECT time_format FROM settings')" = 12h ] || fail "12-hour not stored: $(q 'SELECT time_format FROM settings')"
 shot 04-general-12h
